@@ -106,7 +106,7 @@ priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restat
         .Get { key, .. } => s.vm.sys_state_get(key)?,
         .Set { key, value, .. } => { s.vm.sys_state_set(key, std.bytes.of_str(value))?; return Issued { slot: NO_RESULT } },
         .Clear { key, .. } => { s.vm.sys_state_clear(key)?; return Issued { slot: NO_RESULT } },
-        .Awakeable => {
+        .Awakeable { .. } => {
             let awakeable: restate.AwakeableHandle = s.vm.sys_awakeable()?
             return Issued { slot: Slot { raw: awakeable.handle.raw }, id: awakeable.id.clone() }
         },

@@ -17,3 +17,5 @@ impl std.Json for Nothing {
     }
     fn absent() -> Nothing fails { std.json.Bad } { Nothing {} }
 }
+
+impl std.Draw for Nothing { fn draw(mut _tape: std.Tape) -> Nothing { Nothing {} } }

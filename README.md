@@ -25,13 +25,14 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with five examples in
 `examples/`. A handler decides and an action touches the world, and the compiler keeps them apart. So
-the test of a handler isn't an example but a law, that holds in every order of results, with answers that
-get lost, failures and cancellations; what breaks it is told as the shortest story that does.
+the test of a handler isn't an example but a protocol and laws, that hold in every order of results, with
+answers that get lost, failures and cancellations; what breaks them is told as the shortest story that does.
+And then the handler leaves out one step after the other, and the laws have to notice.
 `sdk/conformance_tests.blood` checks that these stories are what the real VM does, in both directions.
 
 | | |
 |---|---|
-| `sdk/` | the SDK: `durable.blood` is what handlers use, `story.blood`, `explore.blood` and `laws.blood` what tests use, `live.blood` what runs them on the VM |
+| `sdk/` | the SDK: `durable.blood` is what handlers use, `explore.blood`, `laws.blood`, `protocol.blood` and `doubt.blood` what tests use, `live.blood` what runs them on the VM |
 | `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
 | `log/` | the journal and the state an attempt knows |
@@ -49,6 +50,7 @@ get lost, failures and cancellations; what breaks it is told as the shortest sto
     make toolchain    # Blood 0.0.20, in ~/.blood
     make fast         # type check, lint, and all tests but the simulations: seconds, while you work
     make verify       # and the simulations, if what they run changed: before every push
+    make hooks        # has git do both by itself, when you commit and when you push
     make e2e          # the examples, on a real restate-server from npm
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 

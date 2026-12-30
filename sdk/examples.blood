@@ -1,0 +1,72 @@
+/// Small values of a type, for a world that may answer anything.
+namespace durable;
+
+/// More than these aren't tried: a type with more is better answered by hand.
+priv const MOST_EXAMPLES: u64 = 8
+
+/// A few values of the type, the simplest first: every variant of an enum, `false` and `true`, with and
+/// without, an empty list and one of one element. One number and one text: nobody decides by those, or
+/// the test answers with `on` and `on_any`.
+///
+/// `std.Draw` makes a value from a list of choices. What there is to choose from, it tells when a
+/// choice is too large.
+priv fn examples<T: std.Draw>() -> Vec<T> {
+    let found: Vec<T> = []
+    let open: Vec<Vec<u64>> = [[]]
+    let at: u64 = 0
+    while at < open.len() && found.len() < MOST_EXAMPLES {
+        let choices: Vec<u64> = open[at].clone()
+        at += 1
+        let probe: Vec<u64> = choices.clone()
+        probe.push(std.u64.MAX)
+        let tape: std.Tape = std.Tape.replaying_strict(probe)
+        let value: T = tape.draw<T>()
+        // Without a next choice, the value is complete. None is too large for a number of 64 bits.
+        let width: u64 = if tape.bad is .Some(drift) && drift.at == choices.len() { drift.width } else if tape.at > choices.len() { std.u64.MAX } else { 0 }
+        if width == 0 { found.push(value); continue }
+        for choice in worth_trying(width) {
+            let more: Vec<u64> = choices.clone()
+            more.push(choice)
+            open.push(more)
+        }
+    }
+    found
+}
+
+/// Of so many.
+priv fn worth_trying(width: u64) -> Vec<u64> {
+    if width < std.draw.MAX_VEC_LEN + 1 { [c for c in 0..width] } else if width == std.draw.MAX_VEC_LEN + 1 { [0, 1] } else { [1] }
+}
+
+/// Any small value of its type may come, one time this and the next time that: whatever the handler
+/// does then has to be right. For all actions whose answer has nothing to do with the input.
+pub fn Performing.any<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, action: Action<In, Out>) {
+    call.on_any(action) { _ => examples<Out>() }
+}
+
+/// The same for a handler that isn't to run in the test.
+pub fn Performing.any_call<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, handler: Handler<In, Out>) {
+    if !handler.key.is_empty() && handler.key != call.key { return }
+    call.on_any(Action<In, Out> { name: "${handler.service}/${handler.name}" }) { _ => examples<Out>() }
+}
+
+/// Whoever gets to know the id of the awakeable, by an action, may complete it with any small value.
+pub fn Performing.any_answer<T: std.Json + std.Draw>(mut call: Performing, awakeable: Awakeable<T>) {
+    if call.only_asks { return }
+    let start: str = "awakeable ${awakeable.name} "
+    let parts: Vec<str> = std.text.split(call.input, start)
+    for i in 1..parts.len() {
+        let id: str = "$start${id_at_start(parts[i])}"
+        call.completed.push(Completed { id, results: examples<T>().map { value => .Ok(std.json.encode(value)) } })
+    }
+}
+
+/// The id of an entry, `inv/3/0`, whatever text it is in.
+priv fn id_at_start(text: str) -> str {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        let c: u8 = bytes[i]
+        if !std.text.is_ascii_alnum(c) && c != 47 { return text[0..i].clone() }
+    }
+    text.clone()
+}

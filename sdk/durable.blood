@@ -94,8 +94,8 @@ pub fn State.clear<T>(state: State<T>) needs { Journal } fails { Stop } {
 
 // --- Awakeables
 
-pub fn Awakeable.create<T>(_awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Awakeable)?
+pub fn Awakeable.create<T>(awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Awakeable { name: awakeable.name.clone() })?
     Ticket<T> { id: issued.id.clone(), future: Future<T> { slot: issued.slot } }
 }
 

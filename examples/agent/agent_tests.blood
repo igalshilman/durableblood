@@ -36,3 +36,39 @@ test "nothing does harm without a yes" {
         }
     }
 }
+
+/// A model that says anything, and uses tools nobody knows.
+priv layer Anything: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.any(ASK_MODEL)
+        call.any(USE_TOOL)
+        call.any(ASK_PERSON)
+        call.any_answer(APPROVAL)
+    }
+}
+
+/// Who decides on the next tool.
+@derive(Copy, Eq, Show)
+priv enum Turn { Model, Person, Tool }
+
+priv fn turns() -> durable.Protocol<Turn> {
+    durable.protocol<Turn>(.Model)
+        .on(.Model, ASK_MODEL.asked(), .Model)
+        .on(.Model, ASK_PERSON.asked(), .Person)
+        .on(.Person, APPROVAL.gave(.Some(true)), .Tool)
+        .on(.Person, ASK_MODEL.asked(), .Model)
+        .on(.Tool, USE_TOOL.asked(), .Model)
+        .may_return(.Model)
+        .may_fail(.Model)
+        .may_fail(.Person)
+}
+
+test "whatever the model says, a person decides" {
+    provide { durable.Journal.Model, Agent.Handlers, Anything } {
+        durable.check(SAY.of("chat"), "clean up", durable.Start { bounds: durable.Bounds { cancellations: 1, failures: 0, lost_answers: 0 } }) { mut stories =>
+            stories.expect_follows(SAY, turns())
+            stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome is .Returned(_)) == end.state(HISTORY.of("chat")).is_some() }
+            stories.expect_sometimes("the model never comes to an end") { end => end.performed(ASK_MODEL).len() >= MOST_TURNS && end.outcome is .Failed(_) }
+        }
+    }
+}

@@ -65,42 +65,83 @@ provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 - An object that waits for itself, or two that wait for each other, wait forever: `.send` instead.
 - Check an id that comes from outside with `is_id` before you keep it. Restate can't use any other.
 
+## Work in this order
+
+1. The contract: types and constants. `blood check` takes a second.
+2. What has to hold, as a test: a protocol and laws. Write them from the task, not from the handler.
+3. The handler. `blood test examples/NAME` tells the shortest story that breaks a law, the rules that are
+   never used, and the steps of the handler that no law would miss.
+4. Read the story, and decide which is wrong, the handler or the law. Never drop a law to get green.
+5. The real `Actions` and `main`, then `blood lint` and `blood build NAME.main -o /tmp/NAME --dev`.
+
 ## Test it: every story, not an example
 
-`durable.explore` runs a handler through everything that can happen: a crash at any point, every order of
+`durable.check` runs a handler through everything that can happen: a crash at any point, every order of
 results, lost answers, failures, cancellations. The handlers it calls run too, each object with its state.
-Only actions need an answer, from the `Actions` layer of the test. Then state laws.
+Then it does so again without each step the handlers take, one at a time: the laws have to break. No server,
+no time that passes, milliseconds.
 
 ```blood
+/// The world of the test: any small value of its type, for whatever isn't said here.
 priv layer World: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(CHARGE) { order, _ => "payment-${order.id}" }
-        call.on(REFUND) { _, _ => durable.Nothing {} }
-        call.on(ASK) { _, _ => durable.Nothing {} }               // and somebody answers, some day:
-        if call.input_of(ASK) is .Some(question) { call.completes(APPROVAL, question.approval, true) }
+        call.on(CHARGE) { order, _ => "payment-${order.id}" }     // when the answer has to follow from the input
+        call.any(REFUND)
+        call.any(ASK)
+        call.any_answer(APPROVAL)                                 // whoever got its id may complete it
     }
 }
 
-test "the last book is sold once" {
+/// The states of what matters: here, the money of an order.
+@derive(Copy, Eq, Show)
+priv enum Money { Untouched, Asked, Paid, Back }
+
+priv fn money() -> durable.Protocol<Money> {
+    durable.protocol<Money>(.Untouched)
+        .on(.Untouched, CHARGE.asked(), .Asked)
+        .on(.Asked, CHARGE.gave(), .Paid)
+        .on(.Asked, REFUND.asked(), .Back)                        // cancelled: nobody knows whether it is paid
+        .may_return(.Paid)
+        .may_fail(.Untouched)
+        .may_fail(.Back)
+}
+
+test "money and goods change hands together, or not at all" {
     provide { durable.Journal.Model, Shop.Handlers, World } {
-        let stories: durable.Stories<str> = durable.explore(CHECKOUT, first, durable.Start {
+        durable.check(CHECKOUT, order, durable.Start {
             state: [COUNT.of("book").holding(1)],
-            beside: [CHECKOUT.with(second)],                      // at the same time
+            beside: [CHECKOUT.with(another)],                     // at the same time
             bounds: durable.Bounds { cancellations: 1 },
-        })
-        stories.expect_always("sold, or still there") { end => sold(end) + (end.state(COUNT.of("book")) ?? 0) == 1 }
-        stories.expect_sometimes("a refund") { end => !end.performed(REFUND).is_empty() }
+        }) { mut stories =>
+            stories.expect_follows(CHECKOUT, money())
+            stories.expect_always("sold, or still there") { end => sold(end) + (end.state(COUNT.of("book")) ?? 0) == 1 }
+            stories.expect_sometimes("a refund") { end => !end.performed(REFUND).is_empty() }
+        }
     }
 }
 ```
+
+| In a protocol | |
+| --- | --- |
+| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object |
+| `.gave()`, `.gave(.Some(value))`, `.failed()` | what came back; also of an awakeable |
+| `.may_return(state)`, `.may_fail(state)` | where the handler may end; cancelled is failed |
+
+What a rule asks for with `asked()` is forbidden in every state without such a rule, and so is ending where
+the protocol doesn't say it may. Results without a rule change nothing. A rule that is never used fails the
+test: either it is wrong, or the test doesn't get there. Use one protocol for each thing that has a life of its
+own, such as the money and the approval. Each invocation follows it by itself; what several do together is for
+laws.
 
 | The world | |
 | --- | --- |
 | `call.on(ACTION) { input, once => answer }` | always the same for the same input |
 | `call.on_any(ACTION) { input => [a, b] }` | one or the other, such as when polling |
+| `call.any(ACTION)`, `call.any_call(HANDLER)` | any small value: each variant of an enum, both `bool`s, one number, one text, an empty list and one of one. The type derives `std.Draw` |
 | `call.on(ACTION) { _, _ => fail .ForGood(failure) }?` | refuses; with `?` after it |
 | `call.on_call(HANDLER) { input => answer }` | instead of running that handler |
-| `call.completes(AWAKEABLE, id, value)`, `.rejects(AWAKEABLE, id, failure)` | sooner or later |
+| `call.any_answer(AWAKEABLE)` | whoever gets the id by an action completes it, with any small value, sooner or later |
+| `call.completes(AWAKEABLE, id, value)`, `.rejects(AWAKEABLE, id, failure)` | with this |
 
 | A law can ask | |
 | --- | --- |
@@ -113,12 +154,18 @@ test "the last book is sold once" {
 - `expect_always` also fails for a handler that hangs, never ends, isn't deterministic, or never waits for
   an action it started. It prints the shortest story that breaks the law: read it as the bug report.
 - `expect_at_any_moment` checks a law while things go on: "one at a time" is about moments, not endings.
-- Pair each law with an `expect_sometimes`: a law about what never happens proves nothing.
-- Explore with `cancellations: 1`, and with `beside` whenever two calls share an object.
+- `expect_sometimes` sees to it that the tests get where it matters: a law about what never happens proves
+  nothing.
+- "no law would notice: X leaves out: Y": say what Y is for, with a rule or a law. Laws about evidence
+  (`performed`, `state`) are better than laws about what the handler says of itself.
+- `durable.explore(HANDLER, input, start)` gives the same `stories` without leaving anything out, for a
+  narrow question. Bind them to a name first: `let stories = ..`.
+- Check with `cancellations: 1`, and with `beside` whenever two calls share an object.
 - A law that needs a loop goes in a function of its own.
 - The real `Actions` have a test as well: `ACTION.perform(input)` performs one, and
   `stories.expect_performed_by_actions()`, where they are provided, sees that none is missing.
-- "Too many stories": make the input smaller, or explore twice, each time with other bounds at 0.
+- "Too many stories", or seconds: make the input smaller, or check twice, each time with other bounds at 0
+  (`lost_answers` and `failures` are 1 unless you say so, `cancellations` 0).
 - What it doesn't tell: whether new code can replay the journals that old code wrote. Let invocations end
   on the old deployment, as with any Restate SDK.
 

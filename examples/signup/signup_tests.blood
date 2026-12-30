@@ -1,30 +1,29 @@
 namespace signup;
 
-/// The user clicks in the mail with this number, sooner or later.
-priv layer User(clicks: Option<u64>): durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(SEND) { _, _ => durable.Nothing {} }
-        if call.input_of(SEND) is .Some(mail) && clicks is .Some(n) && mail.text.contains(if n == 0 { "Is this" } else { "reminder $n" }) { call.completes(CLICKED, mail.link, durable.Nothing {}) }
-    }
-}
+/// Nobody uses a link.
+priv layer Nobody: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(SEND) } }
 
 priv fn welcomes(end: durable.Ending<bool>) -> u64 { end.performed(SEND).filter({ mail => mail.text == "Welcome!" }).len() }
 
 test "who never clicks is asked three times, a day apart, and forgotten" {
-    provide { durable.Journal.Model, Signup.Handlers, User(.None) } {
+    provide { durable.Journal.Model, Signup.Handlers, Nobody } {
         let stories: durable.Stories<bool> = durable.explore(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { lost_answers: 0, failures: 0 } })
         stories.expect_always("three mails in three days") { end => end.outcome == .Returned(false) && end.performed(SEND).len() == 3 && end.time() == 3 * A_DAY }
         stories.expect_at_any_moment("no more than one a day") { now => now.performed(SEND).len() <= now.time() / A_DAY + 1 }
     }
 }
 
+/// Whoever gets a link may use it, at any time.
+priv layer Anybody: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(SEND); call.any_answer(CLICKED) }
+}
+
 test "who clicks is welcome, once, and left alone" {
-    for clicks in 0..MAILS {
-        provide { durable.Journal.Model, Signup.Handlers, User(.Some(clicks)) } {
-            let stories: durable.Stories<bool> = durable.explore(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+    provide { durable.Journal.Model, Signup.Handlers, Anybody } {
+        durable.check(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
             stories.expect_always("welcome just when it is confirmed") { end => if end.outcome == .Returned(true) { welcomes(end) >= 1 } else { end.outcome is .Failed(_) || welcomes(end) == 0 } }
-            stories.expect_sometimes("at once") { end => end.outcome == .Returned(true) && end.time() == clicks * A_DAY }
-            stories.expect_sometimes("in an old mail, after a reminder") { end => clicks == MAILS - 1 || end.outcome == .Returned(true) && end.time() > clicks * A_DAY }
+            stories.expect_always("nothing after the welcome") { end => welcomes(end) == 0 || end.performed(SEND)[end.performed(SEND).len() - 1].text == "Welcome!" }
+            for days in 0..MAILS { stories.expect_sometimes("after $days days") { end => end.outcome == .Returned(true) && end.time() == days * A_DAY } }
             stories.expect_sometimes("too late") { end => end.outcome == .Returned(false) }
         }
     }

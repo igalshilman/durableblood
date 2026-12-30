@@ -14,6 +14,8 @@ priv struct Entry {
     priv was_waited_for: bool = false,
     /// Of a call that the test answers: its caller was cancelled, and so was it.
     priv is_cancelled: bool = false,
+    /// It didn't happen, and the handler believes that it did: see `check`.
+    priv is_left_out: bool = false,
 }
 
 /// An invocation: who is called, and how far it is.
@@ -58,15 +60,27 @@ struct Story {
     /// What was sent to complete an awakeable, and didn't arrive.
     priv completed: Vec<Completed> = [],
     priv spent: Bounds = Bounds { lost_answers: 0, failures: 0, cancellations: 0 },
-    /// For people.
-    priv told: Vec<str> = [],
+    priv told: Vec<Told> = [],
+    /// What a handler leaves out in all of it: see `check`.
+    priv omission: Option<Omission> = .None,
+}
+
+/// Something that happened: a line for people, empty if another says it, and for a protocol.
+priv struct Told {
+    priv line: str,
+    /// To which invocation, and of which handler that is.
+    priv call: str = "",
+    priv service: str = "",
+    priv handler: str = "",
+    priv event: Option<Event> = .None,
 }
 
 priv struct Performed { priv action: str, priv input: str }
 /// `slot`: of the call that waits, or `NO_RESULT` for a call that is yet to come.
 @derive(Eq)
 priv struct Timer { priv call: str, priv slot: Slot, priv due: u64 }
-priv struct Completed { priv id: str, priv result: Result<str, Failure> }
+/// `results`: it is completed with one of these.
+priv struct Completed { priv id: str, priv results: Vec<Result<str, Failure>> }
 
 fn Story.find(story: Story, id: str) -> Option<u64> { story.calls.find_index { call => call.id == id } }
 
@@ -84,13 +98,21 @@ fn Story.add(mut story: Story, call: Call) {
     story.calls = sorted
 }
 
-fn Story.tell(mut story: Story, line: str) { story.told.push(line.clone()) }
+fn Story.tell(mut story: Story, line: str) { story.told.push(Told { line: line.clone() }) }
+
+/// Tells what happened to an invocation.
+fn Story.tell_of(mut story: Story, at: u64, line: str, move event: Event) {
+    let Call { id, target, .. } = story.calls[at].clone()
+    story.told.push(Told { line: line.clone(), call: id, service: target.service, handler: target.handler, event: .Some(event) })
+}
+
+fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.told if !told.line.is_empty()] }
 
 /// The same for two stories just when the same can happen from there on, and the same is asked about
 /// them. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations }, told: _ } = story
+    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations }, told: _, omission: _ } = story
     out.push("$now $lost_answers $failures $cancellations")
     for call in calls {
         let Call { id, who: _, target, input, status, entries, settled, performed, is_cancel_coming } = call
@@ -98,21 +120,23 @@ fn Story.fingerprint(story: Story) -> str {
         out.push(match status { .Coming => "c", .Later => "l", .Queued => "q", .Waits(slots) => "w$slots", .Over(.Ok(text)) => "o${text.len()}:$text", .Over(.Err(why)) => "f${why.code} ${why.message.len()}:${why.message}" })
         out.push(" $is_cancel_coming $settled ${entries.len()}")
         for entry in entries {
-            let Entry { command, result, under_way, tries, was_waited_for, is_cancelled } = entry
+            let Entry { command, result, under_way, tries, was_waited_for, is_cancelled, is_left_out } = entry
             print_text("$command", mut out)
             print_result(result, mut out)
             print_result(under_way, mut out)
-            out.push(" $tries $was_waited_for $is_cancelled")
+            out.push(" $tries $was_waited_for $is_cancelled $is_left_out")
         }
         for one in performed { print_text(one.action, mut out); print_text(one.input, mut out) }
     }
     queues.for_each { object, queue => { print_text(object, mut out); for id in queue { print_text(id, mut out) } } }
     state.for_each { name, value => { print_text(name, mut out); print_text(value, mut out) } }
     for timer in timers { print_text(timer.call, mut out); out.push(" ${timer.slot} ${timer.due}") }
-    for one in completed { print_text(one.id, mut out); print_result(.Some(match one.result { .Ok(text) => .Ok(.Some(text.clone())), .Err(why) => .Err(why.clone()) }), mut out) }
+    for one in completed { print_text(one.id, mut out); for result in one.results { print_result(.Some(with_value(result)), mut out) } }
     let bytes: Vec<u8> = std.bytes.of_str(out)
     "${std.crypto.siphash13(1, 2, bytes.view_of())} ${std.crypto.siphash13(3, 4, bytes.view_of())}"
 }
+
+fn with_value(result: Result<str, Failure>) -> Result<Option<str>, Failure> { match result { .Ok(text) => .Ok(.Some(text.clone())), .Err(why) => .Err(why.clone()) } }
 
 priv fn print_text(text: str, mut out: str) { out.push(" ${text.len()}:$text") }
 
@@ -194,7 +218,7 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
     if a.mistake_in(command) is .Some(why) { a.stopped = .Wrong(why.clone()); fail .Interrupted }
     let slot = Slot { raw: a.at.to_u32() }
     let me: str = a.story.calls[a.call].id.clone()
-    let id: str = if command is .Awakeable { "awakeable $me/${a.at}" } else { "" }
+    let id: str = if command is .Awakeable { name } { awakeable_id(name, me, a.at) } else { "" }
     a.at += 1
     if a.at <= a.story.calls[a.call].entries.len() {
         let recorded: Command = a.story.calls[a.call].entries[a.at - 1].command.clone()
@@ -203,20 +227,37 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
     }
     let object: str = a.story.calls[a.call].target.object()
     let entry = Entry { command: command.clone() }
+    if a.story.omission is .Some(omission) && omission.is_of(a.story.calls[a.call].target, command) {
+        entry.is_left_out = true
+        if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
+        if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
+        a.story.calls[a.call].entries.push(entry)
+        return Issued { slot, id }
+    }
     match command {
         .Set { key, value, .. } => { a.story.state.insert("$object $key", value.clone()) },
         .Clear { key, .. } => { let _ = a.story.state.remove("$object $key") },
         .Get { key, .. } => entry.result = .Some(.Ok(a.story.state.get_cloned("$object $key"))),
         .Now => entry.result = .Some(.Ok(.Some("${a.story.now}"))),
-        .Complete { id, result } => a.story.completed.push(Completed { id: id.clone(), result: result.clone() }),
+        .Complete { id, result } => a.story.completed.push(Completed { id: id.clone(), results: [result.clone()] }),
         .Sleep { ms } => a.story.timers.push(Timer { call: me.clone(), slot, due: a.story.now.saturating_add(ms) }),
         _ => {},
     }
-    a.story.tell("${a.story.calls[a.call].who}: $command")
+    let line: str = "${a.story.calls[a.call].who}: $command"
+    match command {
+        .Run { action, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, name: action.clone() }),
+        .Call { target, .. } | .Send { target, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, ..target.event() }),
+        _ => a.story.tell(line),
+    }
     if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
     a.story.calls[a.call].entries.push(entry)
     Issued { slot, id }
 }
+
+fn awakeable_id(name: str, call: str, slot: u64) -> str { "awakeable $name $call/$slot" }
+
+/// Of what a call of it gives, to begin with.
+fn Target.event(target: Target) -> Event { Event { what: .Gave, name: "${target.service}/${target.handler}", key: target.key.clone() } }
 
 /// Looks at one result after the other until one of the slots has its own, as the VM does: a replay,
 /// which has them all from the start, then sees what the first attempt saw.

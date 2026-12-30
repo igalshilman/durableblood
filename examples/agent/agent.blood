@@ -11,9 +11,9 @@ pub struct Message { pub role: Role, pub text: str }
 
 pub const HISTORY: durable.State<Vec<Message>> = durable.State { service: "Chat", name: "history" }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.Draw, Eq, Show)
 pub struct Use { pub tool: str, pub input: str }
-@derive(std.Json, Eq, Show)
+@derive(std.Json, std.Draw, Eq, Show)
 pub struct Reply {
     pub text: str,
     /// To go on with their results. With none, the text is the answer.

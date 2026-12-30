@@ -67,8 +67,8 @@ MUTANTS = [
      "if entry.command is .Run { action, .. } && !entry.was_waited_for {", "if entry.command is .Run { action, .. } && false {"),
     ("model: the world has one answer only", "sdk/explore.blood", "    for other in others { all.push(other.clone()) }\n", ""),
     ("model: two have an object at the same time", "sdk/explore.blood", "is .Some(queue) && queue[0] == call.id", "is .Some(_)"),
-    ("model: whoever is there first is first", "sdk/explore.blood", "    let next: Vec<Event> = []\n    for at in 0..story.calls.len() {\n",
-     "    let next: Vec<Event> = []\n    for at in 0..story.calls.len() {\n        if !next.is_empty() { break }\n"),
+    ("model: whoever is there first is first", "sdk/explore.blood", "    let next: Vec<Move> = []\n    for at in 0..story.calls.len() {\n",
+     "    let next: Vec<Move> = []\n    for at in 0..story.calls.len() {\n        if !next.is_empty() { break }\n"),
     ("model: stories that differ in the state are the same", "sdk/story.blood",
      "    state.for_each { name, value => { print_text(name, mut out); print_text(value, mut out) } }\n", "    state.for_each { _, _ => {} }\n"),
     ("model: stories that differ in the results are the same", "sdk/story.blood", "            print_result(result, mut out)\n", "            let _ = result.is_some()\n"),
@@ -114,6 +114,33 @@ MUTANTS += [
 ]
 
 # What the compiler has to refuse, and how it starts to say so
+# What looks at the tests of a service.
+MUTANTS += [
+    ("protocol: whatever a handler asks for is fine", "sdk/protocol.blood",
+     "        if happened.what == .Asked { is_governed = true }\n", ""),
+    ("protocol: a handler may end anywhere", "sdk/protocol.blood",
+     "let is_governed: bool = happened.what == .Returned || happened.what == .Ended", "let is_governed: bool = false"),
+    ("protocol: what comes from outside needs a rule", "sdk/protocol.blood",
+     "if happened.what == .Asked { is_governed = true }", "is_governed = true"),
+    ("protocol: rules for one object are for all", "sdk/protocol.blood", " && (event.key.is_empty() || event.key == happened.key)", ""),
+    ("protocol: rules for one value are for all", "sdk/protocol.blood", " && (event.value.is_none() || event.value == happened.value)", ""),
+    ("protocol: an unused rule is fine", "sdk/protocol.blood", "    if unused.is_empty() { .None }", "    if true { .None }"),
+    ("protocol: all invocations share a state", "sdk/protocol.blood", "states.insert(one.call.clone(), ", "states.insert(\"\", "),
+    ("protocol: invocations of others count", "sdk/protocol.blood", "if !(one.service == handler.service && one.handler == handler.name) { continue }", ""),
+    ("protocol: any deviation will do as the shortest", "sdk/protocol.blood", "lines.len() < other.len()", "true"),
+    ("protocol: a handler that hangs follows it", "sdk/protocol.blood", "if stories.counterexample({ _ => true }) is .Some(story) { return .Broken(story.clone()) }", ""),
+    ("check: nothing is left out", "sdk/story.blood", "if a.story.omission is .Some(omission) && ", "if a.story.omission is .Some(omission) && false && "),
+    ("check: another handler leaves it out", "sdk/doubt.blood", 'omission.who == "${target.service}/${target.handler}" && ', ""),
+    ("check: a call that is left out is made", "sdk/explore.blood", "    if story.calls[at].entries[slot].is_left_out { return }\n", ""),
+    ("check: one unnoticed answer is enough", "sdk/doubt.blood", "            unnoticed = unnoticed.filter { other => other != name }\n", ""),
+    ("check: nobody tells what is unnoticed", "sdk/doubt.blood", "        } else if !unnoticed.contains(name) { unnoticed.push(name) }", "        }"),
+    ("examples: only the simplest", "sdk/examples.blood", "[c for c in 0..width]", "[0]"),
+    ("examples: lists are empty", "sdk/examples.blood", "{ [0, 1] }", "{ [0] }"),
+    ("examples: numbers are huge", "sdk/examples.blood", "else if tape.at > choices.len() { std.u64.MAX } else { 0 }", "else { 0 }"),
+    ("examples: another awakeable is answered", "sdk/examples.blood", 'let start: str = "awakeable ${awakeable.name} "', 'let start: str = "awakeable "'),
+    ("examples: an answer comes only once", "sdk/explore.blood", "                for result in story.completed[c].results {\n", "                for result in story.completed[c].results[..1] {\n"),
+]
+
 REFUSED = [
     ("refused: a call of the recovery VM isn't written", "recovery/actions.blood",
      "    }, action)\n    (wanted(", "    }, Allowed { also: .None, result_id: 0, parent_span_id: 0, handle: .None })\n    (wanted(", "linear_not_consumed"),

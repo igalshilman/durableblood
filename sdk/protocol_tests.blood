@@ -1,0 +1,158 @@
+/// Protocols, worlds that answer anything, and what laws don't notice.
+namespace durable;
+
+priv const TAKE_MONEY: Action<u64, bool> = Action { name: "pay" }
+priv const GIVE_BACK: Action<u64, Nothing> = Action { name: "unpay", retry: .Forever }
+priv const WRITE_DOWN: Action<u64, Nothing> = Action { name: "note", retry: .Forever }
+priv const PACK: Handler<u64, u64> = Handler { service: "Shelf", name: "pack", kind: .Exclusive }
+priv const PACKED: State<u64> = State { service: "Shelf", name: "packed" }
+priv const OK: Awakeable<bool> = Awakeable { name: "ok" }
+priv const SELL: Handler<str, Nothing> = Handler { service: "Desk", name: "sell" }
+
+priv fn sell(how: str) -> Nothing needs { Journal } fails { Stop } {
+    let paid = try TAKE_MONEY.run(5)
+    match paid {
+        .Err(.Interrupted) => fail .Interrupted,
+        .Err(.Failed(why)) => { if how != "keeps the money" { let _ = GIVE_BACK.run(5)? }; fail .Failed(why.clone()) },
+        .Ok(false) => fail .Failed(Failure { message: "no money", code: 402 }),
+        .Ok(true) => {},
+    }
+    if how == "asks" {
+        let ticket: Ticket<bool> = OK.create()?
+        PACK.of(ticket.id).send(1)?
+        let _ = WRITE_DOWN.run(1)?
+    }
+    let _ = PACK.of("a").call(1)?
+    if how == "notes it" { let _ = WRITE_DOWN.run(1)? }
+    Nothing {}
+}
+
+priv layer Desk.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(SELL) { how => sell(how)? }?
+        call.on(PACK) { n => PACKED.set((PACKED.get()? ?? 0) + n)?; n }?
+    }
+}
+
+priv layer Desk.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(TAKE_MONEY); call.any(GIVE_BACK); call.any(WRITE_DOWN) } }
+
+@derive(Copy, Eq, Show)
+priv enum Sale { Open, Paying, Paid, Done }
+
+priv fn sale() -> Protocol<Sale> {
+    durable.protocol<Sale>(.Open)
+        .on(.Open, TAKE_MONEY.asked(), .Paying)
+        .on(.Paying, TAKE_MONEY.gave(.Some(false)), .Open)
+        .on(.Paying, TAKE_MONEY.gave(.Some(true)), .Paid)
+        .on(.Paying, GIVE_BACK.asked(), .Open)
+        .on(.Paid, PACK.of("a").gave(), .Done)
+        .may_return(.Done)
+        .may_fail(.Open)
+}
+
+priv const FAILING: Bounds = Bounds { lost_answers: 0 }
+
+priv fn sold(how: str) -> Stories<Nothing> { provide { Journal.Model, Desk.Handlers, Desk.World } { explore(SELL, how, Start { bounds: FAILING }) } }
+
+test "a protocol is followed, and all of it is used" {
+    assert sold("").deviation(SELL, sale()) == .None
+    assert sold("").deviation(SELL, sale().on(.Open, GIVE_BACK.asked(), .Open)) == .Unused(["unpay is asked for when it is `Sale.Open`"])
+    assert sold("").deviation(SELL, sale().on(.Paid, PACK.of("b").gave(), .Done)) == .Unused(["Shelf/pack of b gives something when it is `Sale.Paid`"])
+}
+
+test "what isn't in the protocol is told, with the way there" {
+    assert sold("keeps the money").deviation(SELL, sale()) == .Broken("  handler: pay(5)\n  world: pay fails for good\n  => the handler fails, and that must not be when it is `Sale.Paying`")
+    // Of several, the shortest. And who hangs follows no protocol.
+    assert sold("").deviation(SELL, durable.protocol<Sale>(.Open).on(.Open, TAKE_MONEY.asked(), .Paying)) == .Broken("  handler: pay(5)\n  world: pay gives false\n  => the handler fails, and that must not be when it is `Sale.Paying`")
+    let .Broken(hangs) = stories_of("waits for nobody").deviation(SHOP, durable.protocol<Sale>(.Open)) else { assert false; return }
+    assert hangs.ends_with("STUCK: waits for what never comes")
+    // A rule somewhere else is no reason to refuse what the world does.
+    assert sold("").deviation(SELL, sale().on(.Done, TAKE_MONEY.failed(), .Done)) == .Unused(["pay fails when it is `Sale.Done`"])
+    let .Broken(noted) = sold("notes it").deviation(SELL, sale().on(.Open, WRITE_DOWN.asked(), .Open)) else { assert false; return }
+    assert noted.ends_with("  Shelf[a]/pack: returns 1\n  handler: note(1)\n  => note is asked for, and that must not be when it is `Sale.Done`")
+    // Neither may it return where that isn't said, nor hang, protocol or not.
+    let .Broken(ended) = sold("").deviation(SELL, durable.protocol<Sale>(.Open).may_fail(.Open)) else { assert false; return }
+    assert ended.ends_with("=> the handler returns, and that must not be when it is `Sale.Open`")
+}
+
+test "every invocation follows the protocol by itself" {
+    provide { Journal.Model, Desk.Handlers, Desk.World } {
+        let two: Stories<Nothing> = explore(SELL, "", Start { beside: [SELL.with("")], bounds: Bounds { lost_answers: 0, failures: 0 } })
+        let protocol = durable.protocol<Sale>(.Open)
+            .on(.Open, TAKE_MONEY.asked(), .Paying)
+            .on(.Paying, TAKE_MONEY.gave(.Some(true)), .Paid)
+            .may_return(.Paid)
+            .may_fail(.Paying)
+        assert two.deviation(SELL, protocol) == .None
+    }
+}
+
+@derive(Eq, Show, std.Json, std.Draw)
+priv enum Answer { No, Maybe(bool), Yes { why: str, on: Option<bool> } }
+
+test "small values of a type" {
+    assert examples<bool>() == [false, true]
+    assert examples<Option<bool>>() == [.None, .Some(false), .Some(true)]
+    assert examples<Nothing>() == [Nothing {}]
+    assert examples<u64>() == [1] && examples<str>() == ["b"]
+    let none: Vec<bool> = []
+    assert examples<Vec<bool>>() == [none, [false].to_vec(), [true].to_vec()]
+    let answers: Vec<Answer> = examples<Answer>()
+    for one in [Answer.No, .Maybe(false), .Maybe(true), .Yes { why: "b", on: .None }, .Yes { why: "b", on: .Some(true) }] { assert answers.contains(one) }
+    assert examples<(bool, bool, bool, bool)>().len() == MOST_EXAMPLES
+}
+
+priv const ASK_SOMEBODY: Action<str, Nothing> = Action { name: "ask somebody" }
+priv const WAITER: Handler<bool, Option<bool>> = Handler { service: "Waiter", name: "wait" }
+priv const WHO: Handler<Nothing, bool> = Handler { service: "Who", name: "knows", kind: .Shared }
+
+priv layer Waiter.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(WAITER) { gives_it_away =>
+            let ticket: Ticket<bool> = OK.create()?
+            let _ = ASK_SOMEBODY.run(if gives_it_away { "see https://example.com/${ticket.id}?yes or no" } else { "yes or no?" })?
+            if WHO.of("x").call(Nothing {})? { ticket.future.wait_for(1_000)? } else { .None }
+        }?
+    }
+}
+
+priv layer Waiter.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(ASK_SOMEBODY); call.any_answer(OK); call.any_call(WHO.of("x")) } }
+
+test "whoever knows the id of an awakeable may complete it with anything" {
+    provide { Journal.Model, Waiter.Handlers, Waiter.World } {
+        let known: Stories<Option<bool>> = explore(WAITER, true, Start { bounds: Bounds { lost_answers: 0, failures: 0 } })
+        for answer in [Option.Some(true), .Some(false), .None] { known.expect_sometimes("$answer") { end => end.outcome == .Returned(answer) } }
+        assert known.endings.len() == 4
+        let unknown: Stories<Option<bool>> = explore(WAITER, false, Start { bounds: Bounds { lost_answers: 0, failures: 0 } })
+        unknown.expect_always("nobody answers") { end => end.outcome == .Returned(.None) }
+    }
+}
+
+test "a handler leaves out its own steps only" {
+    let omission = Omission { who: "Desk/sell", step: "call Shelf/pack", answer: .None }
+    let packs: Command = .Call { target: target_of(PACK.of("a")), input: "1" }
+    assert omission.is_of(target_of(SELL), packs)
+    assert !omission.is_of(target_of(PACK), packs)
+    assert !omission.is_of(target_of(SELL), .Send { target: target_of(PACK.of("a")), input: "1", delay_ms: 0 })
+}
+
+test "a step that no law would miss is told" {
+    provide { Journal.Model, Desk.Handlers, Desk.World } {
+        let start = Start { bounds: FAILING }
+        let all: Vec<str> = unnoticed_omissions(SELL, "notes it", start, { mut stories => stories.expect_always("fine") { _ => true } })
+        assert std.text.join(all, "\n") == std.text.join(["Desk/sell leaves out: pay", "Desk/sell leaves out: unpay", "Desk/sell leaves out: call Shelf/pack", "Desk/sell leaves out: note", "Shelf/pack leaves out: set packed"], "\n")
+        assert unnoticed_omissions(SELL, "notes it", start, { mut stories =>
+            stories.expect_follows(SELL, sale())
+            stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
+        }) == ["Desk/sell leaves out: note"]
+        // One of the answers it could make up gives it away: that will do.
+        let law: str = "no goods without money"
+        assert !unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always(law) { end => end.outcome is .Failed(_) || !end.performed(TAKE_MONEY).is_empty() } }).contains("Desk/sell leaves out: pay")
+        // Of the laws that are broken anyway nothing can be told.
+        assert unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always("never") { _ => false } }).is_empty()
+        durable.check(SELL, "", start) { mut stories =>
+            stories.expect_follows(SELL, sale())
+            stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
+        }
+    }
+}

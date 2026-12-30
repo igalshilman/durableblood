@@ -1,0 +1,3 @@
+#!/bin/sh
+# See `make hooks`.
+exec make -s verify

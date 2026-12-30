@@ -2,8 +2,8 @@ namespace lock;
 
 priv layer World: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(BEGIN) { _, _ => durable.Nothing {} }
-        call.on(FINISH) { _, _ => durable.Nothing {} }
+        call.any(BEGIN)
+        call.any(FINISH)
     }
 }
 
@@ -13,6 +13,33 @@ priv fn at_work(now: durable.Ending<durable.Nothing>) -> u64 {
     let jobs: Vec<str> = []
     for job in now.performed(BEGIN) { if !finished.contains(job) && !jobs.contains(job) { jobs.push(job.clone()) } }
     jobs.len()
+}
+
+/// What a job does with the lock.
+@derive(Copy, Eq, Show)
+priv enum Lock.State { Away, InLine, Mine, AtWork, Finished }
+
+priv fn job_with_lock() -> durable.Protocol<Lock.State> {
+    durable.protocol<Lock.State>(.Away)
+        .on(.Away, ACQUIRE.asked(), .InLine)
+        .on(.InLine, YOURS.gave(), .Mine)
+        .on(.Mine, BEGIN.asked(), .AtWork)
+        .on(.AtWork, FINISH.asked(), .Finished)
+        .on(.Finished, RELEASE.asked(), .Away)
+        // Cancelled before its turn.
+        .on(.InLine, RELEASE.asked(), .Away)
+        .may_return(.Away)
+        .may_fail(.Away)
+}
+
+test "whoever has the lock gives it back" {
+    provide { durable.Journal.Model, Lock.Handlers, World } {
+        durable.check(JOB, "a", durable.Start { beside: [JOB.with("b")], bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+            stories.expect_follows(JOB, job_with_lock())
+            stories.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
+            stories.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
+        }
+    }
 }
 
 priv fn stories_of(others: Vec<str>, bounds: durable.Bounds) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Model } {
@@ -30,16 +57,13 @@ test "who doesn't give the id of an awakeable blocks nobody" {
 
 test "one at a time, and everyone gets a turn" {
     provide { durable.Journal.Model, Lock.Handlers, World } {
-        for stories in [
-            stories_of(["b"], durable.Bounds { cancellations: 1 }),
-            // It takes a third one to see who is next when somebody in the middle or at the end gives up.
-            stories_of(["b", "c"], durable.Bounds { cancellations: 1, lost_answers: 0, failures: 0 }),
-        ] {
-            stories.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
-            // Nobody waits forever either: `expect_always` sees to that by itself.
-            stories.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
-            stories.expect_sometimes("all of them did it") { end => end.outcomes(JOB).all { outcome => outcome is .Returned(_) } }
-        }
-        stories_of(["b"], durable.Bounds { cancellations: 1, failures: 0 }).expect_sometimes("one gives up before its turn") { end => end.outcome == .Failed(durable.CANCELLED) && end.performed(BEGIN) == ["b"] }
+        // It takes a third one to see who is next when somebody in the middle or at the end gives up.
+        let three = stories_of(["b", "c"], durable.Bounds { cancellations: 1, lost_answers: 0, failures: 0 })
+        three.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
+        // Nobody waits forever either: `expect_always` sees to that by itself.
+        three.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
+        three.expect_sometimes("all of them did it") { end => end.outcomes(JOB).all { outcome => outcome is .Returned(_) } }
+        let two = stories_of(["b"], durable.Bounds { cancellations: 1, failures: 0 })
+        two.expect_sometimes("one gives up before its turn") { end => end.outcome == .Failed(durable.CANCELLED) && end.performed(BEGIN) == ["b"] }
     }
 }

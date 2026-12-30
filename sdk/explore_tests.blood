@@ -75,6 +75,10 @@ test "the shortest story that breaks a law is told" {
     assert (broken ?? "") == "  handler: charge(5)\n  world: charge gives 5\n  handler: ship(5)\n  world: ship fails, and is tried again: no truck\n  world: ship fails the last time: no truck\n  => fails: no truck (500)"
 }
 
+test "of many stories, the shortest" {
+    assert stories_of("polls", NOTHING_GOES_WRONG).counterexample({ _ => false }) == .Some("  handler: poll(1)\n  world: poll gives 1\n  => returns 1")
+}
+
 test "mistakes that break every law" {
     let told: Vec<str> = []
     for how in ["forgets the action", "waits for nobody", "never ends"] { told.push(stories_of(how, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "") }
@@ -85,7 +89,8 @@ test "mistakes that break every law" {
 
 test "what isn't a mistake" {
     for how in ["waits for nobody, but not long", "answers itself", "asks another", "counts", "undoes it"] {
-        stories_of(how, Bounds { cancellations: 1 }).expect_always("it ends") { _ => true }
+        let all = stories_of(how, Bounds { cancellations: 1 })
+        all.expect_always("it ends") { _ => true }
     }
     assert stories_of("waits for nobody, but not long").endings.all { end => end.outcome == .Returned(7) }
     assert stories_of("answers itself").endings.all { end => end.outcome == .Returned(9) }
@@ -100,18 +105,21 @@ test "the world may answer one or the other" {
 }
 
 test "a call can fail" {
-    stories_of("asks another").expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
+    let all2 = stories_of("asks another")
+    all2.expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
 }
 
 test "time passes between setting two timers" {
     let stories: Stories<u64> = stories_of("a long timer, then a short one")
     stories.expect_sometimes("the long one is over first") { end => end.outcome == .Returned(0) }
     stories.expect_sometimes("the short one is") { end => end.outcome == .Returned(1) }
-    stories_of("a short timer, then a long one").expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
+    let all3 = stories_of("a short timer, then a long one")
+    all3.expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
 }
 
 test "a timer is over, whether somebody looks or not" {
-    stories_of("a timer that was over long ago").expect_always("nothing is faster") { end => end.outcome == .Returned(1) }
+    let all4 = stories_of("a timer that was over long ago")
+    all4.expect_always("nothing is faster") { end => end.outcome == .Returned(1) }
 }
 
 test "who waits for the first of two actions doesn't know about the second" {
@@ -121,7 +129,8 @@ test "who waits for the first of two actions doesn't know about the second" {
 }
 
 test "state is kept, and nothing is written twice" {
-    stories_of("counts").expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL.of("a")) == .Some(2) }
+    let all5 = stories_of("counts")
+    all5.expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL.of("a")) == .Some(2) }
 }
 
 test "an answer that gets lost has the action tried again" {

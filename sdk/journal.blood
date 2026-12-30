@@ -78,7 +78,8 @@ pub enum Command {
     Get { service: str, key: str }
     Set { service: str, key: str, value: str }
     Clear { service: str, key: str }
-    Awakeable
+    /// `name`: for people, and tests.
+    Awakeable { name: str }
     Complete { id: str, result: Result<str, Failure> }
 }
 
@@ -100,7 +101,7 @@ impl std.Show for Command {
             .Get { key, .. } => "read $key",
             .Set { key, value, .. } => "set $key = $value",
             .Clear { key, .. } => "clear $key",
-            .Awakeable => "create an awakeable",
+            .Awakeable { name } => "create the awakeable $name",
             .Complete { id, result: .Ok(value) } => "complete $id with $value",
             .Complete { id, result: .Err(failure) } => "reject $id: $failure",
         })

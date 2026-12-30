@@ -255,11 +255,11 @@ priv fn retell(input: str, story: Call) -> Result<Option<Result<str, Failure>>, 
         let at: u64 = slot.raw.to_u64()
         // An awakeable has no command.
         let awakeables: u64 = 0
-        for i in 0..at { if story.entries[i].command is .Awakeable { awakeables += 1 } }
+        for i in 0..at { if story.entries[i].command is .Awakeable { .. } { awakeables += 1 } }
         let result: Result<Option<str>, Failure> = match story.entries[at].result { .Some(result) => result.clone(), .None => return .Err("settled, and has no result") }
         match story.entries[at].command {
             .Get { .. } => continue,
-            .Awakeable => r.signal(17 + awakeables.to_u32(), match result { .Ok(value) => value.clone(), .Err(_) => .None }),
+            .Awakeable { .. } => r.signal(17 + awakeables.to_u32(), match result { .Ok(value) => value.clone(), .Err(_) => .None }),
             _ => {
                 if at - awakeables >= r.commands.len() { return .Err("the model is ahead, at ${story.entries[at].command}") }
                 r.finish(at - awakeables, result)
@@ -269,7 +269,7 @@ priv fn retell(input: str, story: Call) -> Result<Option<Result<str, Failure>>, 
     }
     let issued: u64 = 0
     for entry in story.entries {
-        if entry.command is .Awakeable { continue }
+        if entry.command is .Awakeable { .. } { continue }
         let due: u64 = match entry.command { .Sleep { ms } => ms, .Send { delay_ms, .. } => delay_ms, _ => 0 }
         if issued < r.commands.len() && r.commands[issued].due != due { return .Err("$due ms, and here ${r.commands[issued].due}") }
         issued += 1

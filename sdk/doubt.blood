@@ -1,0 +1,88 @@
+/// Whether the laws would notice a mistake. The handlers are explored again and again, each time with one
+/// of their steps left out: a test that still passes doesn't say what the step is for.
+namespace durable;
+
+/// A step that a handler leaves out, and goes on as if it had done it.
+@derive(Eq)
+struct Omission {
+    /// Of the handler: `Shop/checkout`.
+    priv who: str,
+    priv step: str,
+    /// What it believes to have got.
+    priv answer: Option<str>,
+}
+
+/// Goes through all stories, as `explore` does, and checks the laws. Then does it again without each of
+/// the actions, calls, sends and writes that there are, one at a time, and the laws have to break: be it an
+/// `expect_sometimes`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
+pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
+    let stories: Stories<Out> = every_story(handler, input, start, .None)
+    laws(mut stories)
+    let unnoticed: Vec<str> = unnoticed_omissions(handler, input, start, laws)
+    if unnoticed.is_empty() { return }
+    for name in unnoticed { let _ = dbg("no law would notice: $name") }
+    std.test.fail_msg("no law would notice: ${std.text.join(unnoticed, ", or ")}")
+}
+
+/// The steps that could be left out, and the laws would hold.
+priv fn unnoticed_omissions<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Model } {
+    let stories: Stories<Out> = every_story(handler, input, start, .None)
+    let omissions: Vec<Omission> = stories.omissions()
+    // Then the handler has a mistake already.
+    if is_broken(mut stories, laws) { return [] }
+    let unnoticed: Vec<str> = []
+    let noticed: Vec<str> = []
+    for omission in omissions {
+        let name: str = "${omission.who} leaves out: ${omission.step}"
+        if noticed.contains(name) { continue }
+        let without: Stories<Out> = every_story(handler, input, start, .Some(omission.clone()))
+        if is_broken(mut without, laws) {
+            noticed.push(name.clone())
+            unnoticed = unnoticed.filter { other => other != name }
+        } else if !unnoticed.contains(name) { unnoticed.push(name) }
+    }
+    unnoticed
+}
+
+/// Whether one of the laws is, without telling anybody.
+priv fn is_broken<Out>(mut stories: Stories<Out>, laws: (mut Stories<Out>) -> ()) -> bool {
+    stories.is_doubted = true
+    laws(mut stories)
+    stories.is_broken
+}
+
+/// Every step of a handler in the stories, with each of the answers it got.
+priv fn Stories.omissions<Out>(stories: Stories<Out>) -> Vec<Omission> {
+    let found: Vec<Omission> = []
+    for ending in stories.endings {
+        for call in ending.story.calls {
+            for entry in call.entries {
+                let .Some(step) = entry.command.as_step() else { continue }
+                let answer: Option<str> = match entry.command {
+                    .Run { .. } | .Call { .. } => if entry.result is .Some(.Ok(.Some(text))) { .Some(text.clone()) } else { continue },
+                    _ => .None,
+                }
+                let one = Omission { who: "${call.target.service}/${call.target.handler}", step, answer }
+                if !found.contains(one) { found.push(one) }
+            }
+        }
+    }
+    found
+}
+
+/// What does something, and what it is called whoever it is done to.
+priv fn Command.as_step(command: Command) -> Option<str> {
+    match command {
+        .Run { action, .. } => .Some(action.clone()),
+        .Call { target, .. } => .Some("call ${target.service}/${target.handler}"),
+        .Send { target, .. } => .Some("send ${target.service}/${target.handler}"),
+        .Set { key, .. } => .Some("set $key"),
+        .Clear { key, .. } => .Some("clear $key"),
+        .Complete { .. } => .Some("complete an awakeable"),
+        .Sleep { .. } | .Now | .Get { .. } | .Awakeable { .. } => .None,
+    }
+}
+
+fn Omission.is_of(omission: Omission, target: Target, command: Command) -> bool {
+    omission.who == "${target.service}/${target.handler}" && command.as_step() == .Some(omission.step.clone())
+}

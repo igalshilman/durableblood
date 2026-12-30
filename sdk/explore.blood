@@ -68,7 +68,14 @@ impl<Out: std.Show> std.Show for Outcome<Out> {
 /// How a story ends, or a moment of it.
 pub struct Ending<Out> { pub outcome: Outcome<Out>, priv story: Story }
 
-pub struct Stories<Out> { pub endings: Vec<Ending<Out>>, priv moments: Vec<Story> }
+pub struct Stories<Out> {
+    pub endings: Vec<Ending<Out>>,
+    /// Those that differ, each with the first way there.
+    priv moments: Vec<Story>,
+    /// Whether nobody is to be told of a broken law, only `is_broken`: see `check`.
+    priv is_doubted: bool = false,
+    priv is_broken: bool = false,
+}
 
 /// More than this need a smaller input to be tested with, or lower bounds.
 priv const MOST_MOMENTS: u64 = 100_000
@@ -79,7 +86,11 @@ priv const LONGEST_STORY: u64 = 500
 priv const EXPLORED: str = "inv"
 
 pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start = Start {}) -> Stories<Out> needs { Handlers, Actions, Model } {
-    let first = Story {}
+    every_story(handler, input, start, .None)
+}
+
+priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, omission: Option<Omission>) -> Stories<Out> needs { Handlers, Actions, Model } {
+    let first = Story { omission: omission.clone() }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
     first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
     for i in 0..start.beside.len() {
@@ -121,7 +132,7 @@ pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In
 priv struct Mistake { priv why: str }
 
 /// The story, with one more thing that happened in it, that this call gets to know of.
-priv struct Event { priv story: Story, priv call: str }
+priv struct Move { priv story: Story, priv call: str }
 
 /// Nothing happens any more.
 priv fn ending_of<Out: std.Json>(story: Story) -> Ending<Out> {
@@ -181,7 +192,8 @@ priv fn result_of_handler(served: Result<(), Stop>, call: Serving, ran: Call) ->
 /// Whoever is next with the object has it now.
 fn Story.end(mut story: Story, at: u64, move result: Result<str, Failure>) {
     let id: str = story.calls[at].id.clone()
-    if story.calls.len() > 1 { story.tell("${story.calls[at].who}: ${match result { .Ok(text) => "returns $text", .Err(why) => "fails: $why" }}") }
+    let line: str = if story.calls.len() == 1 { "" } else { "${story.calls[at].who}: ${match result { .Ok(text) => "returns $text", .Err(why) => "fails: $why" }}" }
+    story.tell_of(at, line, Event { what: if result is .Ok(_) { .Returned } else { .Ended } })
     story.calls[at].status = .Over(result)
     story.timers = story.timers.filter { timer => timer.call != id }
     story.leave_queue(at)
@@ -198,6 +210,7 @@ fn Story.leave_queue(mut story: Story, at: u64) {
 /// Has another handler called, if that is what the entry is, and the test doesn't answer for it.
 fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) needs { Actions } {
     let .Some(at) = story.find(caller) else { return }
+    if story.calls[at].entries[slot].is_left_out { return }
     let (target, input, delay_ms): (Target, str, u64) = match story.calls[at].entries[slot].command {
         .Call { target, input } => (target.clone(), input.clone(), 0),
         .Send { target, input, delay_ms } => (target.clone(), input.clone(), delay_ms),
@@ -223,8 +236,8 @@ fn Call.arrive(mut call: Call, mut story: Story) {
 
 // --- What can happen
 
-priv fn every_next(story: Story, bounds: Bounds) -> Vec<Event> needs { Actions } fails { Mistake } {
-    let next: Vec<Event> = []
+priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } fails { Mistake } {
+    let next: Vec<Move> = []
     for at in 0..story.calls.len() {
         let id: str = story.calls[at].id.clone()
         match story.calls[at].status {
@@ -233,25 +246,25 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Event> needs { Actions }
                 let call: Call = later.calls[at].clone()
                 call.arrive(mut later)
                 later.calls[at] = call
-                next.push(Event { story: later, call: id.clone() })
+                next.push(Move { story: later, call: id.clone() })
             },
             .Queued => if story.has_turn(at) {
                 let later: Story = story.clone()
                 later.calls[at].status = .Waits([])
-                next.push(Event { story: later, call: id.clone() })
+                next.push(Move { story: later, call: id.clone() })
             },
             .Waits(slots) => {
                 let results: Vec<Story> = []
                 // Of what isn't waited for, nobody can tell whether it is there: so it isn't yet.
                 story.every_result(at, slots, bounds, mut results)?
-                for later in results { next.push(Event { story: later.clone(), call: id.clone() }) }
+                for later in results { next.push(Move { story: later.clone(), call: id.clone() }) }
                 // Another wait is to be interrupted, or a call to be cancelled.
                 let matters: bool = slots.any { slot => { let command: Command = story.calls[at].entries[slot.raw.to_u64()].command; !is_steady(command) || command is .Call { .. } } }
                 if matters && story.spent.cancellations < bounds.cancellations {
                     let later: Story = story.clone()
                     later.spent.cancellations += 1
                     later.cancel(at)
-                    next.push(Event { story: later, call: id.clone() })
+                    next.push(Move { story: later, call: id.clone() })
                 }
             },
             .Later | .Over(_) => {},
@@ -260,7 +273,7 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Event> needs { Actions }
             let later: Story = story.clone()
             later.calls[at].is_cancel_coming = false
             later.cancel(at)
-            next.push(Event { story: later, call: id.clone() })
+            next.push(Move { story: later, call: id.clone() })
         }
     }
     story.every_timer(mut next)
@@ -294,7 +307,7 @@ fn Story.cancel(mut story: Story, at: u64) {
 ///
 /// How much time passes in between nobody knows: the later of two timers is over first only if it is
 /// the shorter one, and then it needn't be.
-fn Story.every_timer(story: Story, mut next: Vec<Event>) {
+fn Story.every_timer(story: Story, mut next: Vec<Move>) {
     let matters: Vec<bool> = story.timers.map { timer => timer.slot == NO_RESULT && story.is_later(timer.call) || story.waits_for(timer) }
     for t in 0..story.timers.len() {
         if !matters[t] { continue }
@@ -310,7 +323,7 @@ fn Story.every_timer(story: Story, mut next: Vec<Event>) {
         if later.now < timer.due { later.now = timer.due }
         for one in before { later.end_timer(one) }
         later.end_timer(timer)
-        next.push(Event { story: later, call: timer.call.clone() })
+        next.push(Move { story: later, call: timer.call.clone() })
     }
 }
 
@@ -343,16 +356,19 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
             .Call { target, input } => if story.find("${ran.id}/$i") is .Some(called) {
                 if story.calls[called].status is .Over(result) {
                     let later: Story = story.clone()
-                    later.settle(at, i, match result { .Ok(text) => .Ok(.Some(text.clone())), .Err(why) => .Err(why.clone()) }, "")
+                    later.settle(at, i, with_value(result), "")
                     next.push(later)
                 }
             } else { story.answer_call(at, i, target, input, bounds, mut next)? },
-            .Awakeable => for c in 0..story.completed.len() {
-                if story.completed[c].id != "awakeable ${ran.id}/$i" { continue }
-                let later: Story = story.clone()
-                let .Some(came) = later.completed.try_remove(c) else { continue }
-                later.settle(at, i, match came.result { .Ok(text) => .Ok(.Some(text.clone())), .Err(failure) => .Err(failure.clone()) }, "world: ${came.id} is completed")
-                next.push(later)
+            .Awakeable { name } => for c in 0..story.completed.len() {
+                let id: str = awakeable_id(name, ran.id, i)
+                if story.completed[c].id != id { continue }
+                for result in story.completed[c].results {
+                    let later: Story = story.clone()
+                    let _ = later.completed.try_remove(c)
+                    later.settle(at, i, with_value(result), "world: $id is ${match result { .Ok(value) => "completed with $value", .Err(why) => "rejected: $why" }}")
+                    next.push(later)
+                }
             },
             _ => {},
         }
@@ -370,7 +386,17 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
 fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<str>, Failure>, told: str) {
     story.calls[at].entries[i].result = .Some(result)
     story.calls[at].settled.push(Slot { raw: i.to_u32() })
-    if !told.is_empty() { story.tell(told) }
+    let event: Event = match story.calls[at].entries[i].command {
+        .Run { action, .. } => Event { what: .Gave, name: action.clone() },
+        .Awakeable { name } => Event { what: .Gave, name: name.clone() },
+        .Call { target, .. } => target.event(),
+        _ => { if !told.is_empty() { story.tell(told) }; return },
+    }
+    match story.calls[at].entries[i].result {
+        .Some(.Ok(value)) => event.value = value.clone(),
+        _ => event.what = .Failed,
+    }
+    story.tell_of(at, told, event)
 }
 
 /// Tries an action. `is_alone`: none is waited for beside it, and its result is stored at once.
@@ -428,9 +454,14 @@ fn Story.end_action(mut story: Story, at: u64, i: u64, is_alone: bool, move resu
 
 fn Story.complete(mut story: Story, completed: Vec<Completed>) fails { Mistake } {
     for one in completed {
-        if !story.calls.any({ call => one.id.starts_with("awakeable ${call.id}/") }) { fail Mistake { why: "completes `${one.id}`, and nobody created that" } }
+        if !story.calls.any({ call => call.has_created(one.id) }) { fail Mistake { why: "completes `${one.id}`, and nobody created that" } }
         story.completed.push(one.clone())
     }
+}
+
+fn Call.has_created(call: Call, id: str) -> bool {
+    for i in 0..call.entries.len() { if call.entries[i].command is .Awakeable { name } && awakeable_id(name, call.id, i) == id { return true } }
+    false
 }
 
 priv fn every_answer(first: str, others: Vec<str>) -> Vec<str> {

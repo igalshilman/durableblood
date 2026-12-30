@@ -1,0 +1,154 @@
+/// What a handler has to do, as a table: the states something goes through, such as the money of an
+/// order, and what may happen in each. What isn't in the table is a mistake of the handler, and what is
+/// in it and never happens is one of the table.
+namespace durable;
+
+/// What happens to an invocation, for a rule to ask for: `CHARGE.asked()`, `RESERVE.gave(.Some(true))`.
+@derive(Eq)
+pub struct Event {
+    priv what: What,
+    /// Of the action, handler or awakeable.
+    priv name: str = "",
+    /// The object, of a handler that is called: any, if it is empty.
+    priv key: str = "",
+    /// Any, if there is none.
+    priv value: Option<str> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum What { Asked, Gave, Failed, Returned, Ended }
+
+priv fn Handler.event<In, Out>(handler: Handler<In, Out>, what: What) -> Event { Event { what, name: "${handler.service}/${handler.name}", key: handler.key.clone() } }
+
+/// The handler decided on it: from here on it may be done, whatever comes back.
+pub fn Action.asked<In, Out>(action: Action<In, Out>) -> Event { Event { what: .Asked, name: action.name.clone() } }
+/// Its result is there: this one, or any.
+pub fn Action.gave<In, Out: std.Json>(action: Action<In, Out>, value: Option<Out> = .None) -> Event { Event { what: .Gave, name: action.name.clone(), value: text_of(value) } }
+/// It failed for good. Nobody knows whether it was done, unless it was refused.
+pub fn Action.failed<In, Out>(action: Action<In, Out>) -> Event { Event { what: .Failed, name: action.name.clone() } }
+
+/// It is called, or sent something.
+pub fn Handler.asked<In, Out>(handler: Handler<In, Out>) -> Event { handler.event(.Asked) }
+pub fn Handler.gave<In, Out: std.Json>(handler: Handler<In, Out>, value: Option<Out> = .None) -> Event { Event { value: text_of(value), ..handler.event(.Gave) } }
+pub fn Handler.failed<In, Out>(handler: Handler<In, Out>) -> Event { handler.event(.Failed) }
+
+pub fn Awakeable.gave<T: std.Json>(awakeable: Awakeable<T>, value: Option<T> = .None) -> Event { Event { what: .Gave, name: awakeable.name.clone(), value: text_of(value) } }
+pub fn Awakeable.failed<T>(awakeable: Awakeable<T>) -> Event { Event { what: .Failed, name: awakeable.name.clone() } }
+
+priv fn text_of<T: std.Json>(value: Option<T>) -> Option<str> { if value is .Some(one) { .Some(std.json.encode(one)) } else { .None } }
+
+/// Whether the event `happened` is one that the rule asks for.
+priv fn Event.is_met_by(event: Event, happened: Event) -> bool {
+    event.what == happened.what && event.name == happened.name && (event.key.is_empty() || event.key == happened.key) && (event.value.is_none() || event.value == happened.value)
+}
+
+impl std.Show for Event {
+    fn show(event: Self, mut out: str) {
+        let name: str = if event.key.is_empty() { event.name.clone() } else { "${event.name} of ${event.key}" }
+        out.push(match event.what {
+            .Asked => "$name is asked for",
+            .Gave => "$name gives ${event.value ?? "something"}",
+            .Failed => "$name fails",
+            .Returned => "the handler returns",
+            .Ended => "the handler fails",
+        })
+    }
+}
+
+/// `from`, `to`: of the states of the protocol.
+priv struct Rule { priv from: u64, priv event: Event, priv to: u64 }
+
+///     durable.protocol<Money>(.Untouched)
+///         .on(.Untouched, CHARGE.asked(), .Asked)
+///         .on(.Asked, CHARGE.gave(), .Paid)
+///         .on(.Asked, REFUND.asked(), .Back)
+///         .may_return(.Paid)
+///         .may_fail(.Untouched)
+///         .may_fail(.Back)
+///
+/// Whatever a rule names is governed by it. The handler may ask for it, return and fail only where the
+/// table says so. What comes from outside and has no rule in a state changes nothing.
+pub struct Protocol<S> { priv states: Vec<S>, priv rules: Vec<Rule> }
+
+pub fn durable.protocol<S>(move start: S) -> Protocol<S> { Protocol<S> { states: [start], rules: [] } }
+
+/// The first rule that fits is the one that counts.
+pub fn Protocol.on<S: std.Eq>(move protocol: Protocol<S>, move from: S, move event: Event, move to: S) -> Protocol<S> {
+    let rule = Rule { from: protocol.state(from), event, to: protocol.state(to) }
+    protocol.rules.push(rule)
+    protocol
+}
+
+pub fn Protocol.may_return<S: std.Eq>(move protocol: Protocol<S>, move from: S) -> Protocol<S> { protocol.may_end(from, .Returned) }
+
+/// Fails for good, also because it was cancelled.
+pub fn Protocol.may_fail<S: std.Eq>(move protocol: Protocol<S>, move from: S) -> Protocol<S> { protocol.may_end(from, .Ended) }
+
+priv fn Protocol.may_end<S: std.Eq>(move protocol: Protocol<S>, move from: S, what: What) -> Protocol<S> {
+    let at: u64 = protocol.state(from)
+    protocol.rules.push(Rule { from: at, event: Event { what }, to: at })
+    protocol
+}
+
+priv fn Protocol.state<S: std.Eq>(mut protocol: Protocol<S>, move state: S) -> u64 {
+    for i in 0..protocol.states.len() { if protocol.states[i] == state { return i } }
+    protocol.states.push(state)
+    protocol.states.len() - 1
+}
+
+/// Checks that every invocation of the handler follows the table, however things go, and that every
+/// rule of it is used. Shows the shortest story that doesn't.
+pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) needs { std.test.Asserts } {
+    match stories.deviation(handler, protocol) {
+        .None => {},
+        .Broken(story) => stories.show_broken("${handler.service}/${handler.name} follows its protocol", story),
+        .Unused(rules) => stories.fail("in none of ${stories.endings.len()} stories: ${std.text.join(rules, ", or ")}"),
+    }
+}
+
+@derive(Eq, Show)
+enum Deviation { None, Broken(str), Unused(Vec<str>) }
+
+/// Looks at endings only: what happened to an invocation before, and in which order, follows from its
+/// journal, and every journal there is ends up in one of them.
+fn Stories.deviation<Out: std.Show, In, R, S: std.Show>(stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) -> Deviation {
+    if stories.counterexample({ _ => true }) is .Some(story) { return .Broken(story.clone()) }
+    let is_used: Vec<bool> = [false for _ in 0..protocol.rules.len()]
+    let shortest: Option<Vec<str>> = .None
+    for ending in stories.endings {
+        let lines: Vec<str> = []
+        // By the id of the invocation: which of the states of the protocol it is in.
+        let states: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        for one in ending.story.told {
+            if !one.line.is_empty() { lines.push("  ${one.line}") }
+            let .Some(happened) = one.event else { continue }
+            if !(one.service == handler.service && one.handler == handler.name) { continue }
+            let now: u64 = states.get_cloned(one.call) ?? 0
+            match protocol.after(now, happened) {
+                .Rule(r) => { is_used[r] = true; states.insert(one.call.clone(), protocol.rules[r].to) },
+                .Nothing => {},
+                .Wrong => {
+                    lines.push("  => $happened, and that must not be when it is `${protocol.states[now]}`")
+                    if shortest is .None || shortest is .Some(other) && lines.len() < other.len() { shortest = .Some(lines.clone()) }
+                    break
+                },
+            }
+        }
+    }
+    if shortest is .Some(lines) { return .Broken(std.text.join(lines, "\n")) }
+    let unused: Vec<str> = ["${protocol.rules[r].event} when it is `${protocol.states[protocol.rules[r].from]}`" for r in 0..is_used.len() if !is_used[r]]
+    if unused.is_empty() { .None } else { .Unused(unused) }
+}
+
+@derive(Copy)
+priv enum Next { Rule(u64), Nothing, Wrong }
+
+priv fn Protocol.after<S>(protocol: Protocol<S>, now: u64, happened: Event) -> Next {
+    let is_governed: bool = happened.what == .Returned || happened.what == .Ended
+    for r in 0..protocol.rules.len() {
+        if !protocol.rules[r].event.is_met_by(happened) { continue }
+        if protocol.rules[r].from == now { return .Rule(r) }
+        if happened.what == .Asked { is_governed = true }
+    }
+    if is_governed { .Wrong } else { .Nothing }
+}

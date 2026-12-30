@@ -29,11 +29,15 @@ SIMULATED = $(wildcard core/*.blood wire/*.blood log/*.blood inbox/*.blood vm/*.
 
 EXAMPLES = shop transfer signup lock agent
 
-.PHONY: fast verify slow all deps build lint test e2e mutants differential recorded shared-core toolchain
+.PHONY: fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
 
 fast: lint test
 
 verify: fast slow
+
+# Has git run `make fast` before a commit, and `make verify` before a push.
+hooks:
+	git config core.hooksPath .githooks
 
 all: verify e2e differential recorded mutants
 
