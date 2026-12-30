@@ -46,14 +46,15 @@ mutants: build
 	python3 mutants/run.py --jobs $(JOBS) --shard $(SHARD)
 
 # New random attempts, with what the Rust VM does in them. The same SEED gives the same attempts.
-# The package is copied to a temporary directory, which stays there.
+# The package and the Rust crate are copied to a temporary directory, which stays there.
 differential: deps shared-core
 	@copy=$$(mktemp -d); echo "SEED=$(SEED) SCRIPTS=$(SCRIPTS) in $$copy"; \
-	tar -c --exclude=./.git --exclude=./.blood --exclude=./differential . | tar -x -C "$$copy"; \
+	differential/reference.sh $(SHARED_CORE) $(SHARED_CORE_COMMIT) "$$copy/sdk-shared-core"; \
+	mkdir "$$copy/port"; tar -c --exclude=./.git --exclude=./.blood --exclude=./differential/target . | tar -x -C "$$copy/port"; \
+	export CARGO_TARGET_DIR="$$PWD/differential/target"; cd "$$copy/port"; \
 	generate="cargo run --release --locked --manifest-path differential/Cargo.toml"; \
-	$$generate --bin differential -- $(SEED) $(SCRIPTS) > "$$copy/tests/differential.corpus"; \
-	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > "$$copy/recovery/differential.corpus"; \
-	cd "$$copy"; \
+	$$generate --bin differential -- $(SEED) $(SCRIPTS) > tests/differential.corpus; \
+	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > recovery/differential.corpus; \
 	blood test 'restate.answers and writes what the Rust VM does' --timeout 120; \
 	blood test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
 

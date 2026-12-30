@@ -4,8 +4,7 @@
 //!     cargo run --release -- <seed> <scripts> > ../tests/differential.corpus
 //!
 //! Each script is one attempt. The next one often replays its journal, sometimes with the handler
-//! changed, so that journal mismatches show too. Where the Rust VM iterates a `HashMap`, its choice
-//! is random: the generator never gives it more than one thing to choose from.
+//! changed, so that journal mismatches show too, and at times the runtime breaks the protocol.
 
 use bytes::Bytes;
 use prost::Message;
@@ -480,11 +479,9 @@ struct Attempt {
     invocation: Invocation,
     /// Handles there are.
     handles: Vec<u32>,
-    /// Runs neither picked for execution nor ended; the awaited ones are chosen from at random.
-    to_execute: BTreeSet<u32>,
     executing: BTreeSet<u32>,
-    ephemeral: Option<u32>,
-    cleared: bool,
+    /// Ephemeral commands whose result wasn't taken yet.
+    ephemeral: Vec<u32>,
     closed_input: bool,
     over: bool,
     recording: bool,
@@ -522,21 +519,20 @@ impl Attempt {
             (_, "await") => {
                 if words[0] == "run" {
                     let run = words[1].parse().unwrap();
-                    self.to_execute.remove(&run);
                     self.executing.insert(run);
                 }
             }
             (_, "prop") => {
                 let run = op[1].parse().unwrap();
-                self.to_execute.remove(&run);
                 self.executing.remove(&run);
             }
             (_, "etake") => {
                 if result != "none" {
-                    self.ephemeral = None
+                    let taken = op[1].parse().unwrap();
+                    self.ephemeral.retain(|&id| id != taken);
                 }
             }
-            (Some(b'e'), "eget") => self.ephemeral = Some(result[1..].parse().unwrap()),
+            (Some(b'e'), "eget") => self.ephemeral.push(result[1..].parse().unwrap()),
             (Some(b'h'), _) => self.handles.push(result[1..].parse().unwrap()),
             (Some(b'a'), "awk") => {
                 self.handles.push(words[0][1..].parse().unwrap());
@@ -547,13 +543,8 @@ impl Attempt {
                 self.handles.push(words[1].parse().unwrap());
             }
             (Some(b'r'), "run") => {
-                let run = words[0][1..].parse().unwrap();
-                self.handles.push(run);
-                if words[1] == "f" {
-                    self.to_execute.insert(run);
-                }
+                self.handles.push(words[0][1..].parse().unwrap());
             }
-            (_, "clear") => self.cleared = true,
             (_, "end") => self.over = true,
             _ => {}
         }
@@ -720,6 +711,19 @@ fn some_answer(a: &mut Attempt) -> Option<Vec<u8>> {
     if !a.acks.is_empty() && a.rng.percent(60) {
         return Some(a.acks.remove(0));
     }
+    // What no runtime should send: something twice, a second start, or the result of another command.
+    if a.rng.percent(1) && !a.invocation.journal.is_empty() {
+        let any = a.rng.below(a.invocation.journal.len());
+        return Some(match a.rng.below(4) {
+            0 => frame(MessageType::Start.into(), b""),
+            1 => notification(
+                MessageType::SleepCompletionNotification,
+                Id::CompletionId(1 + a.rng.below(a.handles.len()) as u32),
+                R::Void(Default::default()),
+            ),
+            _ => a.invocation.journal[any].clone(),
+        });
+    }
     if a.rng.percent(12) {
         let id = match a.rng.below(8) {
             0 => Id::SignalId(1),
@@ -771,6 +775,27 @@ fn some_answer(a: &mut Attempt) -> Option<Vec<u8>> {
     Some(f)
 }
 
+/// The same operation on another payload, if it has one.
+fn with_other_payload(o: &Op) -> Op {
+    let mut o = o.clone();
+    match o[0].as_str() {
+        "set" | "awkdone" | "pdone" => o[2] = other(&o[2]),
+        "sigdone" => o[3] = other(&o[3]),
+        "out" => o[1] = other(&o[1]),
+        "call" | "send" => o[9] = other(&o[9]),
+        _ => {}
+    }
+    o
+}
+
+fn other(payload: &str) -> String {
+    match payload {
+        p if p.starts_with("s:") => "s:6f74686572".into(),
+        p if p.starts_with("f:") => "f:500:other".into(),
+        _ => "6f74686572".into(),
+    }
+}
+
 fn some_future(a: &mut Attempt, depth: usize) -> String {
     if depth == 0 || a.rng.percent(45) {
         let from_end = a.rng.below(a.handles.len().min(6));
@@ -783,15 +808,6 @@ fn some_future(a: &mut Attempt, depth: usize) -> String {
         a.rng.pick(&["F", "A", "S", "R", "U"]),
         children.join(",")
     )
-}
-
-/// Whether the Rust VM has at most one run to choose from.
-fn is_deterministic(a: &Attempt, future: &str) -> bool {
-    let awaited: BTreeSet<u32> = future
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|n| n.parse().ok())
-        .collect();
-    awaited.intersection(&a.to_execute).count() <= 1
 }
 
 fn some_target(rng: &mut Rng) -> Vec<String> {
@@ -875,12 +891,15 @@ fn some_op(a: &mut Attempt) -> Op {
     loop {
         return match a.rng.below(100) {
             0..=4 => op(&["get", key, label, unstable]),
-            5..=6 if !a.cleared => op(&["keys", label]),
+            5..=6 => op(&["keys", label]),
             7..=10 => op(&["set", key, &bytes, label, unstable]),
             11..=12 => op(&["clear", key, label]),
             13 => op(&["clearall", label]),
-            14..=16 if a.ephemeral.is_none() => op(&["eget", key]),
-            17..=19 if a.ephemeral.is_some() => op(&["etake", &a.ephemeral.unwrap().to_string()]),
+            14..=16 if a.ephemeral.len() < 3 => op(&["eget", key]),
+            17..=19 if !a.ephemeral.is_empty() => {
+                let id = a.rng.pick(&a.ephemeral).to_string();
+                op(&["etake", &id])
+            }
             20..=22 => op(&["sleep", &(1000 + a.rng.below(100)).to_string(), label]),
             23..=27 => {
                 let mut o = op(&["call"]);
@@ -925,9 +944,6 @@ fn some_op(a: &mut Attempt) -> Op {
             59 if a.rng.percent(25) => op(&["end"]),
             60..=74 if known => {
                 let future = some_future(a, 3);
-                if !is_deterministic(a, &future) {
-                    continue;
-                }
                 op(&["await", &future])
             }
             75..=79 if known => {
@@ -994,10 +1010,8 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
             ..invocation
         },
         handles: vec![1],
-        to_execute: BTreeSet::new(),
         executing: BTreeSet::new(),
-        ephemeral: None,
-        cleared: false,
+        ephemeral: vec![],
         closed_input: false,
         over: false,
         recording: true,
@@ -1050,21 +1064,27 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
             break;
         }
         if i == changed_at {
-            // The code changed.
-            if rng.percent(50) {
-                continue;
-            }
-            let extra = some_op(&mut a);
-            if !matches!(extra[0].as_str(), "in" | "close") {
-                a.act(extra);
+            // The code changed: something is gone, new, serialized otherwise, or ends early.
+            match rng.below(8) {
+                0..=2 => continue,
+                3 => {
+                    a.act(op(&["end"]));
+                }
+                4 | 5 => {
+                    a.act(with_other_payload(&o));
+                    continue;
+                }
+                _ => {
+                    let extra = some_op(&mut a);
+                    if !matches!(extra[0].as_str(), "in" | "close") {
+                        a.act(extra);
+                    }
+                }
             }
         }
         match o[0].as_str() {
-            "await" if !is_deterministic(&a, &o[1]) => break,
             // The run may have been executed by an earlier attempt.
             "prop" if !a.executing.contains(&o[1].parse().unwrap()) => continue,
-            "eget" if a.ephemeral.is_some() => continue,
-            "keys" if a.cleared => continue,
             "eget" | "etake" if a.vm.state() != State::Processing => continue,
             _ => {}
         }

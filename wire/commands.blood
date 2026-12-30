@@ -213,8 +213,12 @@ impl Command for restate.pb.OneWayCallCommandMessage {
 
 impl Command for restate.pb.SendSignalCommandMessage {
     fn name(m: Self) -> str { m.entry_name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
+    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
+        if !ignore_payload { return recorded == issued }
+        recorded.entry_name == issued.entry_name
+            && recorded.target_invocation_id == issued.target_invocation_id
+            && recorded.signal_id == issued.signal_id
+            && (recorded.result == issued.result || (recorded.result is .Some(.Value(_)) && issued.result is .Some(.Value(_))))
     }
     fn describe_difference(recorded: Self, issued: Self, mut out: str) {
         text_difference(mut out, "target_invocation_id", recorded.target_invocation_id, issued.target_invocation_id)

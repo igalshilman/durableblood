@@ -150,23 +150,14 @@ priv fn resolve_all<K: Outcomes>(combinator: Combinator, children: Vec<Unresolve
     let kept: Vec<UnresolvedFuture> = []
     let any_decides_after_acks: bool = false
     let all_complete_after_acks: bool = true
-    // The last child takes the place of one that is dropped: the order of what remains is on the
-    // wire, and every implementation of the protocol orders it like this.
-    let end: u64 = children.len()
-    let at: u64 = 0
-    while kept.len() < end {
-        match children[at].resolve(known) {
+    for child in children {
+        match child.resolve(known) {
             .Interrupted => return .Interrupted,
-            .Completed(outcome) => {
-                if outcome == decisive { return .Interrupted }
-                end -= 1
-                at = end
-            },
+            .Completed(outcome) => if outcome == decisive { return .Interrupted },
             .Waiting { remaining, after_acks } => {
                 if after_acks == .Pending { all_complete_after_acks = false }
                 else if after_acks == decisive { any_decides_after_acks = true }
                 kept.push(remaining.clone())
-                at = kept.len()
             },
         }
     }

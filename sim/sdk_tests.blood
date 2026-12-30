@@ -174,11 +174,11 @@ priv fn sdk_ends_run(mut attempt: Attempt, slot: u8, plan: RunPlan, execution: u
 }
 
 /// The next step of the handler. Gives back the slot of a run whose closure starts executing.
-priv fn sdk_steps(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32) -> Option<u8> {
+priv fn sdk_steps(mut attempt: Attempt, rules: Rules, program: Vec<Op>, attempt_number: u32) -> Option<u8> {
     let started: Option<u8> = .None
     let was_silent: bool = attempt.vm.state() != .Processing
     provide { Tape } {
-        let done = try step_handler(mut attempt, program, attempt_number)
+        let done = try step_handler(mut attempt, rules, program, attempt_number)
         if done is .Ok(.Some(slot)) { started = .Some(slot) }
         // A command that ends the replay is still recorded, so silent.
         collect(mut attempt, was_silent && !(done is .Ok(_) && attempt.vm.state() == .Closed))
@@ -186,7 +186,7 @@ priv fn sdk_steps(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32) -
     started
 }
 
-priv fn step_handler(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32) -> Option<u8> needs { Wire } fails { Error } {
+priv fn step_handler(mut attempt: Attempt, rules: Rules, program: Vec<Op>, attempt_number: u32) -> Option<u8> needs { Wire } fails { Error } {
     if attempt.vm.last_command_index() < 0 { let _ = attempt.vm.sys_input()?; return .None }
     if attempt.at == program.len() || attempt.is_cancelled {
         attempt.vm.sys_write_output(if attempt.is_cancelled {
@@ -214,7 +214,7 @@ priv fn step_handler(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32
             if attempt_number <= times.to_u32() { attempt.vm.notify_error(Error.new(500, "oops")); return .None }
             .None
         },
-        .Await { how, from, to, or_else } => return step_await(mut attempt, program, how, from, to, or_else)?,
+        .Await { how, from, to, or_else } => return step_await(mut attempt, rules, program, how, from, to, or_else)?,
     }
     if slot is .Some(handle) { attempt.slots.push(.Waiting(handle)) }
     attempt.at += 1
@@ -222,7 +222,7 @@ priv fn step_handler(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32
 }
 
 /// Resolves what it can with the results taken so far, as SDKs do, and asks the VM otherwise.
-priv fn step_await(mut attempt: Attempt, program: Vec<Op>, how: Combinator, from: u8, to: u8, or_else: Option<u8>) -> Option<u8> needs { Wire } fails { Error } {
+priv fn step_await(mut attempt: Attempt, rules: Rules, program: Vec<Op>, how: Combinator, from: u8, to: u8, or_else: Option<u8>) -> Option<u8> needs { Wire } fails { Error } {
     let resolved: Option<str> = resolve_slots(attempt.slots, how, from, to)
     if resolved is .None && or_else is .Some(other) && attempt.slots[other.to_u64()] is .Done(value) {
         resolved = .Some("else ${plain(value)}")
@@ -243,17 +243,10 @@ priv fn step_await(mut attempt: Attempt, program: Vec<Op>, how: Combinator, from
         future = UnresolvedFuture.first_completed([future, .Single(handle)])
         waiting.push(other)
     }
+    if rules.takes_first && take_ready(mut attempt, program, waiting)? { return .None }
     match attempt.vm.do_await(future)? {
         .AnyCompleted => {
-            let took: bool = false
-            for slot in waiting {
-                if attempt.slots[slot.to_u64()] is .Waiting(handle) && attempt.vm.take_notification(handle)? is .Some(value) {
-                    took = true
-                    check_result(mut attempt, program, slot, value)
-                    attempt.slots[slot.to_u64()] = .Done(value.clone())
-                }
-            }
-            if !took { attempt.broken = .Some("wakes the SDK for nothing") }
+            if !take_ready(mut attempt, program, waiting)? { attempt.broken = .Some("wakes the SDK for nothing") }
             .None
         },
         .WaitingExternalProgress { waiting_run_proposal, .. } => {
@@ -278,6 +271,20 @@ priv fn step_await(mut attempt: Attempt, program: Vec<Op>, how: Combinator, from
         },
         .EphemeralNotificationReady(_) => { attempt.broken = .Some("answers what wasn't asked"); .None },
     }
+}
+
+/// Takes the results that are ready, and tells whether there were any.
+priv fn take_ready(mut attempt: Attempt, program: Vec<Op>, waiting: Vec<u8>) -> bool needs { Wire } fails { Error } {
+    let took: bool = false
+    for slot in waiting {
+        let .Waiting(handle) = attempt.slots[slot.to_u64()] else { continue }
+        if !attempt.vm.is_completed(handle) { continue }
+        let .Some(value) = attempt.vm.take_notification(handle)? else { attempt.broken = .Some("promises a result it doesn't have"); continue }
+        took = true
+        check_result(mut attempt, program, slot, value)
+        attempt.slots[slot.to_u64()] = .Done(value.clone())
+    }
+    took
 }
 
 /// What the combinator is worth: the slots it completed with, and their values.

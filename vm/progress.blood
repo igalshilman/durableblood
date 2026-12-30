@@ -76,7 +76,7 @@ priv fn take_ephemeral(move phase: Phase, id: EphemeralId) -> (Phase, Option<Val
 }
 
 /// Ends the invocation. Nothing happens when it is over already.
-priv fn end(move phase: Phase) -> (Phase, ()) needs { Wire } fails { Error } {
+priv fn end(cx: Context, move phase: Phase) -> (Phase, ()) needs { Wire } fails { Error } {
     match move phase {
         .Processing(_) => {
             Wire.send(frame(restate.pb.EndMessage {}).view_of())
@@ -84,6 +84,11 @@ priv fn end(move phase: Phase) -> (Phase, ()) needs { Wire } fails { Error } {
             (.Closed, ())
         },
         .Closed => (.Closed, ()),
+        .Replaying(replay) => {
+            // The handler ends before the journal does.
+            let .Some(next) = replay.commands.front() else { fail Error.from_fault(.UnexpectedState { state: "Replaying", event: "end invocation" }) }
+            fail Error.from_fault(.CommandTypeMismatch { index: cx.journal.command_index() + 1, recorded: next.header.ty, issued: .End })
+        },
         other => fail Error.from_fault(other.unexpected("end invocation")),
     }
 }

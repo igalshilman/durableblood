@@ -96,12 +96,11 @@ priv fn replay_await(mut replay: Replay, cx: Context, move future: UnresolvedFut
     let related: Option<CommandMetadata> = .None
     for handle in pending.future.handles() {
         let .Some(id) = replay.results.id_of(handle) else { continue }
-        if ids.contains(id) { continue }
         if replay.runs.command_of(handle) is .Some(command) {
             described.insert(id.clone(), "$command")
             related = .Some(command)
         }
-        ids.push(id)
+        if !ids.contains(id) { ids.push(id) }
     }
     ids.sort_by { a, b => a.order_in_error(b) }
     let awaited: Vec<str> = []

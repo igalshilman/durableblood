@@ -158,6 +158,17 @@ pub fn CoreVm.is_ready_to_execute(vm: CoreVm) -> bool fails { Error } {
 
 /// Whether `take_notification` has a result for the handle.
 pub fn CoreVm.is_completed(vm: CoreVm, handle: NotificationHandle) -> bool {
+    !vm.hides(handle) && vm.is_ready(handle)
+}
+
+/// Whether a cancellation is there that `do_await` hasn't told yet, for it may still wait for the
+/// ids of the callees. Until then the handler gets no other result: an attempt that replays this
+/// one has the ids, and tells the cancellation at once.
+priv fn CoreVm.hides(vm: CoreVm, handle: NotificationHandle) -> bool {
+    vm.cx.options.implicit_cancellation is .Enabled { .. } && handle != CANCEL_HANDLE && vm.is_ready(CANCEL_HANDLE)
+}
+
+priv fn CoreVm.is_ready(vm: CoreVm, handle: NotificationHandle) -> bool {
     match vm.phase {
         .Replaying(replay) => replay.results.is_ready(handle),
         .Processing(live) => live.results.is_ready(handle),
@@ -167,12 +178,14 @@ pub fn CoreVm.is_completed(vm: CoreVm, handle: NotificationHandle) -> bool {
 
 /// Takes the result of the handle, once; `.None` while there is none.
 pub fn CoreVm.take_notification(mut vm: CoreVm, handle: NotificationHandle) -> Option<Value> needs { Wire } fails { Error } {
+    if vm.hides(handle) { return .None }
     let value: Option<Value> = transition(mut vm, { mut _cx, move phase => try take(move phase, handle) })?
-    if value is .Some(.InvocationId(id)) {
+    if value.is_none() { return .None }
+    for i in 0..vm.children.len() {
+        if vm.children[i].handle != handle { continue }
         // The handle won't tell it again, should the invocation be cancelled.
-        for i in 0..vm.children.len() {
-            if vm.children[i].handle == handle { vm.children[i].invocation_id = .Some(id.clone()) }
-        }
+        let .Some(.InvocationId(id)) = value else { fail reject(mut vm, Error.from_fault(.NotAnInvocationId)) }
+        vm.children[i].invocation_id = .Some(id.clone())
     }
     value
 }
@@ -191,7 +204,7 @@ pub fn CoreVm.do_await(mut vm: CoreVm, move future: UnresolvedFuture) -> AwaitRe
     } else {
         UnresolvedFuture.first_completed([future, cancellation])
     })?
-    if response == .AnyCompleted && vm.is_completed(CANCEL_HANDLE) { return cancel_children(mut vm)? }
+    if response == .AnyCompleted && vm.is_ready(CANCEL_HANDLE) { return cancel_children(mut vm)? }
     response
 }
 
@@ -541,5 +554,5 @@ pub fn CoreVm.sys_write_output(mut vm: CoreVm, value: NonEmptyValue, options: Pa
 }
 
 pub fn CoreVm.sys_end(mut vm: CoreVm) needs { Wire } fails { Error } {
-    transition(mut vm, { mut _cx, move phase => try end(move phase) })?
+    transition(mut vm, { mut cx, move phase => try end(cx, move phase) })?
 }

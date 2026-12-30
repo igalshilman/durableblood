@@ -23,6 +23,8 @@ priv struct Rules {
     /// Whether whoever completes an awakeable can also reject it, and whether anybody does at all.
     priv rejects: bool = false,
     priv answers: bool = true,
+    /// Whether the SDK takes the results that are ready before it awaits, as TypeScript's does.
+    priv takes_first: bool = false,
     /// Code that isn't deterministic: from the second attempt on, this is the first program.
     priv drifted: Option<Vec<Op>> = .None,
 }
@@ -402,7 +404,7 @@ priv fn replays_in_silence(rules: Rules, who: u64, invocation: Invocation, progr
     // Far more steps than any program takes.
     for _ in 0..100 {
         if attempt.is_over || attempt.is_blocked || attempt.broken.is_some() { break }
-        if sdk_steps(mut attempt, program, invocation.attempts).is_some() { return false }
+        if sdk_steps(mut attempt, rules, program, invocation.attempts).is_some() { return false }
     }
     attempt.broken.is_none() && attempt.log == invocation.longest_log
         && attempt.outbox.len() == 1 && attempt.outbox.get(0) is .Some(raw) && raw.header.ty == .End
@@ -479,7 +481,7 @@ priv fn run_sdk(rules: Rules, mut world: World, who: u64, event: Event) {
             if program[op_of_slot(program, slot)] is .Run(plan) { sdk_ends_run(mut attempt, slot, plan, world.invocations[who].executions[slot.to_u64()]) }
         },
         _ => {
-            let started: Option<u8> = sdk_steps(mut attempt, program, world.invocations[who].attempts)
+            let started: Option<u8> = sdk_steps(mut attempt, rules, program, world.invocations[who].attempts)
             if started is .Some(slot) { starts_run(mut world, who, slot) }
             compares_logs(mut world, who, attempt.log)
         },

@@ -1,0 +1,354 @@
+diff --git a/src/tests/implicit_cancellation.rs b/src/tests/implicit_cancellation.rs
+index b468e90..b461d26 100644
+--- a/src/tests/implicit_cancellation.rs
++++ b/src/tests/implicit_cancellation.rs
+@@ -666,6 +666,7 @@ fn pending_cancel_is_observed_before_other_notifications() {
+                         scope: None,
+                         limit_key: None,
+                         headers: Vec::new(),
++                        affinity: crate::DeploymentAffinity::None,
+                     },
+                     Bytes::new(),
+                     None,
+diff --git a/src/tests/issues.rs b/src/tests/issues.rs
+new file mode 100644
+index 0000000..87ae028
+--- /dev/null
++++ b/src/tests/issues.rs
+@@ -0,0 +1,198 @@
++//! The tests of the open issues 137, 138 and 139.
++
++use super::*;
++
++use crate::service_protocol::messages::{start_message::StateEntry, *};
++use crate::{DeploymentAffinity, Value};
++use std::time::Duration;
++use test_log::test;
++
++#[test]
++fn state_keys_after_clear() {
++    let entry = |k: &'static str| StateEntry {
++        key: Bytes::from_static(k.as_bytes()),
++        value: Bytes::from_static(b"v"),
++    };
++    VMTestCase::new()
++        .input(StartMessage {
++            state_map: vec![entry("a"), entry("b")],
++            partial_state: false,
++            ..start_message(1)
++        })
++        .input(input_entry_message(b"my-data"))
++        .run(|vm| {
++            vm.sys_input().unwrap();
++            vm.sys_state_clear("a".to_owned(), None).unwrap();
++
++            let value = vm
++                .sys_state_get("a".to_owned(), None, PayloadOptions::default())
++                .unwrap();
++            assert_eq!(vm.take_notification(value).unwrap(), Some(Value::Void));
++
++            let keys = vm.sys_state_get_keys(None).unwrap();
++            assert_eq!(
++                vm.take_notification(keys).unwrap(),
++                Some(Value::StateKeys(vec!["b".to_owned()]))
++            );
++        });
++}
++
++#[test]
++fn end_before_the_journal_does() {
++    let mut output = VMTestCase::new()
++        .input(start_message(2))
++        .input(input_entry_message(b"my-data"))
++        .input(SleepCommandMessage {
++            wake_up_time: 1000,
++            result_completion_id: 1,
++            ..Default::default()
++        })
++        .run(|vm| {
++            vm.sys_input().unwrap();
++            assert_eq!(vm.sys_end().unwrap_err().code(), 570);
++        });
++    assert_eq!(output.next_decoded::<ErrorMessage>().unwrap().code, 570);
++}
++
++/// For comparison: this one passes.
++#[test]
++fn write_output_before_the_journal_ends() {
++    VMTestCase::new()
++        .input(start_message(2))
++        .input(input_entry_message(b"my-data"))
++        .input(SleepCommandMessage {
++            wake_up_time: 1000,
++            result_completion_id: 1,
++            ..Default::default()
++        })
++        .run(|vm| {
++            vm.sys_input().unwrap();
++            let err = vm
++                .sys_write_output(
++                    NonEmptyValue::Success(Bytes::new()),
++                    PayloadOptions::default(),
++                )
++                .unwrap_err();
++            assert_eq!(err.code(), 570);
++        });
++}
++
++fn target() -> Target {
++    Target {
++        service: "MySvc".to_string(),
++        handler: "MyHandler".to_string(),
++        key: None,
++        idempotency_key: None,
++        scope: None,
++        limit_key: None,
++        headers: Vec::new(),
++        affinity: DeploymentAffinity::None,
++    }
++}
++
++fn call(vm: &mut CoreVM) -> CallHandle {
++    vm.sys_call(target(), Bytes::new(), None, PayloadOptions::default())
++        .unwrap()
++}
++
++fn sleep(vm: &mut CoreVM) -> NotificationHandle {
++    vm.sys_sleep(String::new(), Duration::from_secs(1), None)
++        .unwrap()
++}
++
++fn slept(completion_id: u32) -> SleepCompletionNotificationMessage {
++    SleepCompletionNotificationMessage {
++        completion_id,
++        void: Some(Default::default()),
++    }
++}
++
++#[test]
++fn wrong_kind_of_completion_for_an_invocation_id_taken() {
++    VMTestCase::new()
++        .input(start_message(1))
++        .input(input_entry_message(b"my-data"))
++        .run_without_closing_input(|vm, encoder| {
++            vm.sys_input().unwrap();
++            let call = call(vm);
++            vm.notify_input(encoder.encode(&slept(1)));
++            let handle = call.invocation_id_notification_handle;
++            vm.do_await(single!(handle)).unwrap();
++            assert_eq!(vm.take_notification(handle).unwrap_err().code(), 571);
++        });
++}
++
++#[test]
++fn wrong_kind_of_completion_for_an_invocation_id_when_cancelled() {
++    VMTestCase::new()
++        .input(start_message(1))
++        .input(input_entry_message(b"my-data"))
++        .run_without_closing_input(|vm, encoder| {
++            vm.sys_input().unwrap();
++            call(vm);
++            let handle = sleep(vm);
++            vm.notify_input(encoder.encode(&cancel_signal_notification()));
++            vm.notify_input(encoder.encode(&slept(1)));
++            assert_eq!(vm.do_await(single!(handle)).unwrap_err().code(), 571);
++        });
++}
++
++#[test]
++fn second_start_message() {
++    VMTestCase::new()
++        .input(start_message(1))
++        .input(input_entry_message(b"my-data"))
++        .run_without_closing_input(|vm, encoder| {
++            vm.sys_input().unwrap();
++            sleep(vm);
++            vm.notify_input(encoder.encode(&slept(1)));
++            assert_eq!(vm.state(), crate::State::Processing);
++
++            vm.notify_input(encoder.encode(&start_message(1)));
++            // On main: WaitingPreFlight, and the completion of the sleep is gone
++            assert_eq!(vm.state(), crate::State::Closed);
++        });
++}
++
++#[test]
++fn second_completion_with_one_id() {
++    let completion = |result| CallCompletionNotificationMessage {
++        completion_id: 2,
++        result: Some(result),
++    };
++    VMTestCase::new()
++        .input(start_message(1))
++        .input(input_entry_message(b"my-data"))
++        .run_without_closing_input(|vm, encoder| {
++            vm.sys_input().unwrap();
++            let handle = call(vm).call_notification_handle;
++            let other = sleep(vm);
++            vm.notify_input(encoder.encode(&completion(
++                call_completion_notification_message::Result::Failure(messages::Failure {
++                    code: 500,
++                    message: "first".to_owned(),
++                    ..Default::default()
++                }),
++            )));
++            // The failure is looked at, and the await goes on
++            let wait = vm.do_await(first_succeeded_or_all_failed!(handle, other));
++            assert!(matches!(
++                wait,
++                Ok(AwaitResponse::WaitingExternalProgress { .. })
++            ));
++            assert!(vm.is_completed(handle));
++
++            vm.notify_input(encoder.encode(&completion(
++                call_completion_notification_message::Result::Value(
++                    Bytes::from_static(b"second").into(),
++                ),
++            )));
++            let _ = vm.do_await(first_succeeded_or_all_failed!(handle, other));
++            // On main: the second result
++            let taken = vm.take_notification(handle);
++            assert!(
++                matches!(taken, Ok(Some(Value::Failure(_))) | Err(_)),
++                "{taken:?}"
++            );
++        });
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 2d23518..d9198a4 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -5,6 +5,7 @@ mod explicit_recovery;
+ mod failures;
+ mod implicit_cancellation;
+ mod input_output;
++mod issues;
+ mod promise;
+ mod run;
+ mod signals;
+diff --git a/src/vm/async_results_state.rs b/src/vm/async_results_state.rs
+index 4c6e6ea..9178139 100644
+--- a/src/vm/async_results_state.rs
++++ b/src/vm/async_results_state.rs
+@@ -143,6 +143,8 @@ impl AsyncResultsState {
+             );
+         match self.ready.entry(id) {
+             Entry::Occupied(mut e) if queue => e.get_mut().push_back(result),
++            // The first completion is the one the combinators were resolved with.
++            Entry::Occupied(e) if matches!(e.key(), NotificationId::CompletionId(_)) => {}
+             Entry::Occupied(mut e) => *e.get_mut() = VecDeque::from([result]),
+             Entry::Vacant(e) => {
+                 e.insert(VecDeque::from([result]));
+@@ -1354,7 +1356,7 @@ mod tests {
+             NotificationId::CompletionId(1),
+             &[b"1", b"2"],
+         );
+-        assert_eq!(state.take_handle(h1), Some(value(b"2")));
++        assert_eq!(state.take_handle(h1), Some(value(b"1")));
+         assert!(state.ready.is_empty());
+     }
+ }
+diff --git a/src/vm/context.rs b/src/vm/context.rs
+index 147f805..c8f9989 100644
+--- a/src/vm/context.rs
++++ b/src/vm/context.rs
+@@ -201,7 +201,12 @@ impl EagerState {
+         if self.is_partial {
+             EagerGetStateKeys::Unknown
+         } else {
+-            let mut keys: Vec<_> = self.values.keys().cloned().collect();
++            let mut keys: Vec<_> = self
++                .values
++                .iter()
++                .filter(|(_, v)| v.is_some())
++                .map(|(k, _)| k.clone())
++                .collect();
+             keys.sort();
+             EagerGetStateKeys::Keys(keys)
+         }
+diff --git a/src/vm/errors.rs b/src/vm/errors.rs
+index 6c14a73..554fefb 100644
+--- a/src/vm/errors.rs
++++ b/src/vm/errors.rs
+@@ -190,6 +190,13 @@ impl fmt::Display for ClosedError {
+ 
+ impl std::error::Error for ClosedError {}
+ 
++pub(crate) fn not_an_invocation_id() -> Error {
++    Error::new(
++        codes::PROTOCOL_VIOLATION,
++        "Expected the result of a call's invocation id to be an invocation id.",
++    )
++}
++
+ #[derive(Debug)]
+ pub struct CommandTypeMismatchError {
+     /// Type of the command recorded in the journal at `command_index`.
+diff --git a/src/vm/mod.rs b/src/vm/mod.rs
+index d3198a9..7da6935 100644
+--- a/src/vm/mod.rs
++++ b/src/vm/mod.rs
+@@ -530,7 +530,9 @@ impl super::VM for CoreVM {
+                                     let invocation_id = match self.do_transition(CopyNotification(handle)) {
+                                         Ok(Ok(Some(Value::InvocationId(invocation_id)))) => Ok(invocation_id),
+                                         Ok(Err(_)) => Err(suspended()),
+-                                        _ => panic!("Unexpected variant! If the id handle is completed, it must be an invocation id handle!")
++                                        _ => self
++                                            .do_transition(HitError(errors::not_an_invocation_id()))
++                                            .and_then(|_| unreachable!()),
+                                     }?;
+ 
+                                     // This handle is resolved
+@@ -592,7 +594,8 @@ impl super::VM for CoreVM {
+                         .binary_search_by(|tracked| tracked.handle.cmp(&handle))
+                     {
+                         let Value::InvocationId(invocation_id) = &value else {
+-                            panic!("Expecting an invocation id here, but got {value:?}");
++                            self.do_transition(HitError(errors::not_an_invocation_id()))?;
++                            unreachable!();
+                         };
+                         // Keep track of this invocation id
+                         self.tracked_invocation_ids
+diff --git a/src/vm/transitions/input.rs b/src/vm/transitions/input.rs
+index eb7a4b8..8d3c16f 100644
+--- a/src/vm/transitions/input.rs
++++ b/src/vm/transitions/input.rs
+@@ -41,6 +41,10 @@ impl Transition<Context, NewStartMessage> for State {
+         context: &mut Context,
+         NewStartMessage(msg): NewStartMessage,
+     ) -> Result<Self, Error> {
++        if !matches!(self, State::WaitingStart) {
++            return Err(self.as_unexpected_state("NewStartMessage"));
++        }
++
+         let is_v7 = context.negotiated_protocol_version >= Version::V7;
+         context.start_info = Some(StartInfo {
+             id: msg.id,
+diff --git a/src/vm/transitions/terminal.rs b/src/vm/transitions/terminal.rs
+index a54848c..702820d 100644
+--- a/src/vm/transitions/terminal.rs
++++ b/src/vm/transitions/terminal.rs
+@@ -1,5 +1,7 @@
+ use crate::service_protocol::messages::{EndMessage, SuspensionMessage};
++use crate::service_protocol::MessageType;
+ use crate::vm::context::Context;
++use crate::vm::errors::CommandTypeMismatchError;
+ use crate::vm::transitions::Transition;
+ use crate::vm::State;
+ use crate::{Error, UnresolvedFuture};
+@@ -57,6 +59,15 @@ impl Transition<Context, SysEnd> for State {
+                 // Tolerate the case where the state machine is already ended/suspended
+                 Ok(s)
+             }
++            State::Replaying { ref commands, .. } if !commands.is_empty() => {
++                // The handler ends before the journal does.
++                Err(CommandTypeMismatchError::new(
++                    context.journal.command_index() + 1,
++                    commands[0].ty(),
++                    MessageType::End,
++                )
++                .into())
++            }
+             s => Err(s.as_unexpected_state("end invocation")),
+         }
+     }

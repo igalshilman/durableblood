@@ -38,8 +38,9 @@ pub fn AsyncResults.ack(mut results: AsyncResults, completion_id: u32) fails { F
 /// Makes a result ready to be taken.
 pub fn AsyncResults.deliver(mut results: AsyncResults, move notification: Notification) {
     let Notification { id, result } = move notification
-    // A completion is delivered once, only signals can have more deliveries waiting.
-    if results.delivery == .Queued && id.is_signal() && results.ready.remove(id) is .Some(waiting) {
+    // Of a completion the first counts: with it the combinators were resolved.
+    if !id.is_signal() && results.ready.contains(id) { return }
+    if results.delivery == .Queued && results.ready.remove(id) is .Some(waiting) {
         let all: Vec<Value> = waiting.clone()
         all.push(result)
         results.ready.insert(id, all)

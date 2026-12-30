@@ -1,0 +1,136 @@
+diff --git a/src/vm/async_results_state.rs b/src/vm/async_results_state.rs
+index 9178139..470a291 100644
+--- a/src/vm/async_results_state.rs
++++ b/src/vm/async_results_state.rs
+@@ -314,7 +314,7 @@ impl AsyncResultsState {
+                 while i < futures.len() {
+                     let res = self._try_resolve_future(&mut futures[i], pending_handles)?;
+                     if res.state.is_completed() {
+-                        futures.swap_remove(i);
++                        futures.remove(i);
+                     } else {
+                         if !res.state_resolving_acks.is_completed() {
+                             all_completed_resolving_acks = false;
+@@ -350,7 +350,7 @@ impl AsyncResultsState {
+                         futures.clear();
+                         return Err(HandleState::Succeeded);
+                     } else if res.state == HandleState::Failed {
+-                        futures.swap_remove(i);
++                        futures.remove(i);
+                     } else {
+                         if res.state_resolving_acks == HandleState::Succeeded {
+                             any_succeeded_resolving_acks = true;
+@@ -393,7 +393,7 @@ impl AsyncResultsState {
+                         futures.clear();
+                         return Err(HandleState::Failed);
+                     } else if res.state == HandleState::Succeeded {
+-                        futures.swap_remove(i);
++                        futures.remove(i);
+                     } else {
+                         if res.state_resolving_acks == HandleState::Failed {
+                             any_failed_resolving_acks = true;
+@@ -839,10 +839,9 @@ mod tests {
+     test_try_future_resolve!(first_succeeded_or_all_failed_one_succeeded:
+         state([success(2)]), first_succeeded_or_all_failed!(1, 2, 3)
+         => Resolved);
+-    // swap_remove changes order
+     test_try_future_resolve!(first_succeeded_or_all_failed_some_failed_some_pending:
+         state([failure(1)]), first_succeeded_or_all_failed!(1, 2, 3)
+-        => Unresolved(first_succeeded_or_all_failed!(3, 2)));
++        => Unresolved(first_succeeded_or_all_failed!(2, 3)));
+     test_try_future_resolve!(first_succeeded_or_all_failed_all_failed:
+         state([failure(1), failure(2)]), first_succeeded_or_all_failed!(1, 2)
+         => Resolved);
+@@ -890,10 +889,9 @@ mod tests {
+     test_try_future_resolve!(all_succeeded_or_first_failed_one_failed:
+         state([failure(2)]), all_succeeded_or_first_failed!(1, 2, 3)
+         => Resolved);
+-    // swap_remove changes order
+     test_try_future_resolve!(all_succeeded_or_first_failed_some_succeeded_some_pending:
+         state([success(1)]), all_succeeded_or_first_failed!(1, 2, 3)
+-        => Unresolved(all_succeeded_or_first_failed!(3, 2)));
++        => Unresolved(all_succeeded_or_first_failed!(2, 3)));
+     // Inner failure propagates up
+     test_try_future_resolve!(promise_all_short_circuits_on_nested_failure:
+         state([failure(2)]),
+@@ -1047,10 +1045,10 @@ mod tests {
+     test_try_future_resolve!(run_ack_all_completed_all_runs:
+         state_with_run_acks([], [success(1), failure(2)]), all_completed!(1, 2)
+         => ResolvedByAcks(all_completed!(1, 2)));
+-    // 1 completed now gets trimmed (swap_remove changes order), 2 waits for the ack, 3 pending
++    // 1 completed now gets trimmed, 2 waits for the ack, 3 pending
+     test_try_future_resolve!(run_ack_all_completed_mixed_ready_and_run:
+         state_with_run_acks([success(1)], [success(2)]), all_completed!(1, 2, 3)
+-        => Unresolved(all_completed!(3, 2)));
++        => Unresolved(all_completed!(2, 3)));
+     test_try_future_resolve!(run_ack_all_completed_ready_and_run:
+         state_with_run_acks([success(1)], [success(2)]), all_completed!(1, 2)
+         => ResolvedByAcks(all_completed!(2)));
+diff --git a/src/vm/ephemeral_commands.rs b/src/vm/ephemeral_commands.rs
+index cfbe45d..bb58d01 100644
+--- a/src/vm/ephemeral_commands.rs
++++ b/src/vm/ephemeral_commands.rs
+@@ -1,5 +1,5 @@
+ use crate::{EphemeralCompletionId, Value};
+-use std::collections::HashMap;
++use std::collections::BTreeMap;
+ use tracing::warn;
+ 
+ /// Tracks ephemeral commands, that is commands that are neither recorded in the journal, nor replayed,
+@@ -10,7 +10,7 @@ use tracing::warn;
+ pub(crate) struct EphemeralCommands {
+     last_completion_id: u32,
+     /// `None` when the command is in-flight (sent to the runtime), `Some` when its notification is ready to be taken.
+-    commands: HashMap<u32, Option<Value>>,
++    commands: BTreeMap<u32, Option<Value>>,
+ }
+ 
+ impl EphemeralCommands {
+diff --git a/src/vm/run_state.rs b/src/vm/run_state.rs
+index 67ce66e..9e50b6f 100644
+--- a/src/vm/run_state.rs
++++ b/src/vm/run_state.rs
+@@ -1,5 +1,5 @@
+ use crate::NotificationHandle;
+-use std::collections::HashMap;
++use std::collections::BTreeMap;
+ 
+ #[derive(Debug)]
+ struct Run {
+@@ -15,7 +15,7 @@ enum RunStateInner {
+ }
+ 
+ #[derive(Debug, Default)]
+-pub(crate) struct RunState(HashMap<NotificationHandle, Run>);
++pub(crate) struct RunState(BTreeMap<NotificationHandle, Run>);
+ 
+ impl RunState {
+     pub fn insert_run_to_execute(
+diff --git a/src/vm/transitions/journal.rs b/src/vm/transitions/journal.rs
+index efafc7f..9de3e67 100644
+--- a/src/vm/transitions/journal.rs
++++ b/src/vm/transitions/journal.rs
+@@ -377,7 +377,10 @@ impl TransitionAndReturn<Context, SysStateGet> for State {
+             } => {
+                 context
+                     .journal
+-                    .transition(&GetEagerStateCommandMessage::default());
++                    .transition(&GetLazyStateCommandMessage {
++                        name: name.clone(),
++                        ..Default::default()
++                    });
+ 
+                 let handle = process_get_entry_during_replay(
+                     context,
+@@ -556,7 +559,10 @@ impl TransitionAndReturn<Context, SysStateGetKeys> for State {
+             } => {
+                 context
+                     .journal
+-                    .transition(&GetEagerStateKeysCommandMessage::default());
++                    .transition(&GetLazyStateKeysCommandMessage {
++                        name: name.clone(),
++                        ..Default::default()
++                    });
+ 
+                 let handle = process_get_entry_keys_during_replay(
+                     context,

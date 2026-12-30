@@ -179,6 +179,25 @@ test "a cancellation reaches the callee, whose end reaches the caller" {
     assert endings("cancel stuck call", stuck) == "!409 cancelled"
 }
 
+// sdk-shared-core#132: the cancellation and the end of the sleep are there before the id of the
+// callee, without which the cancellation can't be told yet. An SDK that takes what is ready before
+// it awaits must not get to see the sleep first: the next attempt finds the id in the journal, and
+// sees the cancellation.
+priv fn race_with_call(takes_first: bool) -> Rules {
+    Rules {
+        programs: [[.Sleep, .Call { program: 1 }, .Await { how: .FirstCompleted, from: 0, to: 2 }, .Sleep], []],
+        takes_first, crashes: 1, cancels: true,
+    }
+}
+
+test "a cancellation is seen at the same point in every attempt" {
+    assert endings("cancel race", race_with_call(false)) == "!409 cancelled | 0=- | 1="
+}
+
+test "a cancellation is seen at the same point in every attempt, by an SDK that takes first" {
+    assert endings("cancel race, takes first", race_with_call(true)) == "!409 cancelled | 0=- | 1="
+}
+
 // --- The `always-suspending` and `single thread` runs of the suite
 
 test "a server that can't stream: every wait suspends" {

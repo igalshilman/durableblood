@@ -1,0 +1,304 @@
+diff --git a/src/service_protocol/messages.rs b/src/service_protocol/messages.rs
+index e4071b3..84d3d44 100644
+--- a/src/service_protocol/messages.rs
++++ b/src/service_protocol/messages.rs
+@@ -304,7 +304,24 @@ impl NamedCommandMessage for SendSignalCommandMessage {
+         self.entry_name.clone()
+     }
+ }
+-impl_message_traits!(SendSignalCommand: command_header_eq);
++impl CommandMessageHeaderEq for SendSignalCommandMessage {
++    fn header_eq(&self, other: &Self, ignore_payload_equality: bool) -> bool {
++        if ignore_payload_equality {
++            self.target_invocation_id == other.target_invocation_id
++                && self.entry_name == other.entry_name
++                && self.signal_id == other.signal_id
++                && match (&self.result, &other.result) {
++                    (
++                        Some(send_signal_command_message::Result::Value(_)),
++                        Some(send_signal_command_message::Result::Value(_)),
++                    ) => true,
++                    (x, y) => x.eq(y),
++                }
++        } else {
++            self.eq(other)
++        }
++    }
++}
+ 
+ impl_message_traits!(RunCommand: command eq);
+ impl_message_traits!(RunCompletionNotification: notification);
+diff --git a/src/tests/failures.rs b/src/tests/failures.rs
+index 1c34473..1e06a31 100644
+--- a/src/tests/failures.rs
++++ b/src/tests/failures.rs
+@@ -4,10 +4,11 @@ use crate::error::CommandMetadata;
+ use crate::service_protocol::messages::start_message::StateEntry;
+ use crate::service_protocol::messages::{
+     complete_awakeable_command_message, complete_promise_command_message, output_command_message,
+-    CallCommandMessage, CommandMessageHeaderDiff, CompleteAwakeableCommandMessage,
+-    CompletePromiseCommandMessage, EndMessage, ErrorBehavior, ErrorMessage,
+-    GetEagerStateCommandMessage, GetLazyStateCommandMessage, OneWayCallCommandMessage,
+-    OutputCommandMessage, SetStateCommandMessage, StartMessage,
++    send_signal_command_message, CallCommandMessage, CommandMessageHeaderDiff,
++    CompleteAwakeableCommandMessage, CompletePromiseCommandMessage, EndMessage, ErrorBehavior,
++    ErrorMessage, GetEagerStateCommandMessage, GetLazyStateCommandMessage,
++    OneWayCallCommandMessage, OutputCommandMessage, SendSignalCommandMessage,
++    SetStateCommandMessage, StartMessage,
+ };
+ use crate::service_protocol::MessageType;
+ use std::fmt;
+@@ -219,6 +220,43 @@ mod journal_mismatch {
+         );
+     }
+ 
++    #[test]
++    fn complete_signal_mismatch() {
++        expect_mismatch_on_replay(
++            SendSignalCommandMessage {
++                target_invocation_id: "inv-1".to_owned(),
++                signal_id: Some(send_signal_command_message::SignalId::Name(
++                    "my-signal".to_owned(),
++                )),
++                result: Some(send_signal_command_message::Result::Value(
++                    messages::Value {
++                        content: Bytes::from_static(b"123"),
++                    },
++                )),
++                ..Default::default()
++            },
++            SendSignalCommandMessage {
++                target_invocation_id: "inv-1".to_owned(),
++                signal_id: Some(send_signal_command_message::SignalId::Name(
++                    "my-signal".to_owned(),
++                )),
++                result: Some(send_signal_command_message::Result::Value(
++                    messages::Value {
++                        content: Bytes::from_static(b"456"),
++                    },
++                )),
++                ..Default::default()
++            },
++            |vm| {
++                vm.sys_complete_signal(
++                    "inv-1".to_owned(),
++                    "my-signal".to_owned(),
++                    NonEmptyValue::Success(Bytes::from_static(b"456")),
++                )
++            },
++        );
++    }
++
+     /// Replays a journal whose next recorded command has a different type than the one the
+     /// handler issues. The message must name the recorded command as what the previous
+     /// execution recorded, and the handler's command as what this execution attempts.
+@@ -535,6 +573,47 @@ mod journal_mismatch {
+         assert_eq!(output.next(), None);
+     }
+ 
++    #[test]
++    fn complete_signal_with_payload_checks_disabled_on_vm() {
++        let mut output = VMTestCase::with_vm_options(VMOptions {
++            non_determinism_checks: NonDeterministicChecksOption::PayloadChecksDisabled,
++            ..VMOptions::default()
++        })
++        .input(start_message(2))
++        .input(input_entry_message(b"my-data"))
++        .input(SendSignalCommandMessage {
++            target_invocation_id: "inv-1".to_owned(),
++            signal_id: Some(send_signal_command_message::SignalId::Name(
++                "my-signal".to_owned(),
++            )),
++            result: Some(send_signal_command_message::Result::Value(
++                messages::Value {
++                    content: Bytes::from_static(b"123"),
++                },
++            )),
++            ..Default::default()
++        })
++        .run(|vm| {
++            vm.sys_input().unwrap();
++
++            vm.sys_complete_signal(
++                "inv-1".to_owned(),
++                "my-signal".to_owned(),
++                // NOTE: this is different payload than the one recorded in the entry!
++                NonEmptyValue::Success(Bytes::from_static(b"456")),
++            )
++            .unwrap();
++
++            vm.sys_end().unwrap();
++        });
++
++        assert_eq!(
++            output.next_decoded::<EndMessage>().unwrap(),
++            EndMessage::default()
++        );
++        assert_eq!(output.next(), None);
++    }
++
+     // Tests for PayloadOptions::unstable() on different operations
+ 
+     #[test]
+diff --git a/src/tests/implicit_cancellation.rs b/src/tests/implicit_cancellation.rs
+index 426ef40..b468e90 100644
+--- a/src/tests/implicit_cancellation.rs
++++ b/src/tests/implicit_cancellation.rs
+@@ -635,3 +635,119 @@ fn saga_compensation_call_is_not_cancelled() {
+     );
+     assert_eq!(output.next(), None);
+ }
++
++// https://github.com/restatedev/sdk-shared-core/issues/132
++#[test]
++fn pending_cancel_is_observed_before_other_notifications() {
++    let mut output = VMTestCase::new()
++        .input(start_message(1))
++        .input(input_entry_message(b"my-data"))
++        .run_without_closing_input(|vm, encoder| {
++            vm.sys_input().unwrap();
++
++            let sleep_handle = vm
++                .sys_sleep(String::new(), Duration::from_secs(1), None)
++                .unwrap();
++
++            // Cancel and sleep completion arrive before the call's invocation id
++            vm.notify_input(encoder.encode(&cancel_signal_notification()));
++            vm.notify_input(encoder.encode(&SleepCompletionNotificationMessage {
++                completion_id: 1,
++                void: Some(Default::default()),
++            }));
++
++            let call_handle = vm
++                .sys_call(
++                    Target {
++                        service: "MySvc".to_string(),
++                        handler: "MyHandler".to_string(),
++                        key: None,
++                        idempotency_key: None,
++                        scope: None,
++                        limit_key: None,
++                        headers: Vec::new(),
++                    },
++                    Bytes::new(),
++                    None,
++                    PayloadOptions::default(),
++                )
++                .unwrap();
++            let race = || {
++                UnresolvedFuture::FirstCompleted(vec![
++                    UnresolvedFuture::Single(sleep_handle),
++                    UnresolvedFuture::Single(call_handle.call_notification_handle),
++                ])
++            };
++
++            // Waits for the invocation id to complete the cancellation
++            assert_that!(
++                vm.do_await(race()),
++                ok(pat!(AwaitResponse::WaitingExternalProgress { .. }))
++            );
++
++            // The sleep completion must not be observable before the cancel
++            assert!(!vm.is_completed(sleep_handle));
++            assert_eq!(vm.take_notification(sleep_handle).unwrap(), None);
++
++            vm.notify_input(
++                encoder.encode(&CallInvocationIdCompletionNotificationMessage {
++                    completion_id: 2,
++                    invocation_id: "my-id".to_string(),
++                }),
++            );
++            assert!(!vm.is_completed(sleep_handle));
++            assert_eq!(vm.take_notification(sleep_handle).unwrap(), None);
++
++            assert_eq!(
++                vm.do_await(race()).unwrap(),
++                AwaitResponse::CancelSignalReceived
++            );
++
++            // Once the cancel is observed, the sleep completion becomes observable
++            assert!(vm.is_completed(sleep_handle));
++            assert_eq!(
++                vm.take_notification(sleep_handle).unwrap(),
++                Some(Value::Void)
++            );
++
++            vm.sys_end().unwrap();
++        });
++
++    assert_that!(
++        output.next_decoded::<SleepCommandMessage>().unwrap(),
++        pat!(SleepCommandMessage {
++            result_completion_id: eq(1)
++        })
++    );
++    assert_that!(
++        output.next_decoded::<CallCommandMessage>().unwrap(),
++        pat!(CallCommandMessage {
++            service_name: eq("MySvc"),
++            handler_name: eq("MyHandler"),
++            invocation_id_notification_idx: eq(2),
++            result_completion_id: eq(3),
++        })
++    );
++    assert_that!(
++        output.next_decoded::<AwaitingOnMessage>().unwrap(),
++        pat!(AwaitingOnMessage {
++            awaiting_on: some(pat!(messages::Future {
++                waiting_completions: eq(vec![2])
++            }))
++        })
++    );
++    assert_eq!(
++        output.next_decoded::<SendSignalCommandMessage>().unwrap(),
++        SendSignalCommandMessage {
++            target_invocation_id: "my-id".to_string(),
++            signal_id: Some(send_signal_command_message::SignalId::Idx(CANCEL_SIGNAL_ID)),
++            result: Some(send_signal_command_message::Result::Void(Default::default())),
++            ..Default::default()
++        }
++    );
++    assert_eq!(
++        output.next_decoded::<EndMessage>().unwrap(),
++        EndMessage::default()
++    );
++    assert_eq!(output.next(), None);
++}
+diff --git a/src/vm/mod.rs b/src/vm/mod.rs
+index 2291637..d3198a9 100644
+--- a/src/vm/mod.rs
++++ b/src/vm/mod.rs
+@@ -213,6 +213,12 @@ impl CoreVM {
+     fn is_processing(&self) -> bool {
+         matches!(&self.last_transition, Ok(State::Processing { .. }))
+     }
++
++    fn has_cancel_pending(&self, handle: NotificationHandle) -> bool {
++        self.is_implicit_cancellation_enabled()
++            && handle != CANCEL_NOTIFICATION_HANDLE
++            && self._is_completed(CANCEL_NOTIFICATION_HANDLE)
++    }
+ }
+ 
+ impl fmt::Debug for CoreVM {
+@@ -465,6 +471,9 @@ impl super::VM for CoreVM {
+         ret
+     )]
+     fn is_completed(&self, handle: NotificationHandle) -> bool {
++        if self.has_cancel_pending(handle) {
++            return false;
++        }
+         self._is_completed(handle)
+     }
+ 
+@@ -569,6 +578,10 @@ impl super::VM for CoreVM {
+         ret
+     )]
+     fn take_notification(&mut self, handle: NotificationHandle) -> VMResult<Option<Value>> {
++        if self.has_cancel_pending(handle) {
++            // The cancel must be observed first, through do_await.
++            return Ok(None);
++        }
+         match self.do_transition(TakeNotification(handle)) {
+             Ok(Ok(Some(value))) => {
+                 if self.is_implicit_cancellation_enabled() {

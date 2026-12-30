@@ -1,23 +1,18 @@
 #!/bin/sh
 # Records what the Rust tests of the two VMs do, into tests/rust_tests.corpus and
-# recovery/rust_tests.corpus. The crate isn't touched: a commit of it is copied to a temporary
-# directory, which stays there, and in the copy the tests get VMs that write down every call.
+# recovery/rust_tests.corpus: in a copy of the crate, the tests get VMs that write down every call.
 #
-# Usage: differential/recorder/record.sh <path of sdk-shared-core> [commit]
+# Usage: differential/recorder/record.sh <path of sdk-shared-core> <commit>
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root="$here/../.."
-copy=$(mktemp -d)
-git -C "$1" archive -o "$copy/crate.tar" "${2:-HEAD}"
-tar -x -C "$copy" -f "$copy/crate.tar"
+copy="$(mktemp -d)/sdk-shared-core"
+"$here/../reference.sh" "$1" "$2" "$copy"
 tests="$copy/src/tests"
 
 cp "$here/recorder.rs" "$tests/recorder.rs"
 sed -i '0,/^mod async_result;/s//mod recorder;\nuse recorder::CoreVM;\n\nmod async_result;/' "$tests/mod.rs"
 sed -i 's/^use crate::{CoreVM, /use super::CoreVM;\nuse crate::{/' "$tests/state.rs"
-# Of several ephemeral results that are ready, Rust gives any: a HashMap decides. Here it is the
-# first, or the recording would be another one each time.
-sed -i 's/HashMap/BTreeMap/g' "$copy/src/vm/ephemeral_commands.rs"
 
 cp "$here/recovery.rs" "$tests/explicit_recovery/recorder.rs"
 sed -i '0,/^mod vm;/s//mod recorder;\nmod vm;/' "$tests/explicit_recovery/mod.rs"

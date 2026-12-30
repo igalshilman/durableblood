@@ -364,5 +364,5 @@ test "passes the tests of the Rust VM" {
     let scripts: u64 = 0
     let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/rust_tests.corpus")? }
     assert differences_with(corpus, mut scripts)? == ""
-    assert scripts == 182
+    assert scripts == 192
 }

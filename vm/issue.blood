@@ -70,7 +70,7 @@ priv fn state_get(mut cx: Context, move phase: Phase, key: str, name: str, optio
     match move phase {
         .Replaying(replay) => {
             // Which form was recorded is known once the command is read.
-            cx.journal.advance(.GetEagerStateCommand, "")
+            cx.journal.advance(.GetLazyStateCommand, name.clone())
             let handle = replay_state_get(mut replay, mut cx, key, name, completion, options) catch {
                 fault => fail Error.from_fault(fault).about(cx.journal.last_command()),
             }
@@ -112,7 +112,7 @@ priv fn state_get_keys(mut cx: Context, move phase: Phase, name: str) -> (Phase,
     let completion: u32 = cx.journal.new_completion_id()
     match move phase {
         .Replaying(replay) => {
-            cx.journal.advance(.GetEagerStateKeysCommand, "")
+            cx.journal.advance(.GetLazyStateKeysCommand, name.clone())
             let handle = replay_state_get_keys(mut replay, mut cx, name, completion) catch {
                 fault => fail Error.from_fault(fault).about(cx.journal.last_command()),
             }

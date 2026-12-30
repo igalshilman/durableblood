@@ -33,18 +33,25 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 `tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
 from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
-Rust crate's own tests make of them, for the invocation VM on protocol V9. `make differential` tries new random attempts, `make recorded` records the Rust tests
-again; both clone sdk-shared-core next to this repository if it isn't there.
+Rust crate's own tests make of them, for the invocation VM on protocol V9. `make differential` tries new
+random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
+repository if it isn't there.
 
 ## Where it differs from Rust
 
-- Protocol V9 only. A runtime that speaks an older version is refused with a 415.
-- After `clear(key)`, `sys_state_get_keys` no longer lists the key. Rust still does when it knows the
-  whole state (`EagerState::get_keys`), which looks like a bug there. The generator avoids the case.
-- A second start message is an error; Rust starts over.
-- Proposing the result of an unknown run is an error; Rust panics.
-- Of several ephemeral results that are ready, `do_await` gives the first; in Rust the order is random.
-- `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
+Protocol V9 only: a runtime that speaks an older version is refused with a 415. Everything else is in
+`differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) before the comparison:
 
-Left out: `sql`, `state`, `tunnel`, `cloud_keys`,
-`request_identity`, `tracing_pretty`, and the logs.
+1. What the open pull requests fix. A cancellation that waits for a callee's id shows before any other
+   result (#134), and the value of a signal isn't compared when payload checks are off (#136).
+2. What the open issues ask for. `sys_state_get_keys` leaves out cleared keys (#137), `sys_end` with
+   commands left to replay is a journal mismatch (#138), and messages that no runtime should send are
+   refused instead of a panic or a new start; of two completions with one id, the first counts (#139).
+3. The order of things. Of several runs to execute, or ephemeral results that are ready, the first is
+   given, where Rust picks any. What is left of an await keeps its order. And an error about reading the
+   state in replay has the command's name.
+
+Two more can't be compared. Proposing the result of an unknown run is an error, where Rust panics; and
+`name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
+
+Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.

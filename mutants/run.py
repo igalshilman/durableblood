@@ -31,7 +31,18 @@ MUTANTS = [
     ("an unknown ack is ignored", "vm/results.blood",
      "else { fail .UnknownRunAck(completion_id) }", "else { return }"),
     ("a signal overwrites the one before", "vm/results.blood",
-     "if results.delivery == .Queued && id.is_signal()", "if false && id.is_signal()"),
+     "if results.delivery == .Queued && results.ready", "if false && results.ready"),
+    ("the second completion with one id counts", "vm/results.blood",
+     "results.ready.contains(id) { return }", "results.ready.contains(id) { results.ready.insert(id, [result]); return }"),
+    ("a result shows before the cancellation does", "vm/core_vm.blood",
+     "    !vm.hides(handle) && vm.is_ready(handle)", "    vm.is_ready(handle)"),
+    ("a result is taken before the cancellation", "vm/core_vm.blood",
+     "    if vm.hides(handle) { return .None }\n", ""),
+    ("anything goes for an invocation id", "vm/core_vm.blood",
+     "let .Some(.InvocationId(id)) = value else { fail reject(mut vm, Error.from_fault(.NotAnInvocationId)) }",
+     "let .Some(.InvocationId(id)) = value else { continue }"),
+    ("the payload of a signal is always compared", "wire/commands.blood",
+     "        recorded.entry_name == issued.entry_name\n", "        recorded.result == issued.result && recorded.entry_name == issued.entry_name\n"),
     ("a run is executed again while it executes", "vm/runs.blood",
      "            runs.pending[i].is_executing = true\n", ""),
     ("runs nobody awaits are executed", "vm/runs.blood",
@@ -100,7 +111,7 @@ def run(original, mutant):
         out = subprocess.run(["blood", "test", "--timeout", "40"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
         text = out.stdout + out.stderr
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
-    caught = re.findall(r"^restate\.(.*?) \(depth.*\n(?:.*\n)??  (?:fail|timeout|crash|error)", text, re.M)
+    caught = re.findall(r"^restate\.(.*?) \(depth.*\n  (?:fail|timeout|crash|error)", text, re.M)
     if "failed=0" in text: return name, "SURVIVED", []
     return name, "caught", caught
 
