@@ -16,14 +16,18 @@ JOBS ?= 2
 SEED ?= $(shell date +%s)
 SCRIPTS ?= 2000
 
-.PHONY: verify all build lint test mutants differential recorded shared-core toolchain
+.PHONY: verify all deps build lint test mutants differential recorded shared-core toolchain
 
 verify: build lint test
 
 all: verify differential recorded mutants
 
+# Blood's own `proto` and `verify`, as package.lock pins them. Doesn't need the network for what it has.
+deps:
+	blood pkg fetch
+
 # A library has no entry to link: this type checks all of it, and `test` compiles it to native code.
-build:
+build: deps
 	blood check
 
 # `blood lint` succeeds whatever it finds. Dependencies and generated code aren't ours to fix.
@@ -41,7 +45,7 @@ mutants: build
 
 # New random attempts, with what the Rust VM does in them. The same SEED gives the same attempts.
 # The package is copied to a temporary directory, which stays there.
-differential: shared-core
+differential: deps shared-core
 	@copy=$$(mktemp -d); echo "SEED=$(SEED) SCRIPTS=$(SCRIPTS) in $$copy"; \
 	tar -c --exclude=./.git --exclude=./.blood --exclude=./differential . | tar -x -C "$$copy"; \
 	cargo run --release --locked --manifest-path differential/Cargo.toml -- $(SEED) $(SCRIPTS) \
