@@ -1,0 +1,320 @@
+/// A small SDK over the VM. Its handlers are lists of operations, as those of the interpreters
+/// Restate's test suite has every SDK implement.
+namespace restate;
+
+/// What the closure of a run does, by how often it was executed.
+@derive(Copy, Eq, Show)
+priv enum RunPlan {
+    Succeeds
+    FailsForGood
+    /// Fails so many times, then succeeds.
+    Flaky { failures: u8 }
+    /// Always fails, and the policy gives up after so many attempts.
+    GivesUp { attempts: u8 }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Op {
+    // Each of these fills the next slot with the handle of its result.
+    Get { key: u8 }
+    Keys
+    Sleep
+    Run(RunPlan)
+    /// Calls the handler of another program.
+    Call { program: u8 }
+    Awakeable
+    // These have no result.
+    Send { program: u8 }
+    Set { key: u8, value: u8 }
+    Clear { key: u8 }
+    ClearAll
+    /// User code fails so many times.
+    Oops { times: u8 }
+    /// Awaits the slots `from..to`, unless slot `or_else`, such as a timeout, is faster.
+    Await { how: Combinator, from: u8, to: u8, or_else: Option<u8> = .None }
+}
+
+priv fn Op.has_result(op: Op) -> bool {
+    match op { .Get { .. } | .Keys | .Sleep | .Run(_) | .Call { .. } | .Awakeable => true, _ => false }
+}
+
+priv fn Op.starts_child(op: Op) -> bool { op is .Call { .. } || op is .Send { .. } }
+
+priv fn await_one(slot: u8) -> Op { .Await { how: .FirstCompleted, from: slot, to: slot + 1 } }
+
+/// The state of the handler's key after the first `count` operations.
+priv fn state_after(program: Vec<Op>, count: u64) -> std.BTreeMap<str, str> {
+    let state: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..count {
+        match program[i] {
+            .Set { key, value } => { let _ = state.insert("k$key", "v$value") },
+            .Clear { key } => { let _ = state.remove("k$key") },
+            .ClearAll => state.clear(),
+            _ => {},
+        }
+    }
+    state
+}
+
+priv fn show_keys(state: std.BTreeMap<str, str>) -> str {
+    let keys: Vec<str> = []
+    state.for_each { key, _value => keys.push(key.clone()) }
+    std.text.join(keys, "+")
+}
+
+@derive(Eq)
+priv enum Slot {
+    Waiting(NotificationHandle)
+    Done(Value)
+}
+
+priv enum Packet { Bytes(Vec<u8>), End }
+
+/// One attempt of an invocation, with the connection it runs over.
+priv struct Attempt {
+    priv vm: CoreVm,
+    /// Bytes on their way to the SDK, and frames on their way to the server.
+    priv inbox: std.VecDeque<Packet>,
+    priv outbox: std.VecDeque<RawMessage<MessageType>>,
+    /// Whether the server may still send.
+    priv is_open: bool = true,
+    /// The next operation.
+    priv at: u64 = 0,
+    priv slots: Vec<Slot> = [],
+    /// What the handler observed: all that its behavior may depend on.
+    priv log: Vec<str> = [],
+    /// The slots of the runs whose closure is executing.
+    priv executing: Vec<u8> = [],
+    /// Whether the handler can't go on before something arrives.
+    priv is_blocked: bool = false,
+    priv is_cancelled: bool = false,
+    /// Whether the SDK is done with it: finished, suspended or failed.
+    priv is_over: bool = false,
+    /// The first law of the VM that broke.
+    priv broken: Option<str> = .None,
+}
+
+priv fn print_attempt(attempt: Attempt, mut out: str) {
+    let Attempt { vm, inbox, outbox, is_open, at, slots, log, executing, is_blocked, is_cancelled, is_over, broken: _ } = attempt
+    print_vm(vm, mut out)
+    out.push("|in")
+    for i in 0..inbox.len() {
+        match inbox.get(i) {
+            .Some(.Bytes(bytes)) => out.push(" ${std.enc.hex_str(bytes.view_of())}"),
+            _ => out.push(" end"),
+        }
+    }
+    out.push("|out")
+    print_commands(outbox, mut out)
+    out.push("|$is_open $at $log $executing $is_blocked $is_cancelled $is_over")
+    for slot in slots {
+        match slot { .Waiting(handle) => out.push(" ?$handle"), .Done(value) => out.push(" $value") }
+    }
+}
+
+priv fn plain(value: Value) -> str {
+    match value {
+        .Void => "-",
+        .Success(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Failure(failure) => "!${failure.code} ${failure.message}",
+        .StateKeys(keys) => std.text.join(keys, "+"),
+        .InvocationId(id) => id.clone(),
+    }
+}
+
+/// The frames the VM wrote.
+priv fn collect(mut attempt: Attempt, was_silent: bool) needs { Wire.Reader } {
+    let decoder: Decoder<MessageType> = Decoder { buffer: std.bytes.Bytes.new() }
+    decoder.push(Wire.Reader.take().view_of())
+    loop {
+        let next = try decoder.next()
+        match next {
+            .Ok(.Some(raw)) => {
+                if was_silent && raw.header.ty != .Error { attempt.broken = .Some("writes in replay") }
+                attempt.outbox.push_back(raw.clone())
+            },
+            .Ok(.None) => break,
+            .Err(_) => { attempt.broken = .Some("writes garbage"); break },
+        }
+    }
+    if attempt.vm.state() == .Closed { attempt.is_over = true }
+}
+
+/// Takes the next packet off the connection.
+priv fn sdk_receives(mut attempt: Attempt) {
+    let .Some(packet) = attempt.inbox.pop_front() else { return }
+    let was_silent: bool = attempt.vm.state() != .Processing
+    provide { Tape } {
+        match packet {
+            .Bytes(bytes) => { let _ = attempt.vm.notify_input(bytes.view_of()) },
+            .End => attempt.vm.notify_input_closed(),
+        }
+        collect(mut attempt, was_silent)
+    }
+    attempt.is_blocked = false
+}
+
+/// Ends the execution of the closure of `slot`, executed `execution` times by now.
+priv fn sdk_ends_run(mut attempt: Attempt, slot: u8, plan: RunPlan, execution: u8) {
+    if attempt.executing.find_index({ s => s == slot }) is .Some(i) { let _ = attempt.executing.try_remove(i) }
+    let .Waiting(handle) = attempt.slots[slot.to_u64()] else { return }
+    let flaky: RunExitResult = .RetryableFailure { attempt_duration: Duration.from_millis(1), error: Error.new(500, "flaky") }
+    // The value tells executions apart: a replay that sees another one would show.
+    let done: RunExitResult = .Success(bytes_of("ran$execution"))
+    provide { Tape } {
+        let _failed = match plan {
+            .Succeeds => try attempt.vm.propose_run_completion(handle, done),
+            .FailsForGood => try attempt.vm.propose_run_completion(handle, .TerminalFailure(TerminalFailure { code: 500, message: "no$execution" })),
+            .Flaky { failures } => try attempt.vm.propose_run_completion(handle, if execution <= failures { flaky } else { done }),
+            .GivesUp { attempts } => try attempt.vm.propose_run_completion(handle, flaky, .FixedDelay { max_attempts: .Some(attempts.to_u32()) }),
+        }
+        collect(mut attempt, false)
+    }
+    attempt.is_blocked = false
+}
+
+/// The next step of the handler. Gives back the slot of a run whose closure starts executing.
+priv fn sdk_steps(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32) -> Option<u8> {
+    let started: Option<u8> = .None
+    let was_silent: bool = attempt.vm.state() != .Processing
+    provide { Tape } {
+        let done = try step_handler(mut attempt, program, attempt_number)
+        if done is .Ok(.Some(slot)) { started = .Some(slot) }
+        // A command that ends the replay is still recorded, so silent.
+        collect(mut attempt, was_silent && !(done is .Ok(_) && attempt.vm.state() == .Closed))
+    }
+    started
+}
+
+priv fn step_handler(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32) -> Option<u8> needs { Wire } fails { Error } {
+    if attempt.vm.last_command_index() < 0 { let _ = attempt.vm.sys_input()?; return .None }
+    if attempt.at == program.len() || attempt.is_cancelled {
+        attempt.vm.sys_write_output(if attempt.is_cancelled {
+            .Failure(TerminalFailure { code: 409, message: "cancelled" })
+        } else {
+            .Success(bytes_of(std.text.join(attempt.log, ",")))
+        })?
+        attempt.vm.sys_end()?
+        return .None
+    }
+    let op: Op = program[attempt.at]
+    let slot: Option<NotificationHandle> = match op {
+        .Get { key } => .Some(attempt.vm.sys_state_get("k$key")?),
+        .Keys => .Some(attempt.vm.sys_state_get_keys()?),
+        .Sleep => .Some(attempt.vm.sys_sleep(Duration.from_millis(1_000))?),
+        .Run(_) => .Some(attempt.vm.sys_run("run${attempt.at}")?.handle),
+        .Call { program } => .Some(attempt.vm.sys_call(Target { service_name: "$program", handler_name: "handle" }, [program])?.result),
+        .Awakeable => .Some(attempt.vm.sys_awakeable()?.handle),
+        .Send { program } => { let _ = attempt.vm.sys_send(Target { service_name: "$program", handler_name: "handle" }, [program])?; .None },
+        .Set { key, value } => { attempt.vm.sys_state_set("k$key", bytes_of("v$value"))?; .None },
+        .Clear { key } => { attempt.vm.sys_state_clear("k$key")?; .None },
+        .ClearAll => { attempt.vm.sys_state_clear_all()?; .None },
+        .Oops { times } => {
+            if attempt_number <= times.to_u32() { attempt.vm.notify_error(Error.new(500, "oops")); return .None }
+            .None
+        },
+        .Await { how, from, to, or_else } => return step_await(mut attempt, program, how, from, to, or_else)?,
+    }
+    if slot is .Some(handle) { attempt.slots.push(.Waiting(handle)) }
+    attempt.at += 1
+    .None
+}
+
+/// Resolves what it can with the results taken so far, as SDKs do, and asks the VM otherwise.
+priv fn step_await(mut attempt: Attempt, program: Vec<Op>, how: Combinator, from: u8, to: u8, or_else: Option<u8>) -> Option<u8> needs { Wire } fails { Error } {
+    let resolved: Option<str> = resolve_slots(attempt.slots, how, from, to)
+    if resolved is .None && or_else is .Some(other) && attempt.slots[other.to_u64()] is .Done(value) {
+        resolved = .Some("else ${plain(value)}")
+    }
+    if resolved is .Some(outcome) {
+        attempt.log.push(outcome.clone())
+        attempt.at += 1
+        return .None
+    }
+
+    let children: Vec<UnresolvedFuture> = []
+    let waiting: Vec<u8> = []
+    for slot in from..to {
+        if attempt.slots[slot.to_u64()] is .Waiting(handle) { children.push(.Single(handle)); waiting.push(slot) }
+    }
+    let future: UnresolvedFuture = .Combined { combinator: how, children }
+    if or_else is .Some(other) && attempt.slots[other.to_u64()] is .Waiting(handle) {
+        future = UnresolvedFuture.first_completed([future, .Single(handle)])
+        waiting.push(other)
+    }
+    match attempt.vm.do_await(future)? {
+        .AnyCompleted => {
+            let took: bool = false
+            for slot in waiting {
+                if attempt.slots[slot.to_u64()] is .Waiting(handle) && attempt.vm.take_notification(handle)? is .Some(value) {
+                    took = true
+                    check_result(mut attempt, program, slot, value)
+                    attempt.slots[slot.to_u64()] = .Done(value.clone())
+                }
+            }
+            if !took { attempt.broken = .Some("wakes the SDK for nothing") }
+            .None
+        },
+        .WaitingExternalProgress { waiting_run_proposal, .. } => {
+            if waiting_run_proposal && attempt.executing.is_empty() { attempt.broken = .Some("waits for a run nobody executes") }
+            attempt.is_blocked = true
+            .None
+        },
+        .ExecuteRun(handle) => {
+            for slot in waiting {
+                if attempt.slots[slot.to_u64()] is .Waiting(h) && h == handle {
+                    attempt.executing.push(slot)
+                    return .Some(slot)
+                }
+            }
+            attempt.broken = .Some("executes a run nobody awaits")
+            .None
+        },
+        .CancelSignalReceived => {
+            attempt.log.push("cancelled")
+            attempt.is_cancelled = true
+            .None
+        },
+        .EphemeralNotificationReady(_) => { attempt.broken = .Some("answers what wasn't asked"); .None },
+    }
+}
+
+/// What the combinator is worth: the slots it completed with, and their values.
+priv fn resolve_slots(slots: Vec<Slot>, how: Combinator, from: u8, to: u8) -> Option<str> {
+    let shown: Vec<str> = []
+    for slot in from..to {
+        let .Done(value) = slots[slot.to_u64()] else { continue }
+        let one: str = "$slot=${plain(value)}"
+        let decides: bool = match how {
+            .FirstCompleted | .Unknown => true,
+            .FirstSucceededOrAllFailed => !value.is_failure(),
+            .AllSucceededOrFirstFailed => value.is_failure(),
+            .AllCompleted => false,
+        }
+        if decides { return .Some(one) }
+        shown.push(one)
+    }
+    if shown.len() == (to - from).to_u64() && !shown.is_empty() { .Some(std.text.join(shown, "&")) } else { .None }
+}
+
+/// Which operation filled the slot.
+priv fn op_of_slot(program: Vec<Op>, slot: u8) -> u64 {
+    let left: u8 = slot
+    for i in 0..program.len() {
+        if !program[i].has_result() { continue }
+        if left == 0 { return i }
+        left -= 1
+    }
+    0
+}
+
+/// The state read is the state written, whoever answered: the VM or the server.
+priv fn check_result(mut attempt: Attempt, program: Vec<Op>, slot: u8, value: Value) {
+    let at: u64 = op_of_slot(program, slot)
+    let expected: str = match program[at] {
+        .Get { key } => state_after(program, at).get_cloned("k$key") ?? "-",
+        .Keys => show_keys(state_after(program, at)),
+        _ => return,
+    }
+    if plain(value) != expected { attempt.broken = .Some("reads a state nobody wrote") }
+}

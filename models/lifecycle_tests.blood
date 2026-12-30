@@ -1,0 +1,314 @@
+/// The life of an invocation, explored exhaustively: every order in which the runtime can deliver,
+/// ack and hang up, and the SDK can call, for a handler that runs one side effect, awaits it, and
+/// returns. `conform` then walks the real VM along every edge, so what is proved of the model is
+/// proved of `CoreVm`, up to the handler.
+namespace restate;
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum At { Idle, Preflight, Replaying, Processing, Suspended, Ended, Failed }
+
+/// What became of the run.
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum RunAt {
+    Unissued
+    /// Its closure has to run.
+    Waiting
+    Executing
+    /// Its result is on the way to the runtime.
+    Proposed
+    /// Its result is in the journal.
+    Recorded
+    /// The handler got to see it.
+    Seen
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv struct Life {
+    priv at: At,
+    /// Messages of the runtime so far: the start, then the journal.
+    priv received: u8 = 0,
+    /// Commands of the handler so far.
+    priv issued: u8 = 0,
+    priv run: RunAt = .Unissued,
+    priv hung_up: bool = false,
+    /// Frames that end the attempt: a suspension, an end or an error.
+    priv farewells: u8 = 0,
+    /// Whether anything was written while replaying, or after a farewell.
+    priv strayed: bool = false,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Act {
+    // The runtime
+    Deliver, HangUp, Ack,
+    // The SDK
+    Input, Run, Await, Propose, ProposeFailure, Output, End, Abort,
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, SuspendWhileExecuting, LostAck, WriteInReplay, SecondFarewell, ForgetToSuspend }
+
+/// `journal`: how many entries the runtime has of an earlier attempt, of the input, the run, and
+/// the run's result.
+@derive(Copy)
+priv struct LifeModel { priv journal: u8, priv bug: Bug = .None }
+
+priv fn is_over(at: At) -> bool { at == .Suspended || at == .Ended || at == .Failed }
+
+/// An error of the VM: told once, unless there was a farewell already.
+priv fn fails_in(s: Life) -> Life {
+    let n: Life = s
+    n.at = .Failed
+    if !is_over(s.at) { n.farewells += 1 }
+    n
+}
+
+priv fn commands_recorded(m: LifeModel) -> u8 { if m.journal >= 2 { 2 } else { 1 } }
+
+/// After a command: the replay is over with the last recorded one.
+priv fn issues(m: LifeModel, s: Life) -> Life {
+    let n: Life = s
+    n.issued += 1
+    if s.at == .Replaying && n.issued == commands_recorded(m) { n.at = .Processing }
+    if s.at == .Replaying && m.bug == .WriteInReplay { n.strayed = true }
+    n
+}
+
+priv fn next_life(m: LifeModel, s: Life, act: Act) -> Option<Life> {
+    let n: Life = s
+    let runs: bool = s.at == .Replaying || s.at == .Processing
+    match act {
+        .Deliver => {
+            if s.hung_up || s.received > m.journal || is_over(s.at) { return .None }
+            n.received += 1
+            n.at = if n.received > m.journal { .Replaying } else { .Preflight }
+        },
+        .HangUp => {
+            if s.hung_up { return .None }
+            n.hung_up = true
+            if s.at == .Idle || s.at == .Preflight { return .Some(fails_in(n)) }
+        },
+        .Ack => {
+            if s.hung_up || s.at != .Processing || s.run != .Proposed { return .None }
+            if m.bug != .LostAck { n.run = .Recorded }
+        },
+        // Out of turn, it is an error.
+        .Input => {
+            if s.issued != 0 { return .None }
+            return .Some(if runs { issues(m, s) } else { fails_in(s) })
+        },
+        .Run => {
+            if s.issued != 1 || !runs { return .None }
+            n = issues(m, s)
+            n.run = if m.journal >= 3 { .Recorded } else { .Waiting }
+        },
+        .Await => {
+            if s.issued != 2 || s.at != .Processing || s.run == .Seen { return .None }
+            if s.run == .Recorded { n.run = .Seen }
+            else if s.run == .Waiting { n.run = .Executing }
+            else if s.hung_up && (s.run == .Proposed || m.bug == .SuspendWhileExecuting) && m.bug != .ForgetToSuspend {
+                n.at = .Suspended
+                n.farewells += 1
+            }
+        },
+        .Propose => {
+            if s.at != .Processing || s.run != .Executing { return .None }
+            n.run = .Proposed
+        },
+        .ProposeFailure => {
+            if s.at != .Processing || s.run != .Executing { return .None }
+            return .Some(fails_in(s))
+        },
+        .Output => {
+            if s.issued != 2 || s.at != .Processing || s.run != .Seen { return .None }
+            n.issued += 1
+        },
+        .End => {
+            if s.at == .Ended {
+                if m.bug == .SecondFarewell { n.farewells += 1 }
+            } else {
+                if s.issued != 3 || s.at != .Processing { return .None }
+                n.at = .Ended
+                n.farewells += 1
+            }
+        },
+        // User code can fail at any time, even when the VM is done.
+        .Abort => return .Some(fails_in(s)),
+    }
+    .Some(n)
+}
+
+priv const ACTS: [Act; 11] = [.Deliver, .HangUp, .Ack, .Input, .Run, .Await, .Propose, .ProposeFailure, .Output, .End, .Abort]
+
+priv fn broken_law(name: str) -> verify.FailureId { verify.FailureId.invariant("life", .Custom(name.clone())) }
+
+impl verify.Model<Life, Act> for LifeModel {
+    fn init(_m: Self, mut out: Vec<Life>) { out.push(Life { at: .Idle }) }
+    fn actions(m: Self, s: Life, mut out: Vec<Act>) {
+        for i in 0..11 { if next_life(m, s, ACTS[i]) is .Some(_) { out.push(ACTS[i]) } }
+    }
+    fn step(m: Self, s: Life, a: Act) -> Option<Life> { next_life(m, s, a) }
+    fn check(m: Self, s: Life, mut broken: Vec<verify.FailureId>) {
+        if s.strayed { broken.push(broken_law("silent")) }
+        // The runtime hears how the attempt ended, once.
+        if s.farewells != (if is_over(s.at) { 1 } else { 0 }) { broken.push(broken_law("one-farewell")) }
+        // Suspending drops the work of a run that executes.
+        if s.at == .Suspended && (s.run == .Executing || !s.hung_up) { broken.push(broken_law("suspends-idle")) }
+        // The handler starts with the whole journal, and never sees a result that isn't stored.
+        if (s.at == .Replaying || s.at == .Processing) && s.received != m.journal + 1 { broken.push(broken_law("whole-journal")) }
+        if s.at == .Ended && s.run != .Seen { broken.push(broken_law("durable-result")) }
+        if s.at == .Replaying && s.issued >= commands_recorded(m) { broken.push(broken_law("replay-ends")) }
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum LifePred { Over }
+@derive(Copy, Eq, Ord, Hash)
+priv enum LifeLaw { Runtime, Acks, Handler, Awaits, Runs }
+
+impl verify.Temporal<Life, Act, LifePred, LifeLaw> for LifeModel {
+    fn holds(_m: Self, _p: LifePred, s: Life) -> bool { is_over(s.at) }
+    fn law(_m: Self, a: Act) -> Option<LifeLaw> {
+        match a {
+            .Deliver => .Some(.Runtime),
+            .Ack => .Some(.Acks),
+            .Input | .Run | .Output | .End => .Some(.Handler),
+            .Await => .Some(.Awaits),
+            .Propose => .Some(.Runs),
+            .HangUp | .ProposeFailure | .Abort => .None,
+        }
+    }
+    fn law_bit(_m: Self, law: LifeLaw) -> u8 { match law { .Runtime => 0, .Acks => 1, .Handler => 2, .Awaits => 3, .Runs => 4 } }
+    /// Every attempt ends, as long as the runtime answers and the SDK does what the VM says.
+    fn properties(_m: Self, mut props: Vec<verify.Property<LifePred>>, mut fair: Vec<verify.Fairness<LifeLaw>>) {
+        props.push(.Eventually { pred: .Over })
+        fair.push(.Weak { law: .Runtime }); fair.push(.Weak { law: .Acks }); fair.push(.Weak { law: .Handler })
+        fair.push(.Weak { law: .Awaits }); fair.push(.Weak { law: .Runs })
+    }
+}
+
+impl verify.Named<Act> for LifeModel {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+/// The real VM, told what the model does. What it wrote and the phase it is in are its own; how
+/// far the handler and the runtime are is counted here.
+priv struct LifeOfVm {
+    priv journal: u8,
+    priv vm: Option<CoreVm> = .None,
+    priv handle: NotificationHandle = NotificationHandle { raw: 0 },
+    priv seen: Life = Life { at: .Idle },
+}
+
+/// The messages of the runtime: the start, the input, the run, the run's result.
+priv fn runtime_message(journal: u8, index: u8) -> Vec<u8> {
+    match index {
+        0 => frame(start_message(journal.to_u32())),
+        1 => frame(input_command("in")),
+        2 => frame(restate.pb.RunCommandMessage { name: "side", result_completion_id: 1 }),
+        _ => frame(restate.pb.RunCompletionNotificationMessage {
+            completion_id: 1, result: .Some(.Value(restate.pb.Value { content: [1] })),
+        }),
+    }
+}
+
+/// Makes the calls, and notes what a run went through by the VM's answers alone.
+priv fn act_on(mut vm: CoreVm, mut sut_handle: NotificationHandle, mut seen: Life, journal: u8, a: Act) needs { Wire } fails { Error } {
+    match a {
+        .Deliver => {
+            seen.received += 1
+            let _ = vm.notify_input(runtime_message(journal, seen.received - 1).view_of())
+        },
+        .HangUp => { seen.hung_up = true; vm.notify_input_closed() },
+        .Ack => {
+            from_runtime(mut vm, restate.pb.ProposeRunCompletionAckMessage { completion_id: 1 })
+            seen.run = .Recorded
+        },
+        .Input => { let _ = vm.sys_input()?; seen.issued += 1 },
+        .Run => {
+            let run: RunHandle = vm.sys_run("side")?
+            sut_handle = run.handle
+            seen.issued += 1
+            seen.run = if run.replayed { .Recorded } else { .Waiting }
+        },
+        .Await => match vm.do_await(.Single(sut_handle))? {
+            .AnyCompleted => { seen.run = .Seen },
+            .ExecuteRun(_) => { seen.run = .Executing },
+            _ => {},
+        },
+        .Propose => { vm.propose_run_completion(sut_handle, .Success([1]))?; seen.run = .Proposed },
+        .ProposeFailure => vm.propose_run_completion(sut_handle, .RetryableFailure {
+            attempt_duration: Duration.zero(), error: Error.new(500, "flaky"),
+        })?,
+        .Output => { vm.sys_write_output(.Success([1]))?; seen.issued += 1 },
+        .End => vm.sys_end()?,
+        .Abort => vm.notify_error(Error.new(500, "oops")),
+    }
+}
+
+impl verify.Sut<Life, Act> for LifeOfVm {
+    fn reset(mut sut: Self) {
+        let made = try new_vm(.V7)
+        sut.vm = match move made { .Ok(vm) => .Some(vm), .Err(_) => .None }
+        sut.seen = Life { at: .Idle }
+    }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        let .Some(vm) = std.mem.take(mut sut.vm) else { fail verify.Refused {} }
+        let machine: CoreVm = vm
+        let before: Life = sut.seen
+        let was_silent: bool = before.at == .Idle || before.at == .Preflight || before.at == .Replaying
+        provide { Tape } {
+            // The errors show in the state.
+            let _failed = try act_on(mut machine, mut sut.handle, mut sut.seen, sut.journal, a)
+            let decoder: Decoder<MessageType> = Decoder { buffer: std.bytes.Bytes.new() }
+            decoder.push(Wire.Reader.take().view_of())
+            while (decoder.next() ?? .None) is .Some(raw) {
+                if is_over(sut.seen.at) || sut.seen.farewells > 0 { sut.seen.strayed = true }
+                match raw.header.ty {
+                    .Suspension => { sut.seen.farewells += 1; sut.seen.at = .Suspended },
+                    .End => { sut.seen.farewells += 1; sut.seen.at = .Ended },
+                    .Error => { sut.seen.farewells += 1; sut.seen.at = .Failed },
+                    _ => if was_silent { sut.seen.strayed = true },
+                }
+            }
+        }
+        // The VM's own phase has the last word, but for how it was closed.
+        match machine.phase {
+            .Idle => sut.seen.at = .Idle,
+            .Preflight(_) => sut.seen.at = .Preflight,
+            .Replaying(_) => sut.seen.at = .Replaying,
+            .Processing(_) => sut.seen.at = .Processing,
+            .Closed => {},
+            .Failed(_) => sut.seen.at = .Failed,
+        }
+        sut.vm = .Some(machine)
+    }
+    fn observe(sut: Self) -> Life { sut.seen }
+}
+
+test "every attempt is silent in replay, ends once, and ends" {
+    for journal in 1..4 {
+        let sp = verify.spec<LifeModel, Life, Act>(LifeModel { journal: journal.to_u8() })
+        let space = sp.explore(.{ name: "life", deadlock: true })
+        sp.liveness(space, .{ name: "life" })
+        let sut = LifeOfVm { journal: journal.to_u8() }
+        sp.conform(space, mut sut, .{ name: "life" })
+    }
+}
+
+priv fn life_with(bug: Bug) -> verify.Proof<Act> {
+    let sp = verify.spec<LifeModel, Life, Act>(LifeModel { journal: 2, bug })
+    let found = sp.try_explore(.{ name: "life", deadlock: true })
+    if found.verdict is .Violated { .. } { return found.verdict.clone() }
+    sp.try_liveness(found.space, .{ name: "life" })
+}
+
+test "the laws of the lifecycle catch what they are for" {
+    verify.assert_all_break([
+        verify.breaks("suspends while a run executes", life_with(.SuspendWhileExecuting), op: .Some("life"), kind: .Some(.Custom("suspends-idle"))),
+        verify.breaks("writes in replay", life_with(.WriteInReplay), op: .Some("life"), kind: .Some(.Custom("silent"))),
+        verify.breaks("says goodbye twice", life_with(.SecondFarewell), op: .Some("life"), kind: .Some(.Custom("one-farewell"))),
+        verify.breaks("loses an ack", life_with(.LostAck), kind: .Some(.Liveness)),
+        verify.breaks("waits for input that ended", life_with(.ForgetToSuspend), kind: .Some(.Liveness)),
+    ])
+}

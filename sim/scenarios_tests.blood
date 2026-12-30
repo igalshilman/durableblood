@@ -1,0 +1,182 @@
+/// What Restate's test suite (github.com/restatedev/sdk-test-suite) asks of every SDK, asked of the
+/// VM under every order of events: when frames arrive on either side, attempts die, the server
+/// hangs up, timers fire, others answer.
+///
+/// In every world that can be reached: no attempt fails but with the errors of user code; what a
+/// handler observed once, it observes in every later attempt; calls and state are written exactly
+/// once and in order; a closure whose result is stored doesn't execute again; and whatever
+/// happens, every invocation ends.
+namespace restate;
+
+impl verify.Model<World, Event> for Rules {
+    fn init(rules: Self, mut out: Vec<World>) { out.push(first_world(rules)) }
+    fn actions(rules: Self, world: World, mut out: Vec<Event>) { for event in events(rules, world) { out.push(event) } }
+    fn step(rules: Self, world: World, event: Event) -> Option<World> { .Some(after(rules, world, event)) }
+    fn check(rules: Self, world: World, mut broken: Vec<verify.FailureId>) {
+        if world.broken is .Some(law) { broken.push(verify.FailureId.invariant("world", .Custom(law.clone()))); return }
+        if !all_done(world) && events(rules, world).is_empty() { broken.push(verify.FailureId.invariant("world", .Custom("hangs"))) }
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Progress { AllDone }
+
+/// No fairness is asked for: whatever comes next, every order of events is finite.
+impl verify.Temporal<World, Event, Progress, u8> for Rules {
+    fn holds(_rules: Self, _p: Progress, world: World) -> bool { all_done(world) }
+    fn properties(_rules: Self, mut props: Vec<verify.Property<Progress>>, mut _fair: Vec<verify.Fairness<u8>>) {
+        props.push(.Eventually { pred: .AllDone })
+    }
+}
+
+/// Explores every world, and gives back every way the first invocation can end, so that no scenario
+/// passes for lack of the events it is about.
+priv fn endings(name: str, move rules: Rules) -> str needs { std.test.Asserts } {
+    let sp = verify.spec<Rules, World, Event>(move rules)
+    let space = sp.explore(.{ name: name.clone() })
+    sp.liveness(space, .{ name: name.clone() })
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for i in 0..space.states_len() {
+        if space.get_cloned(i) is .Some(world) && all_done(world) { let _ = seen.insert(ending(world.invocations[0]), true) }
+    }
+    let all: Vec<str> = []
+    seen.for_each { how, _ => all.push(how.clone()) }
+    std.text.join(all, " | ")
+}
+
+priv fn ending(invocation: Invocation) -> str {
+    if invocation.status is .Killed { return "killed" }
+    match invocation.output {
+        .Some(.Value(value)) => std.text.from_utf8_lossy(value.content.view_of()),
+        .Some(.Failure(failure)) => "!${failure.code} ${failure.message}",
+        .None => "nothing",
+    }
+}
+
+// --- RunRetry, RunFlush: runs
+
+test "a run executes until its result is stored, and is awaited until then" {
+    assert endings("run", Rules { programs: [[.Run(.Succeeds), await_one(0)]], crashes: 2, hang_ups: 2 }) == "0=ran1 | 0=ran2 | 0=ran3"
+}
+
+test "several runs" {
+    let rules = Rules { programs: [[.Run(.Succeeds), .Run(.Succeeds), .Await { how: .AllCompleted, from: 0, to: 2 }]], crashes: 1, hang_ups: 1 }
+    // A crash loses either result, both, or none.
+    assert endings("runs", rules) == "0=ran1&1=ran1 | 0=ran1&1=ran2 | 0=ran2&1=ran1 | 0=ran2&1=ran2"
+}
+
+test "a run is retried until it succeeds" {
+    assert endings("retry", Rules { programs: [[.Run(.Flaky { failures: 2 }), await_one(0)]], crashes: 1, hang_ups: 1 }) == "0=ran3 | 0=ran4"
+}
+
+test "a run is retried until its policy gives up, and then fails for good" {
+    assert endings("give up", Rules { programs: [[.Run(.GivesUp { attempts: 3 }), await_one(0)]], crashes: 1, hang_ups: 1 }) == "0=!500 flaky"
+}
+
+test "a run that fails for good isn't retried" {
+    let rules = Rules { programs: [[.Run(.FailsForGood), await_one(0), .Set { key: 1, value: 1 }]], crashes: 1, hang_ups: 1 }
+    assert endings("terminal", rules) == "0=!500 no1 | 0=!500 no2"
+}
+
+test "a run outlives the race it lost" {
+    let rules = Rules { programs: [[.Run(.Succeeds), .Sleep, .Await { how: .FirstCompleted, from: 0, to: 2 }, await_one(0)]], crashes: 1, hang_ups: 1 }
+    assert endings("lost race", rules) == "0=ran1,0=ran1 | 0=ran2,0=ran2 | 1=-,0=ran1 | 1=-,0=ran2"
+}
+
+// --- Combinators, Sleep, SleepWithFailures
+
+test "a sleep outlives the attempts that wait for it" {
+    assert endings("sleep", Rules { programs: [[.Sleep, await_one(0)]], crashes: 2, hang_ups: 2 }) == "0=-"
+}
+
+test "an awakeable or a timeout" {
+    let rules = Rules { programs: [[.Awakeable, .Sleep, .Await { how: .FirstCompleted, from: 0, to: 2 }]], crashes: 1, hang_ups: 1, rejects: true }
+    assert endings("timeout", rules) == "0=!500 rejected | 0=yes | 1=-"
+}
+
+test "the first awakeable to succeed" {
+    let rules = Rules {
+        programs: [[.Awakeable, .Run(.FailsForGood), .Awakeable, .Await { how: .FirstSucceededOrAllFailed, from: 0, to: 3 }]],
+        crashes: 1, rejects: true,
+    }
+    let all_failed: str = "0=!500 rejected&1=!500 no1&2=!500 rejected | 0=!500 rejected&1=!500 no2&2=!500 rejected"
+    assert endings("any", rules) == "$all_failed | 0=yes | 2=yes"
+}
+
+test "everything, or the first failure, or a timeout" {
+    let rules = Rules {
+        programs: [[.Awakeable, .Run(.Succeeds), .Sleep, .Await { how: .AllSucceededOrFirstFailed, from: 0, to: 2, or_else: .Some(2) }]],
+        crashes: 1, rejects: true,
+    }
+    assert endings("all", rules) == "0=!500 rejected | 0=yes&1=ran1 | 0=yes&1=ran2 | else -"
+}
+
+// --- State, UserErrors
+
+priv fn state_program() -> Vec<Op> {
+    [
+        .Get { key: 1 }, .Set { key: 1, value: 1 }, .Get { key: 1 }, .Set { key: 2, value: 2 }, .Keys, .Clear { key: 1 }, .Get { key: 1 },
+        .ClearAll, .Get { key: 2 }, .Set { key: 3, value: 3 }, .Await { how: .AllCompleted, from: 0, to: 5 },
+    ]
+}
+
+test "a handler reads the state it wrote, from the server" {
+    assert endings("lazy", Rules { programs: [state_program()], crashes: 1, hang_ups: 1 }) == "0=-&1=v1&2=k1+k2&3=-&4=-"
+}
+
+test "a handler reads the state it wrote, from what came with the start" {
+    assert endings("eager", Rules { programs: [state_program()], crashes: 1, hang_ups: 1, eager_state: true }) == "0=-&1=v1&2=k1+k2&3=-&4=-"
+}
+
+test "user code fails until it doesn't, and the state stays" {
+    assert endings("oops", Rules { programs: [[.Set { key: 1, value: 1 }, .Oops { times: 2 }, .Get { key: 1 }, await_one(0)]], crashes: 1, hang_ups: 1 }) == "0=v1"
+}
+
+// --- ServiceToServiceCommunication, CallOrdering, UserErrors
+
+test "calls arrive once, in the order they were made" {
+    let rules = Rules { programs: [[.Send { program: 1 }, .Call { program: 2 }, await_one(0)], [], []], crashes: 1 }
+    assert endings("order", rules) == "0="
+}
+
+test "the failure of a callee arrives at the caller" {
+    let rules = Rules { programs: [[.Call { program: 1 }, await_one(0)], [.Run(.FailsForGood), await_one(0)]], crashes: 1, hang_ups: 1 }
+    assert endings("callee", rules) == "0=0=!500 no1 | 0=0=!500 no2"
+}
+
+// --- Cancellation
+
+test "a cancelled sleep, awakeable or run" {
+    assert endings("cancel sleep", Rules { programs: [[.Sleep, await_one(0)]], crashes: 1, hang_ups: 1, cancels: true }) == "!409 cancelled | 0=-"
+    // Nobody answers: only the cancellation ends it, and without one it waits forever.
+    let programs: Vec<Vec<Op>> = [[.Run(.Succeeds), await_one(0), .Awakeable, await_one(1)]]
+    assert endings("cancel awakeable", Rules { programs: programs.clone(), crashes: 1, hang_ups: 1, answers: false, cancels: true }) == "!409 cancelled"
+    let sp = verify.spec<Rules, World, Event>(Rules { programs, answers: false })
+    if sp.try_explore(.{ name: "forever" }).verdict is .Violated { id, .. } { assert id.kind == .Custom("hangs") } else { assert false }
+}
+
+test "a cancellation reaches the callee, whose end reaches the caller" {
+    let rules = Rules { programs: [[.Call { program: 1 }, await_one(0)], [.Sleep, await_one(0)]], crashes: 1, cancels: true }
+    assert endings("cancel call", rules) == "!409 cancelled | 0=0=-"
+}
+
+// --- The `always-suspending` and `single thread` runs of the suite
+
+test "a server that can't stream: every wait suspends" {
+    let rules = Rules { programs: [[.Run(.Succeeds), await_one(0), .Sleep, await_one(1), .Call { program: 1 }, await_one(2)], [.Awakeable, await_one(0)]], crashes: 1, one_shot: true, rejects: true }
+    assert endings("one shot", rules) == "0=ran1,1=-,2=0=!500 rejected | 0=ran1,1=-,2=0=yes | 0=ran2,1=-,2=0=!500 rejected | 0=ran2,1=-,2=0=yes"
+}
+
+// --- NonDeterminismErrors
+
+test "code that changed is told apart from the journal, and does nothing" {
+    let after_change: Vec<Vec<Op>> = [
+        [.Call { program: 1 }, await_one(0)],
+        [.Set { key: 1, value: 2 }, .Sleep, await_one(0)],
+    ]
+    for changed in after_change {
+        // Before the first command is stored, any code will do.
+        let rules = Rules { programs: [[.Set { key: 1, value: 1 }, .Sleep, await_one(0)], []], drifted: .Some(changed.clone()), crashes: 1, hang_ups: 1 }
+        assert endings("drift", rules).contains("killed")
+    }
+}

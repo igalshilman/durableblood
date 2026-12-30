@@ -1,0 +1,528 @@
+/// Restate, as far as the VM can tell: a server that stores journals and state, SDKs that run
+/// handlers on the real VM, and all that can go wrong between them. The model checker takes every
+/// step in every order; the random tests take many steps in some order. Both run this code.
+namespace restate;
+
+/// What can happen in a world.
+priv struct Rules {
+    /// The handlers. The first one is invoked from outside.
+    priv programs: Vec<Vec<Op>>,
+    /// Whether the server sends the whole state along with the start.
+    priv eager_state: bool = false,
+    /// Whether the server can't send anything after the journal, as behind a load balancer that
+    /// buffers requests, or on AWS Lambda: every wait then suspends.
+    priv one_shot: bool = false,
+    /// How many times an attempt can die, wherever it is.
+    priv crashes: u8 = 0,
+    /// How many times the server can stop sending, to have the attempt suspend.
+    priv hang_ups: u8 = 0,
+    /// Whether the first invocation can be cancelled from outside, at any time.
+    priv cancels: bool = false,
+    /// Whether whoever completes an awakeable can also reject it, and whether anybody does at all.
+    priv rejects: bool = false,
+    priv answers: bool = true,
+    /// Code that isn't deterministic: from the second attempt on, this is the first program.
+    priv drifted: Option<Vec<Op>> = .None,
+}
+
+@derive(Eq)
+priv struct Stored {
+    priv id: NotificationId,
+    priv is_failure: bool,
+}
+
+priv enum Status {
+    Running(Attempt)
+    Suspended(restate.pb.Future)
+    Ended
+    /// Given up by the server, because the code doesn't match the journal.
+    Killed
+}
+
+/// An invocation, as the server stores it.
+priv struct Invocation {
+    priv program: u8,
+    /// The call to tell the result to: the caller, and the id of the completion.
+    priv caller: Option<(u64, u32)>,
+    /// The frames of the journal, commands and notifications.
+    priv journal: Vec<Vec<u8>>,
+    priv command_types: Vec<MessageType> = [],
+    priv results: Vec<Stored> = [],
+    priv state: std.BTreeMap<str, Vec<u8>>,
+    priv timers: Vec<u32> = [],
+    /// The signals of awakeables that weren't completed yet, and how many awakeables there were.
+    priv awakeables: Vec<u32> = [],
+    priv awakeables_seen: u32 = 0,
+    priv retries_since_last_entry: u32 = 0,
+    priv attempts: u32 = 0,
+    /// Attempts that ended with a crash or an error.
+    priv lost_attempts: u8 = 0,
+    /// The most a handler observed so far.
+    priv longest_log: Vec<str> = [],
+    /// How often the closure of each slot started.
+    priv executions: Vec<u8> = [],
+    priv output: Option<restate.pb.OutputCommandMessage_Result> = .None,
+    priv status: Status,
+}
+
+priv struct World {
+    priv invocations: Vec<Invocation>,
+    priv crashes: u8 = 0,
+    priv hang_ups: u8 = 0,
+    priv is_cancelled: bool = false,
+    /// The first law that broke.
+    priv broken: Option<str> = .None,
+    /// Of everything above: worlds are the same when it is.
+    priv digest: [u8; 32] = [0; 32],
+}
+
+impl std.Eq for World { fn eq(a: Self, b: Self) -> bool { a.digest == b.digest } }
+impl std.Hash for World { fn hash(world: Self) -> u64 { std.bytes.load_u64_be(world.digest, 0) } }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Happening {
+    /// The SDK takes the next packet off the connection.
+    Receive
+    /// The handler goes on.
+    Step
+    /// The closure of a slot ends.
+    EndRun
+    /// The server takes the next frame off the connection.
+    Serve
+    Crash
+    HangUp
+    Fire
+    Resolve
+    Reject
+    Cancel
+}
+
+/// Something that happens to an invocation, and which run, timer or awakeable it is about.
+@derive(Copy, Eq, Ord, Hash, Show)
+priv struct Event {
+    priv what: Happening,
+    priv who: u8,
+    priv about: u32 = 0,
+}
+
+// --- The server
+
+priv fn program_of(rules: Rules, who: u64, invocation: Invocation) -> Vec<Op> {
+    if who == 0 && invocation.attempts > 1 && rules.drifted is .Some(program) { return program.clone() }
+    rules.programs[invocation.program.to_u64()].clone()
+}
+
+priv fn new_invocation(rules: Rules, who: u64, program: u8, caller: Option<(u64, u32)>) -> Invocation {
+    let invocation = Invocation {
+        program, caller, state: std.BTreeMap.new(), status: .Ended,
+        journal: [frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: [program] }) })],
+        command_types: [.InputCommand],
+    }
+    start_attempt(rules, who, mut invocation)
+    invocation
+}
+
+/// Opens a connection to the SDK, and sends the journal.
+priv fn start_attempt(rules: Rules, who: u64, mut invocation: Invocation) {
+    invocation.attempts += 1
+    if open_attempt(rules, who, invocation) is .Some(attempt) { invocation.status = .Running(attempt) }
+}
+
+priv fn open_attempt(rules: Rules, who: u64, invocation: Invocation) -> Option<Attempt> {
+    let start = restate.pb.StartMessage {
+        id: bytes_of("inv$who"), debug_id: "inv$who", key: "key", random_seed: 1,
+        known_entries: invocation.journal.len().to_u32(),
+        partial_state: !rules.eager_state,
+        retry_count_since_last_stored_entry: invocation.retries_since_last_entry,
+    }
+    if rules.eager_state {
+        invocation.state.for_each { key, value =>
+            start.state_map.push(restate.pb.StartMessage_StateEntry { key: bytes_of(key), value: value.clone() })
+        }
+    }
+    let bytes: Vec<u8> = frame(start)
+    for entry in invocation.journal { bytes.push_bytes(entry.view_of()) }
+    let inbox: std.VecDeque<Packet> = std.VecDeque.new()
+    inbox.push_back(.Bytes(bytes))
+    if rules.one_shot { inbox.push_back(.End) }
+    let made = try new_vm(.V9)
+    match move made {
+        .Ok(vm) => .Some(Attempt { vm, inbox, outbox: std.VecDeque.new(), is_open: !rules.one_shot }),
+        .Err(_) => .None,
+    }
+}
+
+/// Stores a notification, tells the attempt that runs, and wakes the invocation if it waits for it.
+priv fn store_notification(rules: Rules, mut world: World, who: u64, id: NotificationId, is_failure: bool, bytes: Vec<u8>, sent: Vec<u8>) {
+    if world.invocations[who].status is .Ended || world.invocations[who].status is .Killed { return }
+    world.invocations[who].journal.push(bytes.clone())
+    world.invocations[who].results.push(Stored { id: id.clone(), is_failure })
+    let status: Status = std.mem.replace(mut world.invocations[who].status, .Ended)
+    match move status {
+        .Running(running) => {
+            let attempt: Attempt = running
+            if attempt.is_open && !attempt.is_over { attempt.inbox.push_back(.Bytes(sent.clone())) }
+            world.invocations[who].status = .Running(attempt)
+        },
+        other => {
+            world.invocations[who].status = other
+            wake(rules, mut world, who)
+        },
+    }
+}
+
+priv fn hang_up(mut invocation: Invocation) {
+    let status: Status = std.mem.replace(mut invocation.status, .Ended)
+    let .Running(running) = move status else { return }
+    let attempt: Attempt = running
+    attempt.is_open = false
+    attempt.inbox.push_back(.End)
+    invocation.status = .Running(attempt)
+}
+
+priv fn wake(rules: Rules, mut world: World, who: u64) {
+    let .Suspended(future) = world.invocations[who].status else { return }
+    if server_resolves(future, world.invocations[who].results).is_completed() { start_attempt(rules, who, mut world.invocations[who]) }
+}
+
+priv fn stored_outcome(results: Vec<Stored>, id: NotificationId) -> Outcome {
+    for stored in results { if stored.id == id { return if stored.is_failure { .Failed } else { .Succeeded } } }
+    .Pending
+}
+
+/// What an awaited future is worth to the server, which knows ids and no handles.
+priv fn server_resolves(future: restate.pb.Future, results: Vec<Stored>) -> Outcome {
+    let children: Vec<Outcome> = []
+    for id in future.waiting_completions { children.push(stored_outcome(results, .Completion(id))) }
+    for id in future.waiting_signals { children.push(stored_outcome(results, .Signal(id))) }
+    for nested in future.nested_futures { children.push(server_resolves(nested, results)) }
+    let any_succeeded: bool = children.any { child => child == .Succeeded }
+    let any_failed: bool = children.any { child => child == .Failed }
+    let all: bool = children.all { child => child != .Pending }
+    match future.combinator_type {
+        .AllCompleted => if all { .Succeeded } else { .Pending },
+        .FirstSucceededOrAllFailed => if any_succeeded { .Succeeded } else if all { .Failed } else { .Pending },
+        .AllSucceededOrFirstFailed => if any_failed { .Failed } else if all { .Succeeded } else { .Pending },
+        _ => if any_succeeded || any_failed { .Succeeded } else { .Pending },
+    }
+}
+
+priv fn cancel(rules: Rules, mut world: World, who: u64) {
+    let bytes: Vec<u8> = frame(restate.pb.SignalNotificationMessage { signal_id: .Some(.Idx(CANCEL_SIGNAL)), result: .Some(.Void(restate.pb.Void {})) })
+    store_notification(rules, mut world, who, .Signal(CANCEL_SIGNAL), false, bytes, bytes)
+}
+
+priv fn complete_awakeable(rules: Rules, mut world: World, who: u64, signal: u32, is_failure: bool) {
+    if world.invocations[who].awakeables.find_index({ s => s == signal }) is .Some(at) { let _ = world.invocations[who].awakeables.try_remove(at) }
+    let bytes: Vec<u8> = frame(restate.pb.SignalNotificationMessage {
+        signal_id: .Some(.Idx(signal)),
+        result: .Some(if is_failure { .Failure(restate.pb.Failure { code: 500, message: "rejected" }) } else { .Value(restate.pb.Value { content: bytes_of("yes") }) }),
+    })
+    store_notification(rules, mut world, who, .Signal(signal), is_failure, bytes, bytes)
+}
+
+priv fn fire(rules: Rules, mut world: World, who: u64, completion_id: u32) {
+    if world.invocations[who].timers.find_index({ t => t == completion_id }) is .Some(at) { let _ = world.invocations[who].timers.try_remove(at) }
+    let bytes: Vec<u8> = frame(restate.pb.SleepCompletionNotificationMessage { completion_id, void: .Some(restate.pb.Void {}) })
+    store_notification(rules, mut world, who, .Completion(completion_id), false, bytes, bytes)
+}
+
+/// Starts the callee, and tells the caller its id.
+priv fn invoke(rules: Rules, mut world: World, who: u64, program: u8, id_completion: u32, result_completion: Option<u32>) {
+    let callee: u64 = world.invocations.len()
+    let caller: Option<(u64, u32)> = match result_completion { .Some(id) => .Some((who, id)), .None => .Some((who, 0)) }
+    world.invocations.push(new_invocation(rules, callee, program, caller))
+    let bytes: Vec<u8> = frame(restate.pb.CallInvocationIdCompletionNotificationMessage { completion_id: id_completion, invocation_id: "inv$callee" })
+    store_notification(rules, mut world, who, .Completion(id_completion), false, bytes, bytes)
+}
+
+/// Stores a command and does what it asks for.
+priv fn store_command(rules: Rules, mut world: World, who: u64, raw: RawMessage<MessageType>) fails { Fault } {
+    let bytes = std.bytes.Bytes.with_capacity(8 + raw.payload.len())
+    bytes.push_u64_be(pack_header(raw.header.ty.id(), 0, raw.header.length))
+    bytes.push_bytes(raw.payload.view_of())
+    world.invocations[who].journal.push(bytes.view_of().to_vec())
+    world.invocations[who].command_types.push(raw.header.ty)
+    world.invocations[who].retries_since_last_entry = 0
+    match raw.header.ty {
+        .SleepCommand => world.invocations[who].timers.push(raw.decode_to<restate.pb.SleepCommandMessage>(0)?.result_completion_id),
+        .CallCommand => {
+            let call: restate.pb.CallCommandMessage = raw.decode_to<restate.pb.CallCommandMessage>(0)?
+            invoke(rules, mut world, who, call.parameter[0], call.invocation_id_notification_idx, .Some(call.result_completion_id))
+        },
+        .OneWayCallCommand => {
+            let call: restate.pb.OneWayCallCommandMessage = raw.decode_to<restate.pb.OneWayCallCommandMessage>(0)?
+            invoke(rules, mut world, who, call.parameter[0], call.invocation_id_notification_idx, .None)
+        },
+        .SetStateCommand => {
+            let set: restate.pb.SetStateCommandMessage = raw.decode_to<restate.pb.SetStateCommandMessage>(0)?
+            let value: Vec<u8> = match set.value { .Some(value) => value.content.clone(), .None => [] }
+            let _ = world.invocations[who].state.insert(std.text.from_utf8_lossy(set.key.view_of()), value)
+        },
+        .ClearStateCommand => {
+            let clear: restate.pb.ClearStateCommandMessage = raw.decode_to<restate.pb.ClearStateCommandMessage>(0)?
+            let _ = world.invocations[who].state.remove(std.text.from_utf8_lossy(clear.key.view_of()))
+        },
+        .ClearAllStateCommand => world.invocations[who].state.clear(),
+        .GetLazyStateCommand => {
+            let get: restate.pb.GetLazyStateCommandMessage = raw.decode_to<restate.pb.GetLazyStateCommandMessage>(0)?
+            let known = world.invocations[who].state.get_cloned(std.text.from_utf8_lossy(get.key.view_of()))
+            let answer: Vec<u8> = frame(restate.pb.GetLazyStateCompletionNotificationMessage {
+                completion_id: get.result_completion_id,
+                result: .Some(match known { .Some(value) => .Value(restate.pb.Value { content: value.clone() }), .None => .Void(restate.pb.Void {}) }),
+            })
+            store_notification(rules, mut world, who, .Completion(get.result_completion_id), false, answer, answer)
+        },
+        .GetLazyStateKeysCommand => {
+            let get: restate.pb.GetLazyStateKeysCommandMessage = raw.decode_to<restate.pb.GetLazyStateKeysCommandMessage>(0)?
+            let keys: Vec<Vec<u8>> = []
+            world.invocations[who].state.for_each { key, _value => keys.push(bytes_of(key)) }
+            let answer: Vec<u8> = frame(restate.pb.GetLazyStateKeysCompletionNotificationMessage {
+                completion_id: get.result_completion_id, state_keys: .Some(restate.pb.StateKeys { keys }),
+            })
+            store_notification(rules, mut world, who, .Completion(get.result_completion_id), false, answer, answer)
+        },
+        .SendSignalCommand => {
+            let signal: restate.pb.SendSignalCommandMessage = raw.decode_to<restate.pb.SendSignalCommandMessage>(0)?
+            for i in 1..world.invocations.len() { if signal.target_invocation_id == "inv$i" { cancel(rules, mut world, i) } }
+        },
+        .OutputCommand => world.invocations[who].output = raw.decode_to<restate.pb.OutputCommandMessage>(0)?.result.clone(),
+        _ => {},
+    }
+}
+
+/// Stores the result of a run. The SDK has the result already: it gets an ack.
+priv fn store_run(rules: Rules, mut world: World, who: u64, raw: RawMessage<MessageType>) fails { Fault } {
+    let proposal: restate.pb.ProposeRunCompletionMessage = raw.decode_to<restate.pb.ProposeRunCompletionMessage>(0)?
+    let id: u32 = proposal.result_completion_id
+    if world.invocations[who].results.any({ stored => stored.id == .Completion(id) }) { world.broken = .Some("proposes a result twice"); return }
+    let is_failure: bool = proposal.result is .Some(.Failure(_))
+    let bytes: Vec<u8> = frame(restate.pb.RunCompletionNotificationMessage {
+        completion_id: id,
+        result: match proposal.result {
+            .Some(.Value(value)) => .Some(.Value(restate.pb.Value { content: value.clone() })),
+            .Some(.Failure(failure)) => .Some(.Failure(failure.clone())),
+            .None => .None,
+        },
+    })
+    world.invocations[who].retries_since_last_entry = 0
+    let sent: Vec<u8> = frame(restate.pb.ProposeRunCompletionAckMessage { completion_id: id })
+    store_notification(rules, mut world, who, .Completion(id), is_failure, bytes, sent)
+}
+
+/// Takes one frame the SDK sent.
+priv fn serve(rules: Rules, mut world: World, who: u64) fails { Fault } {
+    let status: Status = std.mem.replace(mut world.invocations[who].status, .Ended)
+    let .Running(running) = move status else { return }
+    let attempt: Attempt = running
+    let taken: Option<RawMessage<MessageType>> = attempt.outbox.pop_front()
+    let executes: bool = !attempt.executing.is_empty()
+    world.invocations[who].status = .Running(attempt)
+    let .Some(raw) = taken else { return }
+    match raw.header.ty {
+        .ProposeRunCompletion => store_run(rules, mut world, who, raw)?,
+        .AwaitingOn => {},
+        .Suspension => {
+            // The handler didn't wait for what executes: the work is lost.
+            if executes { world.invocations[who].lost_attempts += 1 }
+            world.invocations[who].status = .Suspended(raw.decode_to<restate.pb.SuspensionMessage>(0)?.awaiting_on ?? restate.pb.Future {})
+            wake(rules, mut world, who)
+        },
+        .End => ends(rules, mut world, who),
+        .Error => {
+            let error: restate.pb.ErrorMessage = raw.decode_to<restate.pb.ErrorMessage>(0)?
+            let expected: bool = error.message.starts_with("flaky") || error.message.starts_with("oops")
+            if error.code == JOURNAL_MISMATCH.to_u32() && rules.drifted.is_some() {
+                world.invocations[who].status = .Killed
+                return
+            }
+            if !expected { world.broken = .Some("fails: ${error.code} ${error.message}"); return }
+            lose_attempt(rules, mut world, who)
+        },
+        ty => if ty.is_command() { store_command(rules, mut world, who, raw)? } else { world.broken = .Some("sends an odd message") },
+    }
+}
+
+priv fn lose_attempt(rules: Rules, mut world: World, who: u64) {
+    world.invocations[who].lost_attempts += 1
+    world.invocations[who].retries_since_last_entry += 1
+    start_attempt(rules, who, mut world.invocations[who])
+}
+
+/// The invocation is done: what it did must be what its program says, once.
+priv fn ends(rules: Rules, mut world: World, who: u64) {
+    let .Running(attempt) = world.invocations[who].status else { return }
+    let program: Vec<Op> = program_of(rules, who, world.invocations[who])
+    let expected_children: Vec<u8> = []
+    for i in 0..attempt.at {
+        match program[i] { .Call { program } | .Send { program } => expected_children.push(program), _ => {} }
+    }
+    let children: Vec<u8> = []
+    for invocation in world.invocations { if invocation.caller is .Some((by, _)) && by == who { children.push(invocation.program) } }
+    if children != expected_children { world.broken = .Some("calls $children instead of $expected_children") }
+
+    let state: str = ""
+    world.invocations[who].state.for_each { key, value => state.push("$key=${std.text.from_utf8_lossy(value.view_of())} ") }
+    let expected_state: str = ""
+    state_after(program, attempt.at).for_each { key, value => expected_state.push("$key=$value ") }
+    if state != expected_state { world.broken = .Some("leaves $state instead of $expected_state") }
+
+    if !replays_in_silence(rules, who, world.invocations[who], program) { world.broken = .Some("can't replay what ended") }
+
+    let output: Option<restate.pb.OutputCommandMessage_Result> = world.invocations[who].output.clone()
+    let .Some(result) = output else { world.broken = .Some("ends without a result"); return }
+    let caller: Option<(u64, u32)> = world.invocations[who].caller
+    world.invocations[who].status = .Ended
+    if caller is .Some((by, completion_id)) && completion_id != 0 {
+        let bytes: Vec<u8> = frame(restate.pb.CallCompletionNotificationMessage {
+            completion_id,
+            result: .Some(match result { .Value(value) => .Value(value.clone()), .Failure(failure) => .Failure(failure.clone()) }),
+        })
+        store_notification(rules, mut world, by, .Completion(completion_id), result is .Failure(_), bytes, bytes)
+    }
+}
+
+/// The journal of an invocation that ended takes another VM to the same end, by way of the same
+/// observations, without waiting for anything and without a word but the last.
+priv fn replays_in_silence(rules: Rules, who: u64, invocation: Invocation, program: Vec<Op>) -> bool {
+    let .Some(opened) = open_attempt(rules, who, invocation) else { return false }
+    let attempt: Attempt = opened
+    sdk_receives(mut attempt)
+    // Far more steps than any program takes.
+    for _ in 0..100 {
+        if attempt.is_over || attempt.is_blocked || attempt.broken.is_some() { break }
+        if sdk_steps(mut attempt, program, invocation.attempts).is_some() { return false }
+    }
+    attempt.broken.is_none() && attempt.log == invocation.longest_log
+        && attempt.outbox.len() == 1 && attempt.outbox.get(0) is .Some(raw) && raw.header.ty == .End
+}
+
+// --- The world
+
+priv fn first_world(rules: Rules) -> World {
+    let world = World { invocations: [new_invocation(rules, 0, 0, .None)] }
+    world.digest = digest(world)
+    world
+}
+
+priv fn events(rules: Rules, world: World) -> Vec<Event> {
+    let out: Vec<Event> = []
+    if world.broken.is_some() { return out }
+    for i in 0..world.invocations.len() {
+        let who: u8 = i.to_u8()
+        let invocation: view Invocation = world.invocations[i]
+        if invocation.status is .Running(attempt) {
+            if !attempt.outbox.is_empty() { out.push(Event { what: .Serve, who }) }
+            if !attempt.is_over {
+                if !attempt.inbox.is_empty() { out.push(Event { what: .Receive, who }) }
+                if !attempt.is_blocked && attempt.vm.state() != .WaitingPreFlight { out.push(Event { what: .Step, who }) }
+                for slot in attempt.executing { out.push(Event { what: .EndRun, who, about: slot.to_u32() }) }
+                if attempt.is_open && world.hang_ups < rules.hang_ups { out.push(Event { what: .HangUp, who }) }
+            }
+            if world.crashes < rules.crashes { out.push(Event { what: .Crash, who }) }
+        }
+        if invocation.status is .Ended || invocation.status is .Killed { continue }
+        for timer in invocation.timers { out.push(Event { what: .Fire, who, about: timer }) }
+        for signal in invocation.awakeables {
+            if rules.answers { out.push(Event { what: .Resolve, who, about: signal }) }
+            if rules.rejects { out.push(Event { what: .Reject, who, about: signal }) }
+        }
+        if who == 0 && rules.cancels && !world.is_cancelled { out.push(Event { what: .Cancel, who }) }
+    }
+    out
+}
+
+/// What the world becomes. An event that can't happen changes nothing.
+priv fn after(rules: Rules, world: World, event: Event) -> World {
+    let next: World = world.clone()
+    let who: u64 = event.who.to_u64()
+    match event.what {
+        .Receive | .Step | .EndRun => run_sdk(rules, mut next, who, event),
+        .Serve => { if (try serve(rules, mut next, who)) is .Err(fault) { next.broken = .Some("sends what can't be read: $fault") } },
+        .Crash => { next.crashes += 1; lose_attempt(rules, mut next, who) },
+        .HangUp => {
+            next.hang_ups += 1
+            hang_up(mut next.invocations[who])
+        },
+        .Fire => fire(rules, mut next, who, event.about),
+        .Resolve => complete_awakeable(rules, mut next, who, event.about, false),
+        .Reject => complete_awakeable(rules, mut next, who, event.about, true),
+        .Cancel => { next.is_cancelled = true; cancel(rules, mut next, who) },
+    }
+    next.digest = digest(next)
+    next
+}
+
+/// Whatever the SDK does by itself, and the laws that hold after each step of a handler.
+priv fn run_sdk(rules: Rules, mut world: World, who: u64, event: Event) {
+    let program: Vec<Op> = program_of(rules, who, world.invocations[who])
+    let status: Status = std.mem.replace(mut world.invocations[who].status, .Ended)
+    let .Running(running) = move status else { return }
+    let attempt: Attempt = running
+    match event.what {
+        .Receive => sdk_receives(mut attempt),
+        .EndRun => {
+            let slot: u8 = event.about.to_u8()
+            if program[op_of_slot(program, slot)] is .Run(plan) { sdk_ends_run(mut attempt, slot, plan, world.invocations[who].executions[slot.to_u64()]) }
+        },
+        _ => {
+            let started: Option<u8> = sdk_steps(mut attempt, program, world.invocations[who].attempts)
+            if started is .Some(slot) { starts_run(mut world, who, slot) }
+            compares_logs(mut world, who, attempt.log)
+        },
+    }
+    // Others know an awakeable as soon as the handler does.
+    let awakeables: u32 = 0
+    for i in 0..attempt.at { if program[i] is .Awakeable { awakeables += 1 } }
+    while world.invocations[who].awakeables_seen < awakeables {
+        world.invocations[who].awakeables.push(17 + world.invocations[who].awakeables_seen)
+        world.invocations[who].awakeables_seen += 1
+    }
+    if attempt.broken is .Some(law) { world.broken = .Some(law.clone()) }
+    if attempt.is_over && attempt.outbox.is_empty() { world.broken = .Some("ends without a word") }
+    world.invocations[who].status = .Running(attempt)
+}
+
+/// A closure executes again only when an attempt was lost, and never once its result is stored.
+priv fn starts_run(mut world: World, who: u64, slot: u8) {
+    let invocation: Invocation = world.invocations[who].clone()
+    while invocation.executions.len() <= slot.to_u64() { invocation.executions.push(0) }
+    invocation.executions[slot.to_u64()] += 1
+    if invocation.executions[slot.to_u64()] > 1 + invocation.lost_attempts { world.broken = .Some("executes a run again for nothing") }
+    world.invocations[who].executions = invocation.executions.clone()
+}
+
+/// What a handler observed once, it observes in every attempt.
+priv fn compares_logs(mut world: World, who: u64, log: Vec<str>) {
+    let longest: Vec<str> = world.invocations[who].longest_log.clone()
+    for i in 0..log.len() {
+        if i < longest.len() && log[i] != longest[i] { world.broken = .Some("observes ${log[i]} after ${longest[i]}"); return }
+    }
+    if log.len() > longest.len() { world.invocations[who].longest_log = log.clone() }
+}
+
+priv fn all_done(world: World) -> bool {
+    world.invocations.all { invocation => invocation.status is .Ended || invocation.status is .Killed }
+}
+
+priv fn digest(world: World) -> [u8; 32] {
+    let out: str = ""
+    let World { invocations, crashes, hang_ups, is_cancelled, broken, digest: _ } = world
+    out.push("$crashes $hang_ups $is_cancelled $broken")
+    for invocation in invocations {
+        let Invocation {
+            program, caller, journal, command_types: _, results: _, state: _, timers, awakeables, awakeables_seen,
+            retries_since_last_entry, attempts, lost_attempts, longest_log, executions, output: _, status,
+        } = invocation
+        // What is left out follows from the journal.
+        out.push("\n$program $caller $timers $awakeables $awakeables_seen $retries_since_last_entry ${attempts > 1} $attempts $lost_attempts $longest_log $executions")
+        for entry in journal { out.push(" ${std.enc.hex_str(entry.view_of())}") }
+        match status {
+            .Running(attempt) => { out.push("|running "); print_attempt(attempt, mut out) },
+            .Suspended(future) => out.push("|suspended $future"),
+            .Ended => out.push("|ended"),
+            .Killed => out.push("|killed"),
+        }
+    }
+    std.hash.blake3(out)
+}

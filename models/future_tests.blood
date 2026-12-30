@@ -1,0 +1,152 @@
+/// Resolving futures, against what the combinators mean, over every tree up to two levels deep and
+/// everything that can be known of its results.
+namespace restate;
+
+/// What is known of a handle. The last two are of runs whose ack is on the way.
+@derive(Copy, Eq, Show)
+priv enum Known { Pending, Succeeded, Failed, AckedSuccess, AckedFailure }
+
+priv const EVERY_KNOWN: [Known; 5] = [.Pending, .Succeeded, .Failed, .AckedSuccess, .AckedFailure]
+
+/// What is known of handles 0, 1 and 2.
+@derive(Copy)
+priv struct Knowledge { priv known: [Known; 3] }
+
+priv fn now_of(known: Known) -> Outcome { match known { .Succeeded => .Succeeded, .Failed => .Failed, _ => .Pending } }
+priv fn later_of(known: Known) -> Outcome { match known { .AckedSuccess => .Succeeded, .AckedFailure => .Failed, _ => .Pending } }
+
+impl Outcomes for Knowledge {
+    fn now(known: Self, handle: NotificationHandle) -> Outcome { now_of(known.known[handle.raw.to_u64()]) }
+    fn after_acks(known: Self, handle: NotificationHandle) -> Outcome { later_of(known.known[handle.raw.to_u64()]) }
+}
+
+priv fn acked(world: Knowledge) -> Knowledge {
+    let w: Knowledge = world
+    for i in 0..3 {
+        if w.known[i] == .AckedSuccess { w.known[i] = .Succeeded }
+        if w.known[i] == .AckedFailure { w.known[i] = .Failed }
+    }
+    w
+}
+
+/// The definition: what a future is worth with the results there are now. Of a race that has more
+/// than one winner it picks the first in order, which the SDK is free to do otherwise.
+priv fn meaning(future: UnresolvedFuture, world: Knowledge) -> Outcome {
+    match future {
+        .Single(handle) => Outcomes.now(world, handle),
+        .Combined { combinator, children } => {
+            let succeeded: u64 = 0
+            let failed: u64 = 0
+            let first: Outcome = .Pending
+            for child in children {
+                let outcome: Outcome = meaning(child, world)
+                if outcome == .Succeeded { succeeded += 1 }
+                if outcome == .Failed { failed += 1 }
+                if first == .Pending { first = outcome }
+            }
+            let all: bool = succeeded + failed == children.len()
+            match combinator {
+                .FirstCompleted | .Unknown => first,
+                .AllCompleted => if all { .Succeeded } else { .Pending },
+                .FirstSucceededOrAllFailed => if succeeded > 0 { .Succeeded } else if all { .Failed } else { .Pending },
+                .AllSucceededOrFirstFailed => if failed > 0 { .Failed } else if all { .Succeeded } else { .Pending },
+            }
+        },
+    }
+}
+
+/// Whether some combinator in the tree completed.
+priv fn any_part_completed(future: UnresolvedFuture, world: Knowledge) -> bool {
+    let .Combined { children, .. } = future else { return false }
+    meaning(future, world).is_completed() || children.any { child => any_part_completed(child, world) }
+}
+
+/// Whether some race in the tree was won. The SDK has to pick the winner among the results of that
+/// moment, or a replay could pick another. That a part which waits for all its children is done
+/// matters to nobody, as long as the whole isn't.
+priv fn any_race_won(future: UnresolvedFuture, world: Knowledge) -> bool {
+    let .Combined { combinator, children } = future else { return false }
+    ((combinator is .FirstCompleted || combinator is .Unknown) && meaning(future, world).is_completed())
+        || children.any { child => any_race_won(child, world) }
+}
+
+/// Whether the leaves of the tree all wait.
+priv fn only_waits(future: UnresolvedFuture, world: Knowledge) -> bool {
+    future.handles().all { handle => Outcomes.now(world, handle) == .Pending }
+}
+
+/// The law `resolve` breaks, if any.
+priv fn broken_by(future: UnresolvedFuture, world: Knowledge) -> Option<str> {
+    let means: Outcome = meaning(future, world)
+    match future.resolve(world) {
+        .Completed(outcome) => if outcome != means { .Some("completes with another outcome") } else { .None },
+        .Interrupted => if !any_part_completed(future, world) { .Some("wakes the SDK for nothing") } else { .None },
+        .Waiting { remaining, after_acks } => {
+            // The one that would leave a handler hanging.
+            if means.is_completed() || any_race_won(future, world) { return .Some("waits for what is there") }
+            if !only_waits(remaining, world) { return .Some("keeps what completed") }
+            if after_acks.is_completed() && future.resolve(acked(world)) is .Waiting { .. } { return .Some("counts on acks in vain") }
+            // Whatever comes next, what remains is worth what the whole is.
+            let changed: bool = false
+            for a in 0..3 { for b in 0..3 {
+                let next: Knowledge = world
+                if now_of(next.known[0]) == .Pending { next.known[0] = EVERY_KNOWN[a] }
+                if now_of(next.known[1]) == .Pending { next.known[1] = EVERY_KNOWN[b] }
+                if meaning(remaining, next) != meaning(future, next) { changed = true }
+            } }
+            if changed { .Some("means something else once simplified") } else { .None }
+        },
+    }
+}
+
+priv const EVERY_COMBINATOR: [Combinator; 5] = [.FirstCompleted, .AllCompleted, .FirstSucceededOrAllFailed, .AllSucceededOrFirstFailed, .Unknown]
+
+/// Every combinator of up to two of `children`.
+priv fn combine(children: Vec<UnresolvedFuture>, mut out: Vec<UnresolvedFuture>) {
+    for c in 0..5 {
+        let combinator: Combinator = EVERY_COMBINATOR[c]
+        out.push(.Combined { combinator, children: [] })
+        for left in children {
+            out.push(.Combined { combinator, children: [left.clone()] })
+            for right in children { out.push(.Combined { combinator, children: [left.clone(), right.clone()] }) }
+        }
+    }
+}
+
+priv fn single(raw: u32) -> UnresolvedFuture { .Single(NotificationHandle { raw }) }
+
+/// The first tree and world that break a law, shown, and how many held.
+priv fn first_broken(trees: Vec<UnresolvedFuture>, handles: u64, mut held: u64) -> Option<str> {
+    let third: u64 = if handles == 3 { 5 } else { 1 }
+    for tree in trees {
+        for a in 0..5 { for b in 0..5 { for c in 0..third {
+            let world = Knowledge { known: [EVERY_KNOWN[a], EVERY_KNOWN[b], EVERY_KNOWN[c]] }
+            if broken_by(tree, world) is .Some(law) {
+                return .Some("$tree $law, given ${EVERY_KNOWN[a]}, ${EVERY_KNOWN[b]}, ${EVERY_KNOWN[c]}")
+            }
+            held += 1
+        } } }
+    }
+    .None
+}
+
+test "resolving does what the combinators mean, for every tree of two levels" {
+    let leaves: Vec<UnresolvedFuture> = [single(0), single(1)]
+    let shallow: Vec<UnresolvedFuture> = leaves.clone()
+    combine(leaves, mut shallow)
+    let deep: Vec<UnresolvedFuture> = []
+    combine(shallow, mut deep)
+    let held: u64 = 0
+    assert (first_broken(deep, 2, mut held) ?? "nothing breaks") == "nothing breaks"
+    assert held == 25 * 5 * (1 + 37 + 37 * 37)
+}
+
+test "resolving does what the combinators mean, for every three children" {
+    let trees: Vec<UnresolvedFuture> = []
+    for c in 0..5 { for x in 0..3 { for y in 0..3 { for z in 0..3 {
+        trees.push(.Combined { combinator: EVERY_COMBINATOR[c], children: [single(x.to_u32()), single(y.to_u32()), single(z.to_u32())] })
+    } } } }
+    let held: u64 = 0
+    assert (first_broken(trees, 3, mut held) ?? "nothing breaks") == "nothing breaks"
+    assert held == 125 * 5 * 27
+}
