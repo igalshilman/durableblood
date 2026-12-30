@@ -14,6 +14,13 @@ SLICES = ["inbox", "log"]
 
 # name, file, the code, what the bug makes of it
 MUTANTS = [
+    ("version: an old one has everything", "core/version.blood", "if version < since {", "if false {"),
+    ("version: the one that has it hasn't", "core/version.blood", "if version < since {", "if version <= since {"),
+    ("version: V8 has an affinity", "vm/issue.blood", 'version.must_have("deployment affinity", .V9)', 'version.must_have("deployment affinity", .V8)'),
+    ("version: no affinity is one too", "vm/issue.blood", "if target.affinity != .None { version", "if true { version"),
+    ("version: V7 reads without recording", "vm/core_vm.blood", '    settle(mut vm, try vm.version.must_have("ephemeral state get", .V8))?\n', ""),
+    ("version: everybody is answered in V9", "vm/core_vm.blood", "value: vm.version.content_type() }", "value: Version.V9.content_type() }"),
+    ("version: V7 isn't spoken", "core/version.blood", "pub const VERSIONS: [Version; 3] = [.V7, .V8, .V9]", "pub const VERSIONS: [Version; 2] = [.V8, .V9]"),
     ("race: a winner is dropped like any completed child", "inbox/future.blood",
      ".FirstCompleted | .Unknown => .Some(.Succeeded),",
      ".FirstCompleted | .Unknown => .None,"),

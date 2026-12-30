@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Runs the examples behind a real restate-server, and checks what comes out.
 
-Usage: run.py DIRECTORY RESTATE_SERVER: where the executables of the examples are, and the server. What
-they write stays in a temporary directory.
+Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
+the version of the protocol it speaks. What they write stays in a temporary directory.
 """
 import base64, collections, concurrent.futures, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
+version = int(sys.argv[3])
 work = tempfile.mkdtemp(prefix="examples-e2e-")
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 running = []
@@ -175,15 +175,18 @@ def escrow(_):
 
 def main():
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
-          RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}")
+          RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
+          # 1.8 speaks V7 at most without it.
+          RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version >= 8).lower())
     checks = [shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
-        start(name + "-proxy", sys.executable, os.path.join(HERE, "as_v7.py"), str(PORTS[name + "-proxy"]), str(PORTS[name]))
         eventually(f"{name} is up", lambda: request(PORTS[name], "/health", method="GET")[0] == 200)
-        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name + '-proxy']}", "use_http_11": True})[0] == 201, 60)
+        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}", "use_http_11": True})[0] == 201, 60)
     eventually("the server is ready", lambda: call("Stock/book/left")[0] == 200)
     for check, process in zip(checks, processes): check(process)
+    spoken = {"query": "select distinct pinned_service_protocol_version as version from sys_invocation where pinned_service_protocol_version is not null"}
+    expect(f"all of it with V{version}", request(ADMIN, "/query", spoken)[1]["rows"], [{"version": version}])
 
 try: main()
 except BaseException as error:

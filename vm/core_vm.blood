@@ -6,6 +6,7 @@
 namespace restate;
 
 pub struct CoreVm {
+    priv version: Version,
     priv options: VmOptions,
     priv decoder: Decoder<MessageType>,
     /// What the runtime said of the invocation. Empty until it did.
@@ -18,18 +19,15 @@ pub struct CoreVm {
     priv failure: Option<Error> = .None,
 }
 
-/// The version of the service protocol this VM speaks: the latest, and no other.
-pub const CONTENT_TYPE: str = "application/vnd.restate.invocation.v9"
-
 /// A VM for a request of the runtime with this `content-type` header.
 pub fn CoreVm.new(content_type: Option<str>, options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
     let .Some(offered) = content_type else { fail Error.of(.MissingContentType) }
-    if offered != CONTENT_TYPE { fail Error.of(.OtherContentType(offered.clone())) }
-    CoreVm { options, decoder: Decoder.new<MessageType>(), inbox: Inbox.new(options) }
+    let .Some(version) = version_of(offered) else { fail Error.of(.OtherContentType(offered.clone())) }
+    CoreVm { version, options, decoder: Decoder.new<MessageType>(), inbox: Inbox.new(options) }
 }
 
-pub fn CoreVm.response_head(_vm: CoreVm) -> ResponseHead {
-    ResponseHead { status_code: 200, headers: [Header { key: "content-type", value: CONTENT_TYPE.clone() }] }
+pub fn CoreVm.response_head(vm: CoreVm) -> ResponseHead {
+    ResponseHead { status_code: 200, headers: [Header { key: "content-type", value: vm.version.content_type() }] }
 }
 
 pub fn CoreVm.state(vm: CoreVm) -> State {
@@ -217,6 +215,7 @@ pub fn CoreVm.sys_state_clear_all(mut vm: CoreVm, name: str = "") needs { Wire }
 /// Reads a key without recording it in the journal, for use inside of a run. The result may differ
 /// in another attempt, so there is none while replaying.
 pub fn CoreVm.ephemeral_state_get(mut vm: CoreVm, key: str) -> EphemeralId needs { Wire } fails { Error } {
+    settle(mut vm, try vm.version.must_have("ephemeral state get", .V8))?
     if vm.phase() == .Replaying { fail fail_attempt(mut vm, Error.of(.EphemeralCommandDuringReplay)) }
     if vm.phase() != .Processing { fail refuse(mut vm, "SysEphemeralStateGet") }
     let known: Option<Value> = vm.state.get(key)
@@ -245,7 +244,7 @@ pub fn CoreVm.sys_sleep(mut vm: CoreVm, wake_up_time: Duration, name: str = "") 
 
 /// Calls a handler, and gives back the handles of its invocation id and of its result.
 pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, move input: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) -> CallHandle needs { Wire } fails { Error } {
-    settle(mut vm, try check_target(target))?
+    settle(mut vm, try check_target(target, vm.version))?
     let invocation_id: PendingResult = new_result(mut vm)
     let result: PendingResult = new_result(mut vm)
     issue(mut vm, restate.pb.CallCommandMessage {
@@ -269,7 +268,7 @@ pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, move input: Vec<u8>, name
 /// Has a handler invoked, without waiting for its result, and gives back the handle of the
 /// invocation id. `invoke_time` counts from the Unix epoch; zero is now.
 pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, move input: Vec<u8>, invoke_time: Option<Duration> = .None, name: str = "", options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    settle(mut vm, try check_target(target))?
+    settle(mut vm, try check_target(target, vm.version))?
     let millis: u64 = settle(mut vm, try millis_of(invoke_time ?? Duration.zero(), "send delay"))?
     let invocation_id: PendingResult = new_result(mut vm)
     issue(mut vm, restate.pb.OneWayCallCommandMessage {

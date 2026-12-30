@@ -27,6 +27,7 @@ priv fn not_found(path: str) -> Response { Response { status: 404, body: std.byt
 /// Runs an attempt as far as it goes.
 priv fn invoke(move vm: restate.CoreVm, target: Target, body: Vec<u8>) -> Response needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
     let machine: restate.CoreVm = vm
+    let content_type: str = machine.response_head().headers[0].value.clone()
     let _ = machine.notify_input(body.view_of())
     machine.notify_input_closed()
     let read = try machine.sys_input()
@@ -40,7 +41,7 @@ priv fn invoke(move vm: restate.CoreVm, target: Target, body: Vec<u8>) -> Respon
             let _ended = try end(mut last, served, call.output)
         }
     }
-    Response { content_type: restate.CONTENT_TYPE.clone(), body: restate.Wire.Reader.take() }
+    Response { content_type, body: restate.Wire.Reader.take() }
 }
 
 /// Writes how the handler ended.
@@ -83,5 +84,5 @@ priv fn manifest(handlers: Vec<Served>) -> str {
         let ty: str = if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
         services.push("{\"name\":${std.json.encode(name)},\"ty\":\"$ty\",\"handlers\":[${std.text.join(of_it, ",")}]}")
     }
-    "{\"protocolMode\":\"REQUEST_RESPONSE\",\"minProtocolVersion\":9,\"maxProtocolVersion\":9,\"services\":[${std.text.join(services, ",")}]}"
+    "{\"protocolMode\":\"REQUEST_RESPONSE\",\"minProtocolVersion\":${restate.VERSIONS[0].number()},\"maxProtocolVersion\":${restate.VERSIONS[restate.VERSIONS.len() - 1].number()},\"services\":[${std.text.join(services, ",")}]}"
 }

@@ -152,7 +152,7 @@ priv fn Restate.attempt(mut r: Restate) needs { Handlers, Connection, restate.Wi
     for (key, value) in r.state.entries_cloned() { start.state_map.push(restate.pb.StartMessage_StateEntry { key: std.bytes.of_str(key), value: value.clone() }) }
     let body: Vec<u8> = restate.frame(start)
     for one in r.journal { body.push_bytes(one.view_of()) }
-    let response: Response = respond(Request { path: NO_SERVICE, content_type: restate.CONTENT_TYPE.clone(), body })
+    let response: Response = respond(Request { path: NO_SERVICE, content_type: restate.Version.V9.content_type(), body })
     assert response.status == 200
     let decoder: restate.Decoder<restate.MessageType> = restate.Decoder.new<restate.MessageType>()
     decoder.push(response.body.view_of())

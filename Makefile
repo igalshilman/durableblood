@@ -70,12 +70,12 @@ slow: build .blood/simulated
 	blood test sim/ --timeout 120
 	@touch $@
 
-# The example of the SDK, on a real restate-server.
+# The examples of the SDK, on a real restate-server, with each version of the protocol it speaks.
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
 	@for example in $(EXAMPLES); do blood build $$example.main -o .e2e/$$example --dev || exit 1; done
-	python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER)
+	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
 mutants: build

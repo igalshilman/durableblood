@@ -7,6 +7,7 @@ pub const UNSUPPORTED_MEDIA_TYPE: u16 = 415
 pub const INTERNAL: u16 = 500
 pub const JOURNAL_MISMATCH: u16 = 570
 pub const PROTOCOL_VIOLATION: u16 = 571
+pub const UNSUPPORTED_FEATURE: u16 = 573
 pub const CLOSED: u16 = 598
 pub const SUSPENDED: u16 = 599
 
@@ -47,6 +48,7 @@ pub enum Fault {
     EmptyIdempotencyKey
     EmptyLimitKey
     EmptyScope
+    UnsupportedFeature { feature: str, version: Version, since: Version }
     DurationOutOfBounds { what: str }
     EphemeralStateNeedsInput { key: str }
     InputClosedWhileWaitingEphemeral
@@ -62,6 +64,7 @@ pub fn Fault.code(fault: Fault) -> u16 {
             | .EphemeralCommandDuringReplay => JOURNAL_MISMATCH,
         .Closed { .. } => CLOSED,
         .Suspended => SUSPENDED,
+        .UnsupportedFeature { .. } => UNSUPPORTED_FEATURE,
         .UnknownMessageType(_) | .UndecodableMessage { .. } | .MissingField { .. } | .KnownEntriesIsZero
             | .BadEagerStateKey { .. } | .UnknownRun(_) | .EmptyIdempotencyKey | .EmptyLimitKey | .EmptyScope
             | .DurationOutOfBounds { .. } | .EphemeralStateNeedsInput { .. }
@@ -75,7 +78,7 @@ impl std.Show for Fault {
     fn show(fault: Self, mut out: str) {
         match fault {
             .MissingContentType => out.push("Missing content type when invoking the service deployment"),
-            .OtherContentType(found) => out.push("unsupported content-type '$found', expected '$CONTENT_TYPE'. Either this isn't restate-server calling, or it speaks another version of the protocol. You might need to rediscover the service, check https://docs.restate.dev/references/errors/#RT0015"),
+            .OtherContentType(found) => out.push("unsupported content-type '$found', expected '${VERSIONS[0].content_type()}' to '${VERSIONS[VERSIONS.len() - 1].content_type()}'. Either this isn't restate-server calling, or it speaks another version of the protocol. You might need to rediscover the service, check https://docs.restate.dev/references/errors/#RT0015"),
             .UnknownMessageType(id) => {
                 let digits = std.text.fmt_hex_u64(id.to_u64(), 1)
                 out.push("unknown protocol.message code 0x$digits")
@@ -115,6 +118,7 @@ Notifications awaited on this await point:")
             .EmptyIdempotencyKey => out.push("Trying to execute an idempotent request with an empty idempotency key. The idempotency key must be non-empty."),
             .EmptyLimitKey => out.push("Trying to execute a request with an empty limit key. The limit key must be non-empty."),
             .EmptyScope => out.push("Trying to execute a request with an empty scope. The scope must be non-empty."),
+            .UnsupportedFeature { feature, version, since } => out.push("Feature '$feature' is not supported by the negotiated protocol version '${version.content_type()}', the minimum required version is '${since.content_type()}'"),
             .DurationOutOfBounds { what } => out.push("The provided duration for '$what' is out of bounds: TryFromIntError(PosOverflow)"),
             .EphemeralStateNeedsInput { key } => out.push("Cannot get state '$key' without recording it in the journal: the input stream is closed, thus Restate cannot answer the request. Getting state without recording it in the journal requires a bidirectional stream between Restate and the service (not available in request/response mode, e.g. AWS Lambda), unless the state value is available in the eager state sent by Restate."),
             .InputClosedWhileWaitingEphemeral => out.push("The input stream was closed while waiting for the result of a get state not recorded in the journal. Getting state without recording it in the journal requires a bidirectional stream between Restate and the service (not available in request/response mode, e.g. AWS Lambda), unless the state value is available in the eager state sent by Restate."),

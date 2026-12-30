@@ -1277,7 +1277,7 @@ fn main() {
     while written < scripts {
         let config = op(&[
             "new",
-            "9",
+            rng.pick(&["9", "9", "8", "7"]),
             rng.pick(&["0", "1", "2", "3"]),
             rng.pick(&["1", "1", "0"]),
             rng.pick(&["0", "1", "1", "2"]),

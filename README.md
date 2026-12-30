@@ -56,16 +56,15 @@ And then the handler leaves out one step after the other, and the laws have to n
 
 `tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
 from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
-Rust crate's own tests make of them, for the invocation VM on protocol V9. `make differential` tries new
-random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
+Rust crate's own tests make of them, for the invocation VM on protocol V7 to V9. `make differential` tries
+new random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
 repository if it isn't there.
 
 ## Where it differs from Rust
 
-Protocol V9 only: a runtime that speaks an older version is refused with a 415. That is all there are so
-far: restate-server 1.8.2 knows V8 and runs handlers with V7, so `make e2e` goes through a proxy that
-changes the label (`sdk/e2e/as_v7.py`), as nothing newer is used. Everything else is in
-`differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) before the comparison:
+Protocol V7 to V9 only: a runtime that speaks an older version is refused with a 415. restate-server 1.8.2
+speaks V7, and V8 with `RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=true`: `make e2e` tries both. Everything
+else is in `differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) before the comparison:
 
 1. What the open pull requests fix. A cancellation that waits for a callee's id shows before any other
    result (#134), and the value of a signal isn't compared when payload checks are off (#136).

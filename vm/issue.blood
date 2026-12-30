@@ -67,10 +67,11 @@ priv fn millis_of(duration: Duration, what: str) -> u64 fails { Error } {
 
 priv fn is_empty_if_present(text: Option<str>) -> bool { text is .Some(given) && given.is_empty() }
 
-priv fn check_target(target: Target) fails { Error } {
+priv fn check_target(target: Target, version: Version) fails { Error } {
     if is_empty_if_present(target.idempotency_key) { fail Error.of(.EmptyIdempotencyKey) }
     if is_empty_if_present(target.r#scope) { fail Error.of(.EmptyScope) }
     if is_empty_if_present(target.limit_key) { fail Error.of(.EmptyLimitKey) }
+    if target.affinity != .None { version.must_have("deployment affinity", .V9)? }
 }
 
 priv fn check_attach_target(target: AttachTarget) fails { Error } {

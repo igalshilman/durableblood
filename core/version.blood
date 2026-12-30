@@ -1,0 +1,29 @@
+/// The versions of the service protocol the VM speaks. The runtime picks one for each attempt.
+namespace restate;
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Version {
+    V7,
+    /// Adds reading state without recording it in the journal.
+    V8,
+    /// Adds the affinity of calls and sends.
+    V9,
+}
+
+/// From the oldest to the latest.
+pub const VERSIONS: [Version; 3] = [.V7, .V8, .V9]
+
+pub fn Version.number(version: Version) -> u64 { match version { .V7 => 7, .V8 => 8, .V9 => 9 } }
+
+pub fn Version.content_type(version: Version) -> str { "application/vnd.restate.invocation.v${version.number()}" }
+
+/// The version of a request with this content type, if the VM speaks it.
+priv fn version_of(content_type: str) -> Option<Version> {
+    for version in VERSIONS { if version.content_type() == content_type { return .Some(version) } }
+    .None
+}
+
+/// Fails unless what came with the version `since` can be used in an attempt that speaks this one.
+fn Version.must_have(version: Version, feature: str, since: Version) fails { Error } {
+    if version < since { fail Error.of(.UnsupportedFeature { feature: feature.clone(), version, since }) }
+}

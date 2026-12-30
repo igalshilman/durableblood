@@ -146,14 +146,14 @@ fn s_value(r: &VMResult<Option<Value>>) -> String { match r { Ok(v) => show_valu
 impl VM for CoreVM {
     fn new(h: impl HeaderMap, options: VMOptions) -> VMResult<Self> {
         let ct = h.extract("content-type").ok().flatten().map(|s| s.to_string()).unwrap_or_default();
-        let o = format!("new 9 {} {} {} {} {}",
+        let o = format!("new {} {} {} {} {} {}", ct.rsplit(".v").next().unwrap(),
             match options.implicit_cancellation { ImplicitCancellationOption::Disabled => 0,
                 ImplicitCancellationOption::Enabled { cancel_children_calls: a, cancel_children_one_way_calls: b } => 4 + a as u8 + 2 * b as u8 },
             matches!(options.non_determinism_checks, NonDeterministicChecksOption::Enabled) as u8,
             match options.awaiting_on_policy { AwaitingOnPolicy::SendAlways => 0, AwaitingOnPolicy::DontSendWhenExecutingRun => 1, AwaitingOnPolicy::DontSend => 2 },
             match options.journal_mismatch_retry_behavior { JournalMismatchRetryBehavior::Pause => 0, JournalMismatchRetryBehavior::FailTerminally => 1, JournalMismatchRetryBehavior::FollowRetryPolicy => 2 },
             matches!(options.signal_delivery, SignalDelivery::Overwrite) as u8);
-        Inner::new(h, options).map(|vm| CoreVM { vm, log: RefCell::new(o + "\n"), written: vec![], skip: !ct.ends_with(".v9") })
+        Inner::new(h, options).map(|vm| CoreVM { vm, log: RefCell::new(o + "\n"), written: vec![], skip: ![".v7", ".v8", ".v9"].iter().any(|v| ct.ends_with(v)) })
     }
     fn get_response_head(&self) -> ResponseHead { self.vm.get_response_head() }
     fn notify_input(&mut self, b: Bytes) -> bool { rec!(self, format!("in {}", hex(&b)), self.vm.notify_input(b), |r: &bool| bit(*r).to_string()) }

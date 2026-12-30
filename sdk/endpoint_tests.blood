@@ -38,7 +38,7 @@ priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trou
 priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
     let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv_1", key: "a key", known_entries: 1, random_seed: 5 })
     body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str(input) }) }).view_of())
-    let response: Response = respond(Request { path: path.clone(), content_type: restate.CONTENT_TYPE.clone(), body })
+    let response: Response = respond(Request { path: path.clone(), content_type: restate.Version.V9.content_type(), body })
     if response.status == 200 { std.text.from_utf8_lossy(response.body.view_of()) } else { "${response.status}" }
 }
 
@@ -50,6 +50,7 @@ test "the manifest is what is served" {
         let _ = std.json.decode<std.json.Value>(told)?
         assert told.contains("\"name\":\"Echo\",\"ty\":\"SERVICE\",\"handlers\":[{\"name\":\"say\",\"input\"")
         assert told.contains("\"name\":\"Dice\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"draw\",\"ty\":\"EXCLUSIVE\"")
+        assert told.contains("\"minProtocolVersion\":7,\"maxProtocolVersion\":9,")
         assert told.contains("{\"name\":\"peek\",\"ty\":\"SHARED\"")
     }
 }
@@ -59,6 +60,7 @@ test "what isn't there, and what can't be read" {
         for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert respond(Request { path: path.clone() }).status == 404 }
         assert respond(Request { path: "/health" }).status == 200
         assert respond(Request { path: "/invoke/Echo/say", content_type: "application/vnd.restate.invocation.v5" }).status == 415
+        for version in restate.VERSIONS { assert respond(Request { path: "/invoke/Echo/say", content_type: version.content_type() }).content_type == version.content_type() }
         assert invoke_with("/invoke/Echo/say", "\"hello\"").contains("\"hello\"")
         assert invoke_with("/invoke/Parrot/say", "\"hello\"").contains("\"Polly\"")
         assert invoke_with("/invoke/Echo/say", "{").contains("not an input of Echo/say")

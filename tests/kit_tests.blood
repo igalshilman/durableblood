@@ -5,7 +5,7 @@ namespace restate;
 priv fn from_runtime<M: Message>(mut vm: CoreVm, message: M) needs { Wire } { let _ = vm.notify_input(frame(message).view_of()) }
 
 priv fn new_vm(options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
-    CoreVm.new(.Some(CONTENT_TYPE), options)?
+    CoreVm.new(.Some(Version.V9.content_type()), options)?
 }
 
 priv fn start_message(known_entries: u32) -> restate.pb.StartMessage {
@@ -81,6 +81,17 @@ priv layer Tape: Wire, Wire.Reader {
     fn finish() {}
     fn take() -> Vec<u8> { outbox_take(outbox) }
     fn is_finished() -> bool { false }
+}
+
+test "an attempt speaks the version it is asked in" {
+    for version in VERSIONS { 
+        let vm = CoreVm.new(.Some(version.content_type()))?
+        assert vm.response_head().headers[0].value == version.content_type()
+    }
+    for other in ["application/vnd.restate.invocation.v6", "application/vnd.restate.invocation.v10", "application/json", ""] {
+        let refused = try CoreVm.new(.Some(other.clone()))
+        assert refused is .Err(error) && error.code == UNSUPPORTED_MEDIA_TYPE
+    }
 }
 
 test "an ack for a run nobody proposed fails the attempt" {
