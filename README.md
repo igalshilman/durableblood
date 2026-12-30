@@ -26,16 +26,14 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 ## Checking it
 
-    blood check && blood lint && blood test
-    mutants/run.py
+    make toolchain    # Blood 0.0.20, in ~/.blood
+    make verify       # type check, lint, all tests: before every push
+    make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
 `tests/differential_tests.blood` repeats random attempts recorded from the Rust VM, and compares every
-answer and every byte. It
-does the same with every call that the Rust crate's own tests make of the VM on protocol V9. To record
-them again, with sdk-shared-core checked out next to this repository:
-
-    cd differential && cargo run --release -- <seed> <scripts> > ../tests/differential.corpus
-    differential/recorder/record.sh ../sdk-shared-core
+answer and every byte. It does the same with every call that the Rust crate's own tests make of the VM
+on protocol V9. `make differential` tries new random attempts, `make recorded` records the Rust tests
+again; both clone sdk-shared-core next to this repository if it isn't there.
 
 ## Where it differs from Rust
 
