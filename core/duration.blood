@@ -65,7 +65,7 @@ pub fn Duration.from_secs_f32(secs: f32) -> Option<Duration> {
     if nanos < NANOS_PER_SEC { return .Some(Duration { secs: whole, nanos: nanos.to_u32() }) }
     let next = try { whole.checked_add(1)? }
     match next {
-        .Ok(secs) => .Some(Duration { secs }),
+        .Ok(rounded) => .Some(Duration { secs: rounded }),
         .Err(_) => .None,
     }
 }

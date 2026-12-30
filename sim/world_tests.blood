@@ -16,6 +16,8 @@ priv struct Rules {
     priv crashes: u8 = 0,
     /// How many times the server can stop sending, to have the attempt suspend.
     priv hang_ups: u8 = 0,
+    /// How many times the named signal of the first invocation is sent, counting up from 1.
+    priv signals: u8 = 0,
     /// Whether the first invocation can be cancelled from outside, at any time.
     priv cancels: bool = false,
     /// Whether whoever completes an awakeable can also reject it, and whether anybody does at all.
@@ -69,6 +71,7 @@ priv struct World {
     priv invocations: Vec<Invocation>,
     priv crashes: u8 = 0,
     priv hang_ups: u8 = 0,
+    priv signals: u8 = 0,
     priv is_cancelled: bool = false,
     /// The first law that broke.
     priv broken: Option<str> = .None,
@@ -94,6 +97,7 @@ priv enum Happening {
     Fire
     Resolve
     Reject
+    Signal
     Cancel
 }
 
@@ -210,6 +214,13 @@ priv fn server_resolves(future: restate.pb.Future, results: Vec<Stored>) -> Outc
 priv fn cancel(rules: Rules, mut world: World, who: u64) {
     let bytes: Vec<u8> = frame(restate.pb.SignalNotificationMessage { signal_id: .Some(.Idx(CANCEL_SIGNAL)), result: .Some(.Void(restate.pb.Void {})) })
     store_notification(rules, mut world, who, .Signal(CANCEL_SIGNAL), false, bytes, bytes)
+}
+
+priv fn send_signal(rules: Rules, mut world: World, who: u64) {
+    let bytes: Vec<u8> = frame(restate.pb.SignalNotificationMessage {
+        signal_id: .Some(.Name("signal")), result: .Some(.Value(restate.pb.Value { content: bytes_of("${world.signals}") })),
+    })
+    store_notification(rules, mut world, who, .NamedSignal("signal"), false, bytes, bytes)
 }
 
 priv fn complete_awakeable(rules: Rules, mut world: World, who: u64, signal: u32, is_failure: bool) {
@@ -427,6 +438,7 @@ priv fn events(rules: Rules, world: World) -> Vec<Event> {
             if rules.answers { out.push(Event { what: .Resolve, who, about: signal }) }
             if rules.rejects { out.push(Event { what: .Reject, who, about: signal }) }
         }
+        if who == 0 && world.signals < rules.signals { out.push(Event { what: .Signal, who }) }
         if who == 0 && rules.cancels && !world.is_cancelled { out.push(Event { what: .Cancel, who }) }
     }
     out
@@ -447,6 +459,7 @@ priv fn after(rules: Rules, world: World, event: Event) -> World {
         .Fire => fire(rules, mut next, who, event.about),
         .Resolve => complete_awakeable(rules, mut next, who, event.about, false),
         .Reject => complete_awakeable(rules, mut next, who, event.about, true),
+        .Signal => { next.signals += 1; send_signal(rules, mut next, who) },
         .Cancel => { next.is_cancelled = true; cancel(rules, mut next, who) },
     }
     next.digest = digest(next)
@@ -507,8 +520,8 @@ priv fn all_done(world: World) -> bool {
 
 priv fn digest(world: World) -> [u8; 32] {
     let out: str = ""
-    let World { invocations, crashes, hang_ups, is_cancelled, broken, digest: _ } = world
-    out.push("$crashes $hang_ups $is_cancelled $broken")
+    let World { invocations, crashes, hang_ups, signals, is_cancelled, broken, digest: _ } = world
+    out.push("$crashes $hang_ups $signals $is_cancelled $broken")
     for invocation in invocations {
         let Invocation {
             program, caller, journal, command_types: _, results: _, state: _, timers, awakeables, awakeables_seen,

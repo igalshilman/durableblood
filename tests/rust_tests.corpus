@@ -1,0 +1,6708 @@
+# tests::async_result::await_twice_the_same_handle
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+close
+= ok
+> -
+await 17
+= E599 Suspended invocation
+> 00010000000000082206120211012801
+
+# tests::async_result::awaiting_on_executing_side_effects_when_resolvable_by_run_acks
+new 9 5 1 0 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+awk
+= a18 sign_1MTIzAAAAEQ
+> -
+await A(17,18)
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+await A(17,18)
+= wait tf
+> 00060000000000110a0f12010122080a010112011128022801
+in fbff00000000000810112a040a027631
+= t
+> -
+await A(17,18)
+= wait tf
+> 00060000000000100a0c12010122050a0101280228011001
+in 00070000000000020801
+= t
+> -
+await A(17,18)
+= any
+> -
+
+# tests::async_result::awaiting_on_not_sent_when_resolvable_by_run_acks_with_default_policy
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+awk
+= a18 sign_1MTIzAAAAEQ
+> -
+await A(17,18)
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+await A(17,18)
+= wait tf
+> 00060000000000110a0f12010122080a010112011128022801
+in fbff00000000000810112a040a027631
+= t
+> -
+await A(17,18)
+= wait tf
+> -
+in 00070000000000020801
+= t
+> -
+await A(17,18)
+= any
+> -
+
+# tests::async_result::awaiting_on_shrinks_across_calls
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(17,18,19)
+= wait tf
+> 00060000000000100a0e1201012207120311121328022801
+in fbff00000000000810112a040a027631
+= t
+> -
+await A(17,18,19)
+= wait tf
+> 000600000000000f0a0d12010122061202131228022801
+in fbff00000000000810122a040a027632
+= t
+> -
+await A(17,18,19)
+= wait tf
+> 000600000000000e0a0c120101220512011328022801
+close
+= ok
+> -
+await A(17,18,19)
+= E599 Suspended invocation
+> 000100000000000e220c120101220512011328022801
+
+# tests::async_result::combinators::replay_with_combinator_and_entry_afterwards
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318052801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040c0000000000025801
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 800c00000000000408022200
+= t
+> -
+in 040c0000000000025803
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+sleep 0 ''
+= h17
+> -
+sleep 0 ''
+= h18
+> -
+await F(17,18)
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+sleep 0 ''
+= h19
+> -
+await 19
+= E599 Suspended invocation
+> 000100000000000a22080a01031201012801
+
+# tests::async_result::do_await::all_completed_input_closed_before_await
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+in fbff00000000000410122200
+= t
+> -
+close
+= ok
+> -
+await A(17,18)
+= E599 Suspended invocation
+> 000100000000000722051201112802
+
+# tests::async_result::do_await::all_completed_partial_resolution_then_suspends
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+in fbff00000000000410122200
+= t
+> -
+await A(17,18)
+= wait tf
+> 00060000000000070a051201112802
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+close
+= ok
+> -
+await A(17)
+= E599 Suspended invocation
+> 000100000000000722051201112802
+
+# tests::async_result::do_await::all_completed_partial_resolution_then_suspends_again
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+in fbff00000000000410122200
+= t
+> -
+await A(17,18)
+= wait tf
+> 00060000000000070a051201112802
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+close
+= ok
+> -
+await A(17)
+= E599 Suspended invocation
+> 000100000000000722051201112802
+
+# tests::async_result::do_await::all_completed_with_unknown_inner
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(U(17,18),F(19,18))
+= wait tf
+> 00060000000000120a1022041202111222061202131228012802
+in fbff00000000000410122200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+await A(U(17,18),F(19,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_of_two_first_completed_disjoint
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(F(17,18),F(18,19))
+= wait tf
+> 00060000000000140a12220612021112280122061202121328012802
+in fbff00000000000410132200
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+await A(F(17,18),F(18,19))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= f
+> -
+done 19
+= t
+> -
+take 19
+= void
+> -
+await A(F(17,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_of_two_first_completed_shared_handle_outer_resolves_first
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(F(17,18),F(19,18))
+= wait tf
+> 00060000000000140a12220612021112280122061202131228012802
+in fbff00000000000410132200
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+await A(F(17,18),F(19,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= f
+> -
+done 19
+= t
+> -
+take 19
+= void
+> -
+await A(F(17,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_of_two_first_completed_shared_handle_resolves_both
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(F(17,18),F(19,18))
+= wait tf
+> 00060000000000140a12220612021112280122061202131228012802
+in fbff00000000000410122200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+await A(F(17,18),F(19,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_inner_all_completed_fully_fails
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+awk
+= a20 sign_1MTIzAAAAFA
+> -
+await R(A(17,18),A(19,20))
+= wait tf
+> 00060000000000140a12220612021112280222061202131428022804
+in fbff00000000000410123200
+= t
+> -
+in fbff00000000000410113200
+= t
+> -
+await R(A(17,18),A(19,20))
+= wait tf
+> 000600000000000c0a0a22061202131428022804
+done 17
+= t
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+done 20
+= f
+> -
+take 18
+= f:0:
+> -
+take 17
+= f:0:
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_inner_all_completed_partial_failure
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+awk
+= a20 sign_1MTIzAAAAFA
+> -
+await R(A(17,18),A(19,20))
+= wait tf
+> 00060000000000140a12220612021112280222061202131428022804
+in fbff00000000000410123200
+= t
+> -
+await R(A(17,18),A(19,20))
+= wait tf
+> 00060000000000130a112205120111280222061202131428022804
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+done 20
+= f
+> -
+take 18
+= f:0:
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_short_circuits_on_failure
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+awk
+= a20 sign_1MTIzAAAAFA
+> -
+await R(F(17,18),F(19,20))
+= wait tf
+> 00060000000000140a12220612021112280122061202131428012804
+in fbff00000000000410123200
+= t
+> -
+in fbff00000000000410113200
+= t
+> -
+in fbff00000000000410133200
+= t
+> -
+in fbff00000000000410143200
+= t
+> -
+await R(F(17,18),F(19,20))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+done 20
+= f
+> -
+take 18
+= f:0:
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_unknown_disjoint_handles_batch
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+awk
+= a20 sign_1MTIzAAAAFA
+> -
+await R(U(17,18),A(19,20))
+= wait tf
+> 00060000000000120a1022041202111222061202131428022804
+in fbff00000000000410132200
+= t
+> -
+in fbff00000000000410142200
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+await R(U(17,18),A(19,20))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= t
+> -
+done 20
+= t
+> -
+take 19
+= void
+> -
+take 20
+= void
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_unknown_disjoint_handles_progressive
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+awk
+= a20 sign_1MTIzAAAAFA
+> -
+await R(U(17,18),A(19,20))
+= wait tf
+> 00060000000000120a1022041202111222061202131428022804
+in fbff00000000000410132200
+= t
+> -
+in fbff00000000000410142200
+= t
+> -
+await R(U(17,18),A(19,20))
+= wait tf
+> 000600000000000a0a082204120211122804
+done 17
+= f
+> -
+done 18
+= f
+> -
+done 19
+= t
+> -
+done 20
+= t
+> -
+take 19
+= void
+> -
+take 20
+= void
+> -
+in fbff00000000000410122200
+= t
+> -
+await R(U(17,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_unknown_shared_handle_batch
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await R(U(17,18),A(19,18))
+= wait tf
+> 00060000000000120a1022041202111222061202131228022804
+in fbff00000000000410132200
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+await R(U(17,18),A(19,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= t
+> -
+take 19
+= void
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::all_succeeded_or_first_failed_unknown_shared_handle_progressive
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await R(U(17,18),A(19,18))
+= wait tf
+> 00060000000000120a1022041202111222061202131228022804
+in fbff00000000000410132200
+= t
+> -
+await R(U(17,18),A(19,18))
+= wait tf
+> 00060000000000110a0f220412021112220512011228022804
+done 17
+= f
+> -
+done 18
+= f
+> -
+done 19
+= t
+> -
+take 19
+= void
+> -
+in fbff00000000000410112200
+= t
+> -
+await R(U(17,18),A(18))
+= any
+> -
+
+# tests::async_result::do_await::first_completed_returns_first_resolved
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+await F(17,18)
+= wait tf
+> 00060000000000080a06120211122801
+in fbff00000000000410122200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+await F(17,18)
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::first_succeeded_or_all_failed_with_unknown_inner
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await S(U(17,18),F(19,18))
+= wait tf
+> 00060000000000120a1022041202111222061202131228012803
+in fbff00000000000410122200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+await S(U(17,18),F(19,18))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+take 18
+= void
+> -
+
+# tests::async_result::do_await::nested_all_of_first_and_all_batch
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(F(17,18),A(17,18,19))
+= wait tf
+> 00060000000000150a1322061202111228012207120311121328022802
+in fbff00000000000410122200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+in fbff00000000000410132200
+= t
+> -
+await A(F(17,18),A(17,18,19))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+take 18
+= void
+> -
+await A(A(17,19))
+= any
+> -
+done 17
+= t
+> -
+done 19
+= t
+> -
+take 17
+= void
+> -
+take 19
+= void
+> -
+
+# tests::async_result::do_await::nested_all_of_first_and_all_progressive
+new 9 0 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000872060a0474657374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 74657374 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+awk
+= a19 sign_1MTIzAAAAEw
+> -
+await A(F(17,18),A(17,18,19))
+= wait tf
+> 00060000000000150a1322061202111228012207120311121328022802
+in fbff00000000000410122200
+= t
+> -
+await A(F(17,18),A(17,18,19))
+= any
+> -
+done 17
+= f
+> -
+done 18
+= t
+> -
+done 19
+= f
+> -
+take 18
+= void
+> -
+await A(A(17,19))
+= wait tf
+> 000600000000000c0a0a22061202111328022802
+in fbff00000000000410112200
+= t
+> -
+await A(A(17,19))
+= wait tf
+> 000600000000000b0a09220512011328022802
+done 17
+= t
+> -
+done 19
+= f
+> -
+take 17
+= void
+> -
+in fbff00000000000410132200
+= t
+> -
+await A(A(19))
+= any
+> -
+done 19
+= t
+> -
+take 19
+= void
+> -
+
+# tests::async_result::dont_await_call
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+out s:5768617465766572 0
+= ok
+> 040100000000000c720a0a085768617465766572
+end
+= ok
+> 0003000000000000
+
+# tests::async_result::dont_await_call_dont_notify_input_closed
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 0400000000000000
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+out s:5768617465766572 0
+= ok
+> 040100000000000c720a0a085768617465766572
+end
+= ok
+> 0003000000000000
+
+# tests::async_result::reverse_await_order::a1_and_a2_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800e00000000000708018201026131
+= t
+> -
+in 800e00000000000708038201026132
+= t
+> -
+in 800d00000000000f08022a0b0a094652414e434553434f
+= t
+> -
+in 800d00000000000a08042a060a0454494c4c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+call Greeter greeter - - - - 0 - 54696c6c - 0
+= c19 20
+> 040d00000000001c0a07477265657465721207677265657465721a0454696c6c50035804
+await 20
+= any
+> -
+take 20
+= s:54494c4c
+> -
+set A2 54494c4c - 0
+= ok
+> 040300000000000c0a0241321a060a0454494c4c
+await 18
+= any
+> -
+take 18
+= s:4652414e434553434f
+> -
+out s:4652414e434553434f2d54494c4c 0
+= ok
+> 040100000000001272100a0e4652414e434553434f2d54494c4c
+end
+= ok
+> 0003000000000000
+
+# tests::async_result::reverse_await_order::a2_and_a1_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800d00000000000a08042a060a0454494c4c
+= t
+> -
+in 800d00000000000f08022a0b0a094652414e434553434f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+call Greeter greeter - - - - 0 - 54696c6c - 0
+= c19 20
+> 040d00000000001c0a07477265657465721207677265657465721a0454696c6c50035804
+await 20
+= any
+> -
+take 20
+= s:54494c4c
+> -
+set A2 54494c4c - 0
+= ok
+> 040300000000000c0a0241321a060a0454494c4c
+await 18
+= any
+> -
+take 18
+= s:4652414e434553434f
+> -
+out s:4652414e434553434f2d54494c4c 0
+= ok
+> 040100000000001272100a0e4652414e434553434f2d54494c4c
+end
+= ok
+> 0003000000000000
+
+# tests::async_result::reverse_await_order::none_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+call Greeter greeter - - - - 0 - 54696c6c - 0
+= c19 20
+> 040d00000000001c0a07477265657465721207677265657465721a0454696c6c50035804
+await 20
+= E599 Suspended invocation
+> 000100000000000a22080a01041201012801
+take 20
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::async_result::reverse_await_order::only_a1_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800d00000000000f08022a0b0a094652414e434553434f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+call Greeter greeter - - - - 0 - 54696c6c - 0
+= c19 20
+> 040d00000000001c0a07477265657465721207677265657465721a0454696c6c50035804
+await 20
+= E599 Suspended invocation
+> 000100000000000a22080a01041201012801
+take 20
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::async_result::reverse_await_order::only_a2_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800d00000000000a08042a060a0454494c4c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+call Greeter greeter - - - - 0 - 4672616e636573636f - 0
+= c17 18
+> 040d0000000000210a07477265657465721207677265657465721a094672616e636573636f50015802
+call Greeter greeter - - - - 0 - 54696c6c - 0
+= c19 20
+> 040d00000000001c0a07477265657465721207677265657465721a0454696c6c50035804
+await 20
+= any
+> -
+take 20
+= s:54494c4c
+> -
+set A2 54494c4c - 0
+= ok
+> 040300000000000c0a0241321a060a0454494c4c
+await 18
+= E599 Suspended invocation
+> 000100000000000a22080a01021201012801
+take 18
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::calls::call_then_get_invocation_id_then_cancel_invocation
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 800e00000000000a08018201056d792d6964
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 17
+= any
+> -
+take 17
+= id:my-id
+> -
+cancel my-id
+= ok
+> 041000000000000b0a056d792d696410012200
+end
+= ok
+> 0003000000000000
+
+# tests::calls::call_with_affinity_propagates_to_message
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 2 - - - 0
+= c17 18
+> 040d0000000000180a054d7953766312094d7948616e646c6572500158026802
+end
+= ok
+> 0003000000000000
+
+# tests::calls::call_with_empty_limit_key_errors
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - tenant-a '' 0 - - - 0
+= E500 Trying to execute a request with an empty limit key. The limit key must be non-empty.
+> 000200000000005a08f4031255547279696e6720746f206578656375746520612072657175657374207769746820616e20656d707479206c696d6974206b65792e20546865206c696d6974206b6579206d757374206265206e6f6e2d656d7074792e
+
+# tests::calls::call_with_empty_scope_errors
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - '' - 0 - - - 0
+= E500 Trying to execute a request with an empty scope. The scope must be non-empty.
+> 000200000000005208f403124d547279696e6720746f206578656375746520612072657175657374207769746820616e20656d7074792073636f70652e205468652073636f7065206d757374206265206e6f6e2d656d7074792e
+
+# tests::calls::call_with_scope_and_limit_key_propagates_to_message
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - tenant-a user-42 0 - - - 0
+= c17 18
+> 040d0000000000290a054d7953766312094d7948616e646c65723a0874656e616e742d614207757365722d343250015802
+end
+= ok
+> 0003000000000000
+
+# tests::calls::send_then_get_invocation_id_then_cancel_invocation
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 800e00000000000a08018201056d792d6964
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send MySvc MyHandler - - - - 0 - - - 0 -
+= h17
+> 040e0000000000140a054d7953766312094d7948616e646c65725001
+await 17
+= any
+> -
+take 17
+= id:my-id
+> -
+cancel my-id
+= ok
+> 041000000000000b0a056d792d696410012200
+end
+= ok
+> 0003000000000000
+
+# tests::calls::send_with_affinity_propagates_to_message
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send MySvc MyHandler - - - - 1 - - - 0 -
+= h17
+> 040e0000000000160a054d7953766312094d7948616e646c657250016801
+end
+= ok
+> 0003000000000000
+
+# tests::calls::send_with_out_of_bounds_delay_fails
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send MySvc MyHandler - - - - 0 - - - 0 18446744073709551615999
+= E500 The provided duration for 'send delay' is out of bounds: TryFromIntError(PosOverflow)
+> 000200000000005a08f40312555468652070726f7669646564206475726174696f6e20666f72202773656e642064656c617927206973206f7574206f6620626f756e64733a2054727946726f6d496e744572726f7228506f734f766572666c6f7729
+
+# tests::calls::send_with_scope_and_limit_key_propagates_to_message
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send MySvc MyHandler - - tenant-a user-42 0 - - - 0 -
+= h17
+> 040e0000000000270a054d7953766312094d7948616e646c6572420874656e616e742d614a07757365722d34325001
+end
+= ok
+> 0003000000000000
+
+# tests::ephemeral_state_get::failures::awaiting_only_ephemeral_commands_awaits_the_cancellation
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+await F()
+= wait tf
+> 00060000000000070a051201012801
+in 030000000000000708012a030a0161
+= t
+> -
+await F()
+= eph 1
+> -
+etake 1
+= s:61
+> -
+
+# tests::ephemeral_state_get::failures::during_replay
+new 9 5 1 1 2 0
+in 00000000000000200a033132331203313233180222120a05535441544512094672616e636573636f
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 0405000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+eget STATE
+= E570 Cannot execute ephemeral commands (e.g. get state without recording it in the journal) during replay, as their result might differ from the original execution. Ephemeral commands can be used only while processing new journal entries, e.g. within a ctx.run closure. This usually means the code uses them outside a ctx.run closure, or the code was changed.
+> 000200000000016808ba0412e20243616e6e6f74206578656375746520657068656d6572616c20636f6d6d616e64732028652e672e2067657420737461746520776974686f7574207265636f7264696e6720697420696e20746865206a6f75726e616c2920647572696e67207265706c61792c20617320746865697220726573756c74206d69676874206469666665722066726f6d20746865206f726967696e616c20657865637574696f6e2e20457068656d6572616c20636f6d6d616e64732063616e2062652075736564206f6e6c79207768696c652070726f63657373696e67206e6577206a6f75726e616c20656e74726965732c20652e672e2077697468696e2061206374782e72756e20636c6f737572652e205468697320757375616c6c79206d65616e732074686520636f64652075736573207468656d206f7574736964652061206374782e72756e20636c6f737572652c206f722074686520636f646520776173206368616e6765642e
+
+# tests::ephemeral_state_get::failures::during_replay_follows_journal_mismatch_behavior
+new 9 5 1 1 0 0
+in 00000000000000200a033132331203313233180222120a05535441544512094672616e636573636f
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 0405000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+eget STATE
+= E570 Cannot execute ephemeral commands (e.g. get state without recording it in the journal) during replay, as their result might differ from the original execution. Ephemeral commands can be used only while processing new journal entries, e.g. within a ctx.run closure. This usually means the code uses them outside a ctx.run closure, or the code was changed.
+> 000200000000016a08ba0412e20243616e6e6f74206578656375746520657068656d6572616c20636f6d6d616e64732028652e672e2067657420737461746520776974686f7574207265636f7264696e6720697420696e20746865206a6f75726e616c2920647572696e67207265706c61792c20617320746865697220726573756c74206d69676874206469666665722066726f6d20746865206f726967696e616c20657865637574696f6e2e20457068656d6572616c20636f6d6d616e64732063616e2062652075736564206f6e6c79207768696c652070726f63657373696e67206e6577206a6f75726e616c20656e74726965732c20652e672e2077697468696e2061206374782e72756e20636c6f737572652e205468697320757375616c6c79206d65616e732074686520636f64652075736573207468656d206f7574736964652061206374782e72756e20636c6f737572652c206f722074686520636f646520776173206368616e6765642e4801
+
+# tests::ephemeral_state_get::failures::input_already_closed_and_unknown_key
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= E500 Cannot get state 'STATE' without recording it in the journal: the input stream is closed, thus Restate cannot answer the request. Getting state without recording it in the journal requires a bidirectional stream between Restate and the service (not available in request/response mode, e.g. AWS Lambda), unless the state value is available in the eager state sent by Restate.
+> 000200000000017c08f40312f60243616e6e6f7420676574207374617465202753544154452720776974686f7574207265636f7264696e6720697420696e20746865206a6f75726e616c3a2074686520696e7075742073747265616d20697320636c6f7365642c207468757320526573746174652063616e6e6f7420616e737765722074686520726571756573742e2047657474696e6720737461746520776974686f7574207265636f7264696e6720697420696e20746865206a6f75726e616c2072657175697265732061206269646972656374696f6e616c2073747265616d206265747765656e205265737461746520616e6420746865207365727669636520286e6f7420617661696c61626c6520696e20726571756573742f726573706f6e7365206d6f64652c20652e672e20415753204c616d626461292c20756e6c657373207468652073746174652076616c756520697320617661696c61626c6520696e207468652065616765722073746174652073656e7420627920526573746174652e
+
+# tests::ephemeral_state_get::failures::input_closed_while_in_flight_errors_instead_of_suspending
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+close
+= ok
+> -
+await 17
+= E500 The input stream was closed while waiting for the result of a get state not recorded in the journal. Getting state without recording it in the journal requires a bidirectional stream between Restate and the service (not available in request/response mode, e.g. AWS Lambda), unless the state value is available in the eager state sent by Restate.
+> 000200000000015f08f40312d90254686520696e7075742073747265616d2077617320636c6f736564207768696c652077616974696e6720666f722074686520726573756c74206f66206120676574207374617465206e6f74207265636f7264656420696e20746865206a6f75726e616c2e2047657474696e6720737461746520776974686f7574207265636f7264696e6720697420696e20746865206a6f75726e616c2072657175697265732061206269646972656374696f6e616c2073747265616d206265747765656e205265737461746520616e6420746865207365727669636520286e6f7420617661696c61626c6520696e20726571756573742f726573706f6e7365206d6f64652c20652e672e20415753204c616d626461292c20756e6c657373207468652073746174652076616c756520697320617661696c61626c6520696e207468652065616765722073746174652073656e7420627920526573746174652e
+
+# tests::ephemeral_state_get::failures::notification_after_closed_is_ignored
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+out s:646f6e65 0
+= ok
+> 040100000000000872060a04646f6e65
+end
+= ok
+> 0003000000000000
+in 030000000000000f08012a0b0a094672616e636573636f
+= t
+> -
+ready
+= E598 State machine was closed when invoking 'IsReadyToExecute'
+> -
+
+# tests::ephemeral_state_get::failures::notification_with_unknown_id_is_ignored
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+in 030000000000000d08632a090a07556e6b6e6f776e
+= t
+> -
+await 17
+= wait tt
+> -
+in 030000000000000f08012a0b0a094672616e636573636f
+= t
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+
+# tests::ephemeral_state_get::failures::notification_without_result
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+in 03000000000000020801
+= t
+> 000200000000004a08bb041245556e657870656374656420656d70747920726573756c742076617269616e7420666f722067657420737461746520657068656d6572616c206e6f74696669636174696f6e2e
+await 17
+= E571 Unexpected empty result variant for get state ephemeral notification.
+> -
+
+# tests::ephemeral_state_get::local::after_clear_all
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+clearall -
+= ok
+> 0405000000000000
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget UNKNOWN
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= void
+> -
+etake 1
+= none
+> -
+
+# tests::ephemeral_state_get::local::after_replayed_set_state
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04030000000000140a0553544154451a0b0a094672616e636573636f
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+set STATE 4672616e636573636f - 0
+= ok
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+
+# tests::ephemeral_state_get::local::after_set_and_clear
+new 9 5 1 1 2 0
+in 00000000000000160a033132331203313233180122060a01421201622801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+set A 61 - 0
+= ok
+> 04030000000000080a01411a030a0161
+clear B -
+= ok
+> 04040000000000030a0142
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget A
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:61
+> -
+etake 1
+= none
+> -
+eget B
+= e2
+> -
+await 17
+= eph 2
+> -
+etake 2
+= void
+> -
+etake 2
+= none
+> -
+
+# tests::ephemeral_state_get::local::complete_eager_state
+new 9 5 1 1 2 0
+in 00000000000000200a033132331203313233180122120a05535441544512094672616e636573636f
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+eget OTHER
+= e2
+> -
+await 17
+= eph 2
+> -
+etake 2
+= void
+> -
+etake 2
+= none
+> -
+
+# tests::ephemeral_state_get::local::partial_eager_state_with_key
+new 9 5 1 1 2 0
+in 00000000000000220a033132331203313233180122120a05535441544512094672616e636573636f2801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+
+# tests::ephemeral_state_get::local::served_with_closed_input
+new 9 5 1 1 2 0
+in 00000000000000220a033132331203313233180122120a05535441544512094672616e636573636f2801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+
+# tests::ephemeral_state_get::remote::does_not_affect_replay_of_the_run
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000115801620d70726f6a6563743a5354415445
+= t
+> -
+in 801100000000000708012a030a0139
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 t
+> -
+await 17
+= any
+> -
+take 17
+= s:39
+> -
+out s:39 0
+= ok
+> 040100000000000572030a0139
+end
+= ok
+> 0003000000000000
+
+# tests::ephemeral_state_get::remote::get_state_then_propose_projection
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+etake 1
+= none
+> -
+await 17
+= wait tt
+> -
+in 030000000000000f08012a0b0a094672616e636573636f
+= t
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:4672616e636573636f
+> -
+etake 1
+= none
+> -
+prop 17 s:39 - inf -
+= ok
+> 00058000000000050801720139
+in 00070000000000020801
+= t
+> -
+await 17
+= any
+> -
+take 17
+= s:39
+> -
+out s:39 0
+= ok
+> 040100000000000572030a0139
+end
+= ok
+> 0003000000000000
+
+# tests::ephemeral_state_get::remote::takes_precedence_and_ids_are_independent_of_completion_ids
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+get A - 0
+= h17
+> 04020000000000050a01415801
+eget B
+= e1
+> 02000000000000050801120142
+get C - 0
+= h18
+> 04020000000000050a01435802
+eget D
+= e2
+> 02000000000000050802120144
+in 800200000000000708012a030a0161
+= t
+> -
+in 030000000000000708022a030a0164
+= t
+> -
+in 030000000000000708012a030a0162
+= t
+> -
+await 17
+= eph 1
+> -
+etake 1
+= s:62
+> -
+await 17
+= eph 2
+> -
+etake 2
+= s:64
+> -
+await 17
+= any
+> -
+take 17
+= s:61
+> -
+done 18
+= f
+> -
+
+# tests::ephemeral_state_get::remote::void_notification
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run projectSTATE
+= r17 f
+> 04110000000000115801620d70726f6a6563743a5354415445
+await 17
+= run 17
+> -
+eget STATE
+= e1
+> 0200000000000009080112055354415445
+in 030000000000000408012200
+= t
+> -
+await 17
+= eph 1
+> -
+etake 1
+= void
+> -
+etake 1
+= none
+> -
+
+# tests::failures::explicit_error_notification
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+fail 500 my-error 0 '' 10000 next:call:-
+= ok
+> 000200000000001508f40312086d792d6572726f722001308d0840904e
+
+# tests::failures::got_closed_stream_before_end_of_replay
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331802
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> 000200000000004e08bb04124954686520696e7075742077617320636c6f736564207768696c65207374696c6c2077616974696e6720746f207265636569766520616c6c206a6f75726e616c20746f207265706c6179
+ready
+= E571 The input was closed while still waiting to receive all journal to replay
+> -
+
+# tests::failures::journal_mismatch::add_await_awakeable_after_progress_was_made
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 800c00000000000408022200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\n'await' could not be replayed. This usually means the code was mutated adding an 'await' without registering a new service revision.\nNotifications awaited on this await point:\n - Awakeable sign_1MTIzAAAAEQ\n - Cancellation
+> 000200000000015a08ba0412d402466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a2761776169742720636f756c64206e6f74206265207265706c617965642e205468697320757375616c6c79206d65616e732074686520636f646520776173206d75746174656420616464696e6720616e202761776169742720776974686f7574207265676973746572696e672061206e65772073657276696365207265766973696f6e2e0a4e6f74696669636174696f6e732061776169746564206f6e207468697320617761697420706f696e743a0a202d204177616b6561626c65207369676e5f314d54497a4141414145510a202d2043616e63656c6c6174696f6e
+
+# tests::failures::journal_mismatch::add_await_run_after_progress_was_made
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 800c00000000000408022200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+await 17
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\n'await' could not be replayed. This usually means the code was mutated adding an 'await' without registering a new service revision.\nNotifications awaited on this await point:\n - run [my-side-effect]\n - Cancellation
+> 000200000000016908ba0412ce02466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a2761776169742720636f756c64206e6f74206265207265706c617965642e205468697320757375616c6c79206d65616e732074686520636f646520776173206d75746174656420616464696e6720616e202761776169742720776974686f7574207265676973746572696e672061206e65772073657276696365207265766973696f6e2e0a4e6f74696669636174696f6e732061776169746564206f6e207468697320617761697420706f696e743a0a202d2072756e205b6d792d736964652d6566666563745d0a202d2043616e63656c6c6174696f6e20012a0e6d792d736964652d656666656374309108
+
+# tests::failures::journal_mismatch::add_await_sleep_after_progress_was_made
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040c0000000000025801
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 800c00000000000408022200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+sleep 0 ''
+= h17
+> -
+await 17
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\n'await' could not be replayed. This usually means the code was mutated adding an 'await' without registering a new service revision.\nNotifications awaited on this await point:\n - completion id 1\n - Cancellation
+> 000200000000014f08ba0412c902466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a2761776169742720636f756c64206e6f74206265207265706c617965642e205468697320757375616c6c79206d65616e732074686520636f646520776173206d75746174656420616464696e6720616e202761776169742720776974686f7574207265676973746572696e672061206e65772073657276696365207265766973696f6e2e0a4e6f74696669636174696f6e732061776169746564206f6e207468697320617761697420706f696e743a0a202d20636f6d706c6574696f6e20696420310a202d2043616e63656c6c6174696f6e
+
+# tests::failures::journal_mismatch::call_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040d0000000000210a0767726565746572120567726565741a033132332a066d792d6b657950015802
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call greeter greet my-key - - - 0 - 343536 - 1
+= c17 18
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::command_type_mismatch_names_recorded_and_attempted_commands
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+out s:646f6e65 0
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\nThis typically happens when some parts of the code are non-deterministic.\n - The previous execution ran and recorded the following: 'run' (index '1')\n - The current execution attempts to perform the following: 'handler return'
+> 000200000000016408ba0412d902466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a54686973207479706963616c6c792068617070656e73207768656e20736f6d65207061727473206f662074686520636f646520617265206e6f6e2d64657465726d696e69737469632e0a202d205468652070726576696f757320657865637574696f6e2072616e20616e64207265636f726465642074686520666f6c6c6f77696e673a202772756e272028696e64657820273127290a202d205468652063757272656e7420657865637574696f6e20617474656d70747320746f20706572666f726d2074686520666f6c6c6f77696e673a202768616e646c65722072657475726e272001308108
+
+# tests::failures::journal_mismatch::complete_awakeable_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04140000000000100a0761776b2d31323312050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awkdone awk-123 s:343536 1
+= ok
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::complete_promise_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040b0000000000120a076d792d70726f6d12050a033132335801
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+pdone my-prom s:343536 1
+= h17
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::disable_non_deterministic_payload_checks_on_vm
+new 9 5 0 1 2 0
+in 000000000000001c0a0331323312033132331805220c0a05535441544512033435362801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040e00000000001f0a0767726565746572120567726565741a0331323332066d792d6b65795001
+= t
+> -
+in 040d0000000000210a0767726565746572120567726565741a033132332a066d792d6b657950025803
+= t
+> -
+in 040300000000000f0a066d792d6b65791a050a03313233
+= t
+> -
+in 040700000000000e0a05535441544572050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send greeter greet my-key - - - 0 - 343536 - 0 -
+= h17
+> -
+call greeter greet my-key - - - 0 - 343536 - 0
+= c18 19
+> -
+set my-key 343536 - 0
+= ok
+> -
+get STATE - 0
+= h20
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::get_eager_state_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000001b0a0331323312033132331802220d0a066d792d6b65791203343536
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040700000000000f0a066d792d6b657972050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+get my-key - 1
+= h17
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::get_lazy_state_mismatch
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040200000000000a0a066d792d6b65795801
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+get another-key - 0
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\nThis typically happens when some parts of the code are non-deterministic.\n- The mismatch happened while executing 'get state' (index '1')\n- Difference:\n   key: 'my-key' != 'another-key'
+> 000200000000013b08ba0412b002466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a54686973207479706963616c6c792068617070656e73207768656e20736f6d65207061727473206f662074686520636f646520617265206e6f6e2d64657465726d696e69737469632e0a2d20546865206d69736d617463682068617070656e6564207768696c6520657865637574696e672027676574207374617465272028696e64657820273127290a2d20446966666572656e63653a0a2020206b65793a20276d792d6b65792720213d2027616e6f746865722d6b6579272001308208
+
+# tests::failures::journal_mismatch::one_way_call_mismatch
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040e00000000001f0a0767726565746572120567726565741a0331323332066d792d6b65795001
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send greeter greet my-key - - - 0 - 343536 - 0 -
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\nThis typically happens when some parts of the code are non-deterministic.\n- The mismatch happened while executing 'one way call/send' (index '1')\n- Difference:\n   parameter: '123' != '456'
+> 000200000000013e08ba0412b302466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a54686973207479706963616c6c792068617070656e73207768656e20736f6d65207061727473206f662074686520636f646520617265206e6f6e2d64657465726d696e69737469632e0a2d20546865206d69736d617463682068617070656e6564207768696c6520657865637574696e6720276f6e65207761792063616c6c2f73656e64272028696e64657820273127290a2d20446966666572656e63653a0a202020706172616d657465723a20273132332720213d2027343536272001308e08
+
+# tests::failures::journal_mismatch::one_way_call_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040e00000000001f0a0767726565746572120567726565741a0331323332066d792d6b65795001
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+send greeter greet my-key - - - 0 - 343536 - 1 -
+= h17
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::set_state_mismatch
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04030000000000140a066d792d6b65791a0a0a086d792d76616c7565
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+set my-key 616e6f746865722d76616c7565 - 0
+= E570 Found a mismatch between the code paths taken during the previous execution and the paths taken during this execution.\nThis typically happens when some parts of the code are non-deterministic.\n- The mismatch happened while executing 'set state' (index '1')\n- Difference:\n   value: 'my-value' != 'another-value'
+> 000200000000014108ba0412b602466f756e642061206d69736d61746368206265747765656e2074686520636f64652070617468732074616b656e20647572696e67207468652070726576696f757320657865637574696f6e20616e64207468652070617468732074616b656e20647572696e67207468697320657865637574696f6e2e0a54686973207479706963616c6c792068617070656e73207768656e20736f6d65207061727473206f662074686520636f646520617265206e6f6e2d64657465726d696e69737469632e0a2d20546865206d69736d617463682068617070656e6564207768696c6520657865637574696e672027736574207374617465272028696e64657820273127290a2d20446966666572656e63653a0a20202076616c75653a20276d792d76616c75652720213d2027616e6f746865722d76616c7565272001308308
+
+# tests::failures::journal_mismatch::set_state_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040300000000000f0a066d792d6b65791a050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+set my-key 343536 - 1
+= ok
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::journal_mismatch::write_output_with_unstable_payload
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040100000000000772050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+out s:343536 1
+= ok
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::failures::notify_error_with_should_pause
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+fail 500 pleasepause 1 '' - -
+= ok
+> 000200000000001308f403120c706c656173652070617573654801
+
+# tests::implicit_cancellation::call_then_cancel
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 800e00000000000a08018201056d792d6964
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 18
+= cancel
+> 041000000000000b0a056d792d696410012200
+end
+= ok
+> 0003000000000000
+
+# tests::implicit_cancellation::call_then_cancel_without_invocation_id
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 18
+= E599 Suspended invocation
+> 000100000000000722050a01012801
+
+# tests::implicit_cancellation::call_then_get_invocation_id_then_cancel
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 800e00000000000a08018201056d792d6964
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 17
+= any
+> -
+take 17
+= id:my-id
+> -
+await 18
+= cancel
+> 041000000000000b0a056d792d696410012200
+end
+= ok
+> 0003000000000000
+
+# tests::implicit_cancellation::call_then_then_cancel_disabling_children_cancellation
+new 9 6 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 18
+= cancel
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::implicit_cancellation::disabled_implicit_cancellation
+new 9 0 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> 040d0000000000160a054d7953766312094d7948616e646c657250015802
+await 18
+= E599 Suspended invocation
+> 000100000000000722050a01022801
+
+# tests::implicit_cancellation::replay_while_cancelling
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318072801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040d0000000000160a054d7953766312094d7948616e646c657250015802
+= t
+> -
+in 800e00000000000c08018201076d792d69642d31
+= t
+> -
+in 040d0000000000160a054d7953766312094d7948616e646c657250035804
+= t
+> -
+in 800e00000000000c08038201076d792d69642d32
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in 041000000000000d0a076d792d69642d3110012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c17 18
+> -
+call MySvc MyHandler - - - - 0 - - - 0
+= c19 20
+> -
+await F(18,20)
+= cancel
+> 041000000000000d0a076d792d69642d3210012200
+end
+= ok
+> 0003000000000000
+
+# tests::implicit_cancellation::saga_compensation_call_is_not_cancelled
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 800e00000000001a0801820115726573657276652d696e766f636174696f6e2d6964
+= t
+> -
+in 800d00000000000e08022a0a0a087265736572766564
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+call Inventory reserve - - - - 0 - 666c69676874 - 0
+= c17 18
+> 040d0000000000200a09496e76656e746f72791207726573657276651a06666c6967687450015802
+await 18
+= any
+> -
+take 18
+= s:7265736572766564
+> -
+sleep 60000 ''
+= h19
+> 040c00000000000608e0d4035803
+in fbff00000000000410012200
+= t
+> -
+await 19
+= cancel
+> 041000000000001b0a15726573657276652d696e766f636174696f6e2d696410012200
+call Inventory unreserve - - - - 0 - 666c69676874 - 0
+= c20 21
+> 040d0000000000220a09496e76656e746f72791209756e726573657276651a06666c6967687450045805
+await 21
+= wait tf
+> 000600000000000a0a080a01051201012801
+in 800e00000000001c0804820117756e726573657276652d696e766f636174696f6e2d6964
+= t
+> -
+in 800d00000000001008052a0c0a0a756e7265736572766564
+= t
+> -
+close
+= ok
+> -
+await 21
+= any
+> -
+take 21
+= s:756e7265736572766564
+> -
+out s:756e7265736572766564 0
+= ok
+> 040100000000000e720c0a0a756e7265736572766564
+end
+= ok
+> 0003000000000000
+
+# tests::input_output::echo
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+out s:6d792d64617461 0
+= ok
+> 040100000000000b72090a076d792d64617461
+end
+= ok
+> 0003000000000000
+
+# tests::input_output::headers
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 04000000000000280a170a0b782d6d792d68656164657212086d792d76616c7565720d0a0b6f746865722d76616c7565
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [x-my-header=my-value] 6f746865722d76616c7565 None None None
+> -
+out s:- 0
+= ok
+> 04010000000000027200
+end
+= ok
+> 0003000000000000
+
+# tests::input_output::notify_input_should_return_false_on_partial_messages
+new 9 5 1 1 2 0
+in 0000
+= f
+> -
+in 00000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+
+# tests::input_output::replay_output_too
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331802
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 040100000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+out s:6d792d64617461 0
+= ok
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::input_output::start_message_v7_fields_surface_on_input
+new 9 5 1 1 2 0
+in 00000000000000270a0331323312033132331801520874656e616e742d615a07757365722d343262066964656d2d37
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 Some("tenant-a") Some("user-42") Some("idem-7")
+> -
+out s:- 0
+= ok
+> 04010000000000027200
+end
+= ok
+> 0003000000000000
+
+# tests::promise::complete_promise::reject_promise_fails
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800b00000000001d0801321908f403121463616e6e6f742077726974652070726f6d697365
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pdone my-prom f:500:myfailure 0
+= h17
+> 040b00000000001c0a076d792d70726f6d1a0f08f403120a6d79206661696c7572655801
+await 17
+= any
+> -
+take 17
+= f:500:cannot write promise
+> -
+out s:66616c7365 0
+= ok
+> 040100000000000972070a0566616c7365
+end
+= ok
+> 0003000000000000
+
+# tests::promise::complete_promise::reject_promise_succeeds
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800b00000000000408012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pdone my-prom f:500:myfailure 0
+= h17
+> 040b00000000001c0a076d792d70726f6d1a0f08f403120a6d79206661696c7572655801
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:74727565 0
+= ok
+> 040100000000000872060a0474727565
+end
+= ok
+> 0003000000000000
+
+# tests::promise::complete_promise::resolve_promise_fails
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800b00000000001d0801321908f403121463616e6e6f742077726974652070726f6d697365
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pdone my-prom s:6d792076616c 0
+= h17
+> 040b0000000000150a076d792d70726f6d12080a066d792076616c5801
+await 17
+= any
+> -
+take 17
+= f:500:cannot write promise
+> -
+out s:66616c7365 0
+= ok
+> 040100000000000972070a0566616c7365
+end
+= ok
+> 0003000000000000
+
+# tests::promise::complete_promise::resolve_promise_succeeds
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800b00000000000408012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pdone my-prom s:6d792076616c 0
+= h17
+> 040b0000000000150a076d792d70726f6d12080a066d792076616c5801
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:74727565 0
+= ok
+> 040100000000000872060a0474727565
+end
+= ok
+> 0003000000000000
+
+# tests::promise::get_promise::completed_with_failure
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 80090000000000100801320c08f40312076d796572726f72
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pget my-prom
+= h17
+> 040900000000000b0a076d792d70726f6d5801
+await 17
+= any
+> -
+take 17
+= f:500:myerror
+> -
+out f:500:myerror 0
+= ok
+> 040100000000000e7a0c08f40312076d796572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::promise::get_promise::completed_with_success
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800900000000001008012a0c0a0a226d792076616c756522
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+pget my-prom
+= h17
+> 040900000000000b0a076d792d70726f6d5801
+await 17
+= any
+> -
+take 17
+= s:226d792076616c756522
+> -
+out s:226d792076616c756522 0
+= ok
+> 040100000000000e720c0a0a226d792076616c756522
+end
+= ok
+> 0003000000000000
+
+# tests::promise::peek_promise::completed_with_failure
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800a0000000000100801320c08f40312076d796572726f72
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+ppeek my-prom
+= h17
+> 040a00000000000b0a076d792d70726f6d5801
+await 17
+= any
+> -
+take 17
+= f:500:myerror
+> -
+out f:500:myerror 0
+= ok
+> 040100000000000e7a0c08f40312076d796572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::promise::peek_promise::completed_with_null
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800a00000000000408012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+ppeek my-prom
+= h17
+> 040a00000000000b0a076d792d70726f6d5801
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:6e756c6c 0
+= ok
+> 040100000000000872060a046e756c6c
+end
+= ok
+> 0003000000000000
+
+# tests::promise::peek_promise::completed_with_success
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 800a00000000001008012a0c0a0a226d792076616c756522
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+ppeek my-prom
+= h17
+> 040a00000000000b0a076d792d70726f6d5801
+await 17
+= any
+> -
+take 17
+= s:226d792076616c756522
+> -
+out s:226d792076616c756522 0
+= ok
+> 040100000000000e720c0a0a226d792076616c756522
+end
+= ok
+> 0003000000000000
+
+# tests::run::enter_then_notify_error
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+fail 500 my-error 0 my-error-description - -
+= ok
+> 000200000000002308f40312086d792d6572726f721a146d792d6572726f722d6465736372697074696f6e
+
+# tests::run::enter_then_notify_input_closed_then_propose_completion
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+close
+= ok
+> -
+await 17
+= wait ft
+> -
+prop 17 s:313233 - inf -
+= ok
+> 000580000000000708017203313233
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+
+# tests::run::enter_then_propose_completion_then_suspend
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+await 17
+= wait tt
+> -
+prop 17 s:313233 - inf -
+= ok
+> 000580000000000708017203313233
+await 17
+= wait tf
+> -
+close
+= ok
+> -
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+
+# tests::run::replay_with_completion
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+in 801100000000000908012a050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 t
+> -
+await 17
+= any
+> -
+take 17
+= s:313233
+> -
+out s:313233 0
+= ok
+> 040100000000000772050a03313233
+end
+= ok
+> 0003000000000000
+
+# tests::run::replay_with_completion_followed_by_another_command_is_replayed
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 801100000000000908012a050a03313233
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 t
+> -
+sleep 0 ''
+= h18
+> -
+await 17
+= any
+> -
+take 17
+= s:313233
+> -
+out s:313233 0
+= ok
+> 040100000000000772050a03313233
+end
+= ok
+> 0003000000000000
+
+# tests::run::replay_without_completion
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+await 17
+= run 17
+> -
+prop 17 s:313233 - inf -
+= ok
+> 000580000000000708017203313233
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+
+# tests::run::replay_without_completion_with_any
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318052801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+in 040c0000000000025802
+= t
+> -
+in 040c0000000000025803
+= t
+> -
+in 800c00000000000408022200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+sleep 0 ''
+= h18
+> -
+await F(17,18)
+= any
+> -
+sleep 0 ''
+= h19
+> -
+await F(17,19)
+= run 17
+> -
+prop 17 s:313233 - inf -
+= ok
+> 000580000000000708017203313233
+await F(17,19)
+= E599 Suspended invocation
+> 000100000000000f220d12010122060a02010328012801
+
+# tests::run::retry_policy::exit_with_retryable_error_exponential_millis_do_not_wrap_to_zero
+new 9 5 1 1 2 0
+in 00000000000000100a03313233120331323318022801383e
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 exp:1000:8:-:-:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003c08f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840ffffffffffffffffff01
+
+# tests::run::retry_policy::exit_with_retryable_error_exponential_overflow_saturates
+new 9 5 1 1 2 0
+in 00000000000000100a033132331203313233180228013846
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 exp:1000:8:-:-:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003c08f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840ffffffffffffffffff01
+
+# tests::run::retry_policy::exit_with_retryable_error_exponential_pause_on_max_attempts
+new 9 5 1 1 2 0
+in 00000000000000110a0331323312033132331802280140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:0:-:1 my-stacktrace
+= E500 my-error
+> 000200000000003308f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d6566666563743091084801
+
+# tests::run::retry_policy::exit_with_retryable_error_fixed_delay_pause_on_max_attempts
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380940e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 fix:1000:10:-:1 my-stacktrace
+= E500 my-error
+> 000200000000003308f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d6566666563743091084801
+
+# tests::run::retry_policy::exit_with_retryable_error_fixed_delay_pause_on_max_duration
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 fix:1000:-:2000:1 my-stacktrace
+= E500 my-error
+> 000200000000003308f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d6566666563743091084801
+
+# tests::run::retry_policy::exit_with_retryable_error_no_retry_policy
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 inf my-stacktrace
+= E500 my-error
+> 000200000000003108f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d656666656374309108
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_duration
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:-:1000:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_exhausted_max_attempts
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380940e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 fix:1000:10:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_exhausted_max_attempts_0
+new 9 5 1 1 2 0
+in 00000000000000110a0331323312033132331802280140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:0:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_exhausted_max_attempts_1
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:0:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_exhausted_max_duration
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 fix:1000:-:2000:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_exhausted_propagates_code_and_metadata
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+prop 17 e:503:my-error:source:run-closure:attempt:last 10 exp:10:8:-:1:-:0 my-stacktrace
+= ok
+> 000580000000003908017a3508f70312086d792d6572726f721a150a06736f75726365120b72756e2d636c6f737572651a0f0a07617474656d707412046c617374
+in 80110000000000390801323508f70312086d792d6572726f721a150a06736f75726365120b72756e2d636c6f737572651a0f0a07617474656d707412046c617374
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:503:my-error:source:run-closure:attempt:last
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_fixed
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 fix:1000:-:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003408f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840e807
+
+# tests::run::retry_policy::exit_with_retryable_error_retry_policy_none
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 none my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::exit_with_retryable_error_saturates_out_of_bounds_next_retry_delay
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 fix:18446744073709551615999:-:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003c08f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840ffffffffffffffffff01
+
+# tests::run::retry_policy::retry_info_is_zero_when_entry_is_the_one_after_the_first_new_entry
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318012801380a40904e
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+sleep 100000 ''
+= h17
+> 040c00000000000608a08d065801
+run my-side-effect
+= r18 f
+> 04110000000000125802620e6d792d736964652d656666656374
+prop 18 e:500:my-error 99 fix:1000:2:100:0 ''
+= E500 my-error
+> 000200000000002508f40312086d792d6572726f7220022a0e6d792d736964652d65666665637430910840e807
+
+# tests::run::retry_policy::should_continue_retrying_with_retry_count_and_max_attempts::case_1
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318022801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 exp:1000:4:-:2:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003408f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840e807
+
+# tests::run::retry_policy::should_continue_retrying_with_retry_count_and_max_attempts::case_2
+new 9 5 1 1 2 0
+in 00000000000000100a033132331203313233180228013801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 exp:1000:4:-:3:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003408f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840e807
+
+# tests::run::retry_policy::should_continue_retrying_with_retry_count_and_max_attempts::case_3
+new 9 5 1 1 2 0
+in 00000000000000100a033132331203313233180228013863
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 0 exp:1000:4:-:101:-:0 my-stacktrace
+= E500 my-error
+> 000200000000003408f40312086d792d6572726f721a0d6d792d737461636b747261636520012a0e6d792d736964652d65666665637430910840e807
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_1
+new 9 5 1 1 2 0
+in 00000000000000110a0331323312033132331802280140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:0:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_2
+new 9 5 1 1 2 0
+in 00000000000000110a0331323312033132331802280140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:1:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_3
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380140e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:2:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_4
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380240e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:2:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_5
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380240e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:1:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_6
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801380240e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:0:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::retry_policy::should_stop_retrying_with_retry_count_and_max_attempts::case_7
+new 9 5 1 1 2 0
+in 00000000000000130a03313233120331323318022801386340e807
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> -
+prop 17 e:500:my-error 1000 exp:1000:4:-:100:-:0 my-stacktrace
+= ok
+> 000580000000001108017a0d08f40312086d792d6572726f72
+in 80110000000000110801320d08f40312086d792d6572726f72
+= t
+> -
+close
+= ok
+> -
+await 17
+= any
+> -
+take 17
+= f:500:my-error
+> -
+out f:500:my-error 0
+= ok
+> 040100000000000f7a0d08f40312086d792d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::v7_with_ack::ack_during_replay_is_unexpected
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331803
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in 04110000000000125801620e6d792d736964652d656666656374
+= t
+> -
+in 00070000000000020801
+= t
+> 000200000000006208bb04125d556e657870656374656420737461746520272257616974696e675265706c6179456e74726965732227207768656e20696e766f6b696e672027224e657750726f706f736552756e436f6d706c6574696f6e41636b4d6573736167652227
+
+# tests::run::v7_with_ack::ack_with_unknown_completion_id_errors
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+in 00070000000000020863
+= t
+> 000200000000007208bb04126d526563656976656420612072756e20636f6d706c6574696f6e2061636b20666f7220636f6d706c6574696f6e2069642039392c20627574207468652072656c617465642072756e20776173206e6f742070726f706f73656420647572696e67207468697320617474656d70742e
+
+# tests::run::v7_with_ack::awaiting_on_not_sent_when_resolvable_by_run_ack
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+sleep 1000 ''
+= h18
+> 040c00000000000508e8075802
+await R(17,18)
+= wait tf
+> 000600000000000f0a0d12010122060a02010228042801
+await F(17,18)
+= wait tf
+> -
+
+# tests::run::v7_with_ack::awaiting_on_sent_always_when_resolvable_by_run_ack
+new 9 5 1 0 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+sleep 1000 ''
+= h18
+> 040c00000000000508e8075802
+await R(17,18)
+= wait tf
+> 000600000000000f0a0d12010122060a02010228042801
+await F(17,18)
+= wait tf
+> 00060000000000110a0d12010122060a020102280128011001
+
+# tests::run::v7_with_ack::propose_then_receive_ack_completes_with_failure
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+prop 17 f:500:side-effect-error - inf -
+= ok
+> 000580000000001a08017a1608f4031211736964652d6566666563742d6572726f72
+in 00070000000000020801
+= t
+> -
+await 17
+= any
+> -
+take 17
+= f:500:side-effect-error
+> -
+out f:500:side-effect-error 0
+= ok
+> 04010000000000187a1608f4031211736964652d6566666563742d6572726f72
+end
+= ok
+> 0003000000000000
+
+# tests::run::v7_with_ack::propose_then_receive_ack_completes_with_success
+new 9 5 1 1 2 0
+in 000000000000000c0a0331323312033132331801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+run my-side-effect
+= r17 f
+> 04110000000000125801620e6d792d736964652d656666656374
+await 17
+= run 17
+> -
+prop 17 s:726573756c74 - inf -
+= ok
+> 000580000000000a08017206726573756c74
+await 17
+= wait tf
+> -
+in 00070000000000020801
+= t
+> -
+await 17
+= any
+> -
+take 17
+= s:726573756c74
+> -
+out s:726573756c74 0
+= ok
+> 040100000000000a72080a06726573756c74
+end
+= ok
+> 0003000000000000
+
+# tests::signals::live_two_named_signals_while_awaiting_something_else
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+in fbff0000000000081a01612a030a0131
+= t
+> -
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+in fbff0000000000081a01612a030a0132
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:31
+> -
+sig a
+= h19
+> -
+await 19
+= any
+> -
+take 19
+= s:32
+> -
+
+# tests::signals::overwrite_live_two_named_signals_while_awaiting_something_else
+new 9 5 1 1 2 1
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+in fbff0000000000081a01612a030a0131
+= t
+> -
+await 17
+= wait tf
+> 00060000000000080a06120211012801
+in fbff0000000000081a01612a030a0132
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:32
+> -
+close
+= ok
+> -
+sig a
+= h19
+> -
+await 19
+= E599 Suspended invocation
+> 000100000000000a22081201011a01612801
+
+# tests::signals::overwrite_replay_awakeable_completed_twice_while_awaiting_something_else
+new 9 5 1 1 2 1
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000710112a030a0131
+= t
+> -
+in fbff00000000000710112a030a0132
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+await 18
+= any
+> -
+take 18
+= void
+> -
+await 17
+= any
+> -
+take 17
+= s:32
+> -
+
+# tests::signals::overwrite_replay_cancel_delivered_twice_while_awaiting_something_else
+new 9 0 1 1 2 1
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+await 1
+= any
+> -
+take 1
+= void
+> -
+await 1
+= E599 Suspended invocation
+> 000100000000000722051201012801
+
+# tests::signals::overwrite_replay_two_named_signals_then_await_directly
+new 9 5 1 1 2 1
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff0000000000081a01612a030a0131
+= t
+> -
+in fbff0000000000081a01612a030a0132
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+sig a
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= s:31
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:32
+> -
+
+# tests::signals::overwrite_replay_two_named_signals_while_awaiting_something_else
+new 9 5 1 1 2 1
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff0000000000081a01612a030a0131
+= t
+> -
+in fbff0000000000081a01612a030a0132
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:32
+> -
+sig a
+= h19
+> -
+await 19
+= E599 Suspended invocation
+> 000100000000000a22081201011a01612801
+
+# tests::signals::replay_awakeable_completed_twice_then_await_directly
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000710112a030a0131
+= t
+> -
+in fbff00000000000710112a030a0132
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= any
+> -
+take 17
+= s:31
+> -
+
+# tests::signals::replay_awakeable_completed_twice_while_awaiting_something_else
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000710112a030a0131
+= t
+> -
+in fbff00000000000710112a030a0132
+= t
+> -
+in fbff00000000000410122200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+await 18
+= any
+> -
+take 18
+= void
+> -
+await 17
+= any
+> -
+take 17
+= s:31
+> -
+
+# tests::signals::replay_cancel_delivered_twice_while_awaiting_something_else
+new 9 0 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+await 1
+= any
+> -
+take 1
+= void
+> -
+await 1
+= any
+> -
+take 1
+= void
+> -
+
+# tests::signals::replay_cancel_delivered_twice_with_implicit_cancellation
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410012200
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= cancel
+> -
+await 17
+= cancel
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+
+# tests::signals::replay_two_named_signals_then_await_directly
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318032801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff0000000000081a01612a030a0131
+= t
+> -
+in fbff0000000000081a01612a030a0132
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+sig a
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= s:31
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:32
+> -
+
+# tests::signals::replay_two_named_signals_while_awaiting_something_else
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318042801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+in fbff0000000000081a01612a030a0131
+= t
+> -
+in fbff0000000000081a01612a030a0132
+= t
+> -
+in fbff00000000000410112200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+sig a
+= h18
+> -
+await 18
+= any
+> -
+take 18
+= s:31
+> -
+sig a
+= h19
+> -
+await 19
+= any
+> -
+take 19
+= s:32
+> -
+
+# tests::sleep::sleep_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318032801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 040c000000000009088ef3ddd78b325801
+= t
+> -
+in 800c00000000000408012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+sleep 1000 ''
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:- 0
+= ok
+> 04010000000000027200
+end
+= ok
+> 0003000000000000
+
+# tests::sleep::sleep_still_sleeping
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 040c000000000009088ef3ddd78b325801
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+sleep 1000 ''
+= h17
+> -
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::sleep::sleep_suspends
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+sleep 1000 ''
+= h17
+> 040c00000000000508e8075801
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::sleep::sleep_with_out_of_bounds_duration_fails
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+sleep 18446744073709551615999 ''
+= E500 The provided duration for 'sleep duration' is out of bounds: TryFromIntError(PosOverflow)
+> 000200000000005e08f40312595468652070726f7669646564206475726174696f6e20666f722027736c656570206475726174696f6e27206973206f7574206f6620626f756e64733a2054727946726f6d496e744572726f7228506f734f766572666c6f7729
+
+# tests::state::eager::append_with_partial_state_on_the_first_get
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+set STATE 4672616e636573636f54696c6c - 0
+= ok
+> 04030000000000180a0553544154451a0f0a0d4672616e636573636f54696c6c
+get STATE - 0
+= h18
+> 04070000000000180a055354415445720f0a0d4672616e636573636f54696c6c
+await 18
+= any
+> -
+take 18
+= s:4672616e636573636f54696c6c
+> -
+out s:4672616e636573636f54696c6c 0
+= ok
+> 0401000000000011720f0a0d4672616e636573636f54696c6c
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::append_with_state_in_the_state_map
+new 9 5 1 1 2 0
+in 000000000000002e0a036162631203616263180122120a05535441544512094672616e636573636f2801320a6d792d67726565746572
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [my-greeter] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000140a055354415445720b0a094672616e636573636f
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+set STATE 4672616e636573636f54696c6c - 0
+= ok
+> 04030000000000180a0553544154451a0f0a0d4672616e636573636f54696c6c
+get STATE - 0
+= h18
+> 04070000000000180a055354415445720f0a0d4672616e636573636f54696c6c
+await 18
+= any
+> -
+take 18
+= s:4672616e636573636f54696c6c
+> -
+out s:4672616e636573636f54696c6c 0
+= ok
+> 0401000000000011720f0a0d4672616e636573636f54696c6c
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::consecutive_get_with_empty
+new 9 5 1 1 2 0
+in 000000000000000c0a0361626312036162631801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get key-0 - 0
+= h17
+> 04070000000000090a056b65792d306a00
+await 17
+= any
+> -
+take 17
+= void
+> -
+get key-0 - 0
+= h18
+> 04070000000000090a056b65792d306a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+out s:- 0
+= ok
+> 04010000000000027200
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::consecutive_get_with_empty_run_with_replay_of_the_first_get
+new 9 5 1 1 2 0
+in 000000000000000c0a0361626312036162631802
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 04070000000000090a056b65792d306a00
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get key-0 - 0
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+get key-0 - 0
+= h18
+> 04070000000000090a056b65792d306a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+out s:- 0
+= ok
+> 04010000000000027200
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_and_clear_state_with_partial_state_on_the_first_get
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+clear STATE -
+= ok
+> 04040000000000070a055354415445
+get STATE - 0
+= h18
+> 04070000000000090a0553544154456a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_and_clear_state_with_state_in_the_state_map
+new 9 5 1 1 2 0
+in 000000000000002e0a036162631203616263180122120a05535441544512094672616e636573636f2801320a6d792d67726565746572
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [my-greeter] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000140a055354415445720b0a094672616e636573636f
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+clear STATE -
+= ok
+> 04040000000000070a055354415445
+get STATE - 0
+= h18
+> 04070000000000090a0553544154456a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_clear_all_with_partial_state_on_the_first_get
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+clearall -
+= ok
+> 0405000000000000
+get STATE - 0
+= h18
+> 04070000000000090a0553544154456a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+get ANOTHER_STATE - 0
+= h19
+> 04070000000000110a0d414e4f544845525f53544154456a00
+await 19
+= any
+> -
+take 19
+= void
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_clear_all_with_state_in_the_state_map
+new 9 5 1 1 2 0
+in 000000000000004a0a036162631203616263180122120a05535441544512094672616e636573636f221a0a0d414e4f544845525f535441544512094672616e636573636f2801320a6d792d67726565746572
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [my-greeter] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000140a055354415445720b0a094672616e636573636f
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+clearall -
+= ok
+> 0405000000000000
+get STATE - 0
+= h18
+> 04070000000000090a0553544154456a00
+await 18
+= any
+> -
+take 18
+= void
+> -
+get ANOTHER_STATE - 0
+= h19
+> 04070000000000110a0d414e4f544845525f53544154456a00
+await 19
+= any
+> -
+take 19
+= void
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_empty_resume_with_partial_state
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 0400000000000000
+= t
+> -
+in 04070000000000090a0553544154456a00
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get STATE - 0
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:74727565 0
+= ok
+> 040100000000000872060a0474727565
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_empty_with_complete_state
+new 9 5 1 1 2 0
+in 000000000000000c0a0361626312036162631801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000090a0553544154456a00
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:74727565 0
+= ok
+> 040100000000000872060a0474727565
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_empty_with_partial_state
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::state::eager::get_with_complete_state
+new 9 5 1 1 2 0
+in 000000000000002c0a036162631203616263180122120a05535441544512094672616e636573636f320a6d792d67726565746572
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [my-greeter] [] - None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000140a055354415445720b0a094672616e636573636f
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_with_partial_state
+new 9 5 1 1 2 0
+in 000000000000002e0a036162631203616263180122120a05535441544512094672616e636573636f2801320a6d792d67726565746572
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [my-greeter] [] - None None None
+> -
+get STATE - 0
+= h17
+> 04070000000000140a055354415445720b0a094672616e636573636f
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::eager::get_with_partial_state_without_the_state_entry
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 0400000000000000
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] - None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::state::named_commands::replay_matches_the_name
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 040300000000000f0a01411a030a017862057365742d61
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+set A 78 set-a 0
+= ok
+> -
+end
+= ok
+> 0003000000000000
+
+# tests::state::named_commands::state_commands_carry_the_given_name
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get A get-a 0
+= h17
+> 040200000000000c0a0141580162056765742d61
+set A 78 set-a 0
+= ok
+> 040300000000000f0a01411a030a017862057365742d61
+clear A clear-a
+= ok
+> 040400000000000c0a01416207636c6561722d61
+clearall clear-all
+= ok
+> 040500000000000b6209636c6561722d616c6c
+keys keys
+= h18
+> 040800000000000862046b6579737200
+
+# tests::state::only_lazy_state::entry_already_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318032801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 04020000000000090a0553544154455801
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::only_lazy_state::entry_already_completed_empty
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318032801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 04020000000000090a0553544154455801
+= t
+> -
+in 800200000000000408012200
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= void
+> -
+out s:556e6b6e6f776e 0
+= ok
+> 040100000000000b72090a07556e6b6e6f776e
+end
+= ok
+> 0003000000000000
+
+# tests::state::only_lazy_state::entry_not_completed_on_replay
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 04020000000000090a0553544154455801
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> -
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::state::only_lazy_state::entry_on_replay_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 04020000000000090a0553544154455801
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::only_lazy_state::new_entry
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::state::only_lazy_state::new_entry_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 800200000000000f08012a0b0a094672616e636573636f
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+get STATE - 0
+= h17
+> 04020000000000090a0553544154455801
+await 17
+= any
+> -
+take 17
+= s:4672616e636573636f
+> -
+out s:4672616e636573636f 0
+= ok
+> 040100000000000d720b0a094672616e636573636f
+end
+= ok
+> 0003000000000000
+
+# tests::state::state_keys::entry_already_completed
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 040800000000001b72190a0d414e4f544845522d53544154450a084d592d5354415445
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+keys -
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= keys:ANOTHER-STATE,MY-STATE
+> -
+out s:414e4f544845522d53544154452c4d592d5354415445 0
+= ok
+> 040100000000001a72180a16414e4f544845522d53544154452c4d592d5354415445
+end
+= ok
+> 0003000000000000
+
+# tests::state::state_keys::entry_on_replay_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318022801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 04060000000000025801
+= t
+> -
+in 800600000000001e08018a01190a084d592d53544154450a0d414e4f544845522d5354415445
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+keys -
+= h17
+> -
+await 17
+= any
+> -
+take 17
+= keys:MY-STATE,ANOTHER-STATE
+> -
+out s:4d592d53544154452c414e4f544845522d5354415445 0
+= ok
+> 040100000000001a72180a164d592d53544154452c414e4f544845522d5354415445
+end
+= ok
+> 0003000000000000
+
+# tests::state::state_keys::new_entry
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+keys -
+= h17
+> 04060000000000025801
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+take 17
+= E598 State machine was closed when invoking 'TakeNotification'
+> -
+
+# tests::state::state_keys::new_entry_completed_later
+new 9 5 1 1 2 0
+in 000000000000000e0a03616263120361626318012801
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+in 800600000000001e08018a01190a084d592d53544154450a0d414e4f544845522d5354415445
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+keys -
+= h17
+> 04060000000000025801
+await 17
+= any
+> -
+take 17
+= keys:MY-STATE,ANOTHER-STATE
+> -
+out s:4d592d53544154452c414e4f544845522d5354415445 0
+= ok
+> 040100000000001a72180a164d592d53544154452c414e4f544845522d5354415445
+end
+= ok
+> 0003000000000000
+
+# tests::state::state_keys::new_entry_completed_with_eager_state
+new 9 5 1 1 2 0
+in 000000000000003a0a036162631203616263180122150a084d592d535441544512094672616e636573636f22150a0d414e4f544845522d5354415445120454696c6c
+= t
+> -
+in 040000000000000872060a0454696c6c
+= t
+> -
+close
+= ok
+> -
+ready
+= t
+> -
+input
+= abc 0 [] [] 54696c6c None None None
+> -
+keys -
+= h17
+> 040800000000001b72190a0d414e4f544845522d53544154450a084d592d5354415445
+await 17
+= any
+> -
+take 17
+= keys:ANOTHER-STATE,MY-STATE
+> -
+out s:414e4f544845522d53544154452c4d592d5354415445 0
+= ok
+> 040100000000001a72180a16414e4f544845522d53544154452c4d592d5354415445
+end
+= ok
+> 0003000000000000
+
+# tests::suspensions::await_many_notifications
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+sig abc
+= h18
+> -
+get Personaggio - 0
+= h19
+> 040200000000000f0a0b506572736f6e616767696f5801
+close
+= ok
+> -
+await F(17,18,19)
+= E599 Suspended invocation
+> 00010000000000162214120101220d0a01011201111a0361626328012801
+
+# tests::suspensions::trigger_suspension_with_correct_awakeable
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+take 18
+= none
+> -
+close
+= ok
+> -
+await 18
+= E599 Suspended invocation
+> 00010000000000082206120212012801
+
+# tests::suspensions::trigger_suspension_with_get_state
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+get Personaggio - 0
+= h17
+> 040200000000000f0a0b506572736f6e616767696f5801
+take 17
+= none
+> -
+close
+= ok
+> -
+await 17
+= E599 Suspended invocation
+> 000100000000000a22080a01011201012801
+
+# tests::suspensions::when_notify_completion_then_notify_await_point_then_notify_input_closed_then_no_suspension
+new 9 5 1 1 2 0
+in 000000000000000e0a03313233120331323318012801
+= t
+> -
+in 040000000000000b72090a076d792d64617461
+= t
+> -
+ready
+= t
+> -
+input
+= 123 0 [] [] 6d792d64617461 None None None
+> -
+awk
+= a17 sign_1MTIzAAAAEQ
+> -
+awk
+= a18 sign_1MTIzAAAAEg
+> -
+await F(17,18)
+= wait tf
+> 000600000000000f0a0d12010122061202111228012801
+in fbff00000000001010122a0c0a0a636f6d706c6574696f6e
+= t
+> -
+close
+= ok
+> -
+await F(17,18)
+= any
+> -
+done 18
+= t
+> -
+take 18
+= s:636f6d706c6574696f6e
+> -
+out s:636f6d706c6574696f6e 0
+= ok
+> 040100000000000e720c0a0a636f6d706c6574696f6e
+end
+= ok
+> 0003000000000000
+

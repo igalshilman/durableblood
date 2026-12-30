@@ -85,6 +85,7 @@ priv fn print_results(results: AsyncResults, mut out: str) {
         if ready.get_view(.Signal(raw)) is .Some(values) { out.push(" s$raw$values"); listed += 1 }
         if unacked_runs.get_view(raw) is .Some(value) { out.push(" u$raw$value"); listed += 1 }
     }
+    if ready.get_view(.NamedSignal("signal")) is .Some(values) { out.push(" n$values"); listed += 1 }
     assert listed == ready.len() + unacked_runs.len()
 }
 

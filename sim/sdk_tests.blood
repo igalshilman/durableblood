@@ -23,6 +23,8 @@ priv enum Op {
     /// Calls the handler of another program.
     Call { program: u8 }
     Awakeable
+    /// The next delivery of the only named signal there is.
+    Signal
     // These have no result.
     Send { program: u8 }
     Set { key: u8, value: u8 }
@@ -35,7 +37,7 @@ priv enum Op {
 }
 
 priv fn fills_slot(op: Op) -> bool {
-    match op { .Get { .. } | .Keys | .Sleep | .Run(_) | .Call { .. } | .Awakeable => true, _ => false }
+    match op { .Get { .. } | .Keys | .Sleep | .Run(_) | .Call { .. } | .Awakeable | .Signal => true, _ => false }
 }
 
 priv fn await_one(slot: u8) -> Op { .Await { how: .FirstCompleted, from: slot, to: slot + 1 } }
@@ -156,7 +158,7 @@ priv fn sdk_receives(mut attempt: Attempt) {
 priv fn sdk_ends_run(mut attempt: Attempt, slot: u8, plan: RunPlan, execution: u8) {
     if attempt.executing.find_index({ s => s == slot }) is .Some(i) { let _ = attempt.executing.try_remove(i) }
     let .Waiting(handle) = attempt.slots[slot.to_u64()] else { return }
-    let flaky: RunExitResult = .RetryableFailure { attempt_duration: Duration.from_millis(1), error: Error.new(500, "flaky") }
+    let flaky: RunExitResult = .RetryableFailure { attempt_duration: Duration.from_millis(1), error: Error.new(500, "flaky$execution") }
     // The value tells executions apart: a replay that sees another one would show.
     let done: RunExitResult = .Success(bytes_of("ran$execution"))
     provide { Tape } {
@@ -201,9 +203,10 @@ priv fn step_handler(mut attempt: Attempt, program: Vec<Op>, attempt_number: u32
         .Keys => .Some(attempt.vm.sys_state_get_keys()?),
         .Sleep => .Some(attempt.vm.sys_sleep(Duration.from_millis(1_000))?),
         .Run(_) => .Some(attempt.vm.sys_run("run${attempt.at}")?.handle),
-        .Call { program } => .Some(attempt.vm.sys_call(Target { service_name: "$program", handler_name: "handle" }, [program])?.result),
+        .Call { program: callee } => .Some(attempt.vm.sys_call(Target { service_name: "$callee", handler_name: "handle" }, [callee])?.result),
         .Awakeable => .Some(attempt.vm.sys_awakeable()?.handle),
-        .Send { program } => { let _ = attempt.vm.sys_send(Target { service_name: "$program", handler_name: "handle" }, [program])?; .None },
+        .Signal => .Some(attempt.vm.create_signal_handle("signal")?),
+        .Send { program: callee } => { let _ = attempt.vm.sys_send(Target { service_name: "$callee", handler_name: "handle" }, [callee])?; .None },
         .Set { key, value } => { attempt.vm.sys_state_set("k$key", bytes_of("v$value"))?; .None },
         .Clear { key } => { attempt.vm.sys_state_clear("k$key")?; .None },
         .ClearAll => { attempt.vm.sys_state_clear_all()?; .None },

@@ -6,6 +6,17 @@ priv fn absent(word: str) -> Option<str> {
     if word == "-" { .None } else if word == "''" { .Some("") } else { .Some(word.clone()) }
 }
 
+/// The words of a line. Inside of a word, U+E000 is a space, U+E001 a colon and U+E002 a new line.
+priv fn words(line: str) -> Vec<str> {
+    std.text.split(line, " ").map { word =>
+        let plain_word: str = std.text.replace(std.text.replace(word, "\u{E000}", " "), "\u{E002}", "\n")
+        // In a word of several parts, each part is unescaped once they are taken apart.
+        if plain_word.contains(":") { plain_word } else { unescape_colons(plain_word) }
+    }
+}
+
+priv fn unescape_colons(part: str) -> str { std.text.replace(part, "\u{E001}", ":") }
+
 priv fn label(word: str) -> str { absent(word) ?? "" }
 
 /// Zero when it isn't one: a corpus that can't be read shows as a difference.
@@ -28,10 +39,16 @@ priv fn after_kind(word: str) -> str {
 
 priv fn read_failure(text: str) -> TerminalFailure {
     let p: Vec<str> = std.text.split(text, ":")
+    let metadata: Vec<Metadata> = []
+    let at: u64 = 2
+    while at + 1 < p.len() {
+        metadata.push(Metadata { key: unescape_colons(p[at]), value: unescape_colons(p[at + 1]) })
+        at += 2
+    }
     TerminalFailure {
         code: number(p[0]).to_u16(),
-        message: p[1].clone(),
-        metadata: if p.len() > 2 { [Metadata { key: p[2].clone(), value: p[3].clone() }] } else { [] },
+        message: unescape_colons(p[1]),
+        metadata,
     }
 }
 
@@ -42,7 +59,14 @@ priv fn read_value(word: str) -> NonEmptyValue {
 priv fn read_options(word: str) -> PayloadOptions { PayloadOptions { unstable_serialization: word == "1" } }
 
 priv fn read_millis(word: str) -> Option<Duration> {
-    if word == "-" { .None } else { .Some(Duration.from_millis(number(word))) }
+    if word == "-" { return .None }
+    // Longer than 64 bits of milliseconds: whole seconds and the rest.
+    if word.len() > 20 {
+        let bytes: [u8] = word
+        let secs: u64 = number(std.text.from_utf8_lossy(bytes[0..word.len() - 3]))
+        return .Some(Duration.from_secs(secs).saturating_add(Duration.from_millis(number(std.text.from_utf8_lossy(bytes[word.len() - 3..word.len()])))))
+    }
+    .Some(Duration.from_millis(number(word)))
 }
 
 priv fn read_count(word: str) -> Option<u32> {
@@ -66,12 +90,35 @@ priv fn read_policy(word: str) -> RetryPolicy {
     }
 }
 
+/// `<key>=<value>`, separated by semicolons; without a value it is `v`.
+priv fn read_headers(word: str) -> Vec<Header> {
+    if word == "-" { return [] }
+    std.text.split(word, ";").map { one =>
+        let p: Vec<str> = std.text.splitn(one, "=", 2)
+        Header { key: p[0].clone(), value: if p.len() > 1 { unescape_colons(p[1]) } else { "v" } }
+    }
+}
+
+/// `last`, `next:<command>:<name>` or `at:<command>:<name>:<index>`.
+priv fn read_about(word: str) -> Option<CommandRelationship> {
+    if word == "-" { return .None }
+    if word == "last" { return .Some(.Last) }
+    let p: Vec<str> = std.text.split(word, ":")
+    let ty: CommandType = .Input
+    for id in 0..65_536 {
+        let known = try MessageHeader.unpack<MessageType>(pack_header(id.to_u16(), 0, 0))
+        if known is .Ok(header) && header.ty.command() is .Some(command) && "$command" == p[1] { ty = command }
+    }
+    if p[1] == "cancel invocation" { ty = .CancelInvocation }
+    .Some(if p[0] == "next" { .Next { ty, name: absent(p[2]) } } else { .Specific { index: small(p[3]), ty, name: absent(p[2]) } })
+}
+
 priv fn read_target(w: Vec<str>) -> Target {
     Target {
         service_name: w[1].clone(), handler_name: w[2].clone(), key: absent(w[3]), idempotency_key: absent(w[4]),
         r#scope: absent(w[5]), limit_key: absent(w[6]),
         affinity: if w[7] == "0" { .None } else if w[7] == "1" { .Preferred } else { .Required },
-        headers: if w[8] == "-" { [] } else { [Header { key: w[8].clone(), value: "v" }] },
+        headers: read_headers(w[8]),
     }
 }
 
@@ -110,7 +157,7 @@ priv fn read_future(text: [u8], mut at: u64) -> UnresolvedFuture {
 
 priv fn read_vm(w: Vec<str>) -> CoreVm fails { Error } {
     CoreVm.new(.Some("application/vnd.restate.invocation.v${w[1]}"), VmOptions {
-        implicit_cancellation: if w[2] == "0" { .Disabled } else { .Enabled { calls: w[2] != "2", one_way_calls: w[2] != "1" } },
+        implicit_cancellation: if w[2] == "0" { .Disabled } else { .Enabled { calls: number(w[2]) % 2 == 1, one_way_calls: number(w[2]) % 4 >= 2 } },
         check_payloads: w[3] == "1",
         awaiting_on_policy: if w[4] == "0" { .SendAlways } else if w[4] == "1" { .DontSendWhenExecutingRun } else { .DontSend },
         on_journal_mismatch: if w[5] == "0" { .Pause } else if w[5] == "1" { .FailTerminally } else { .FollowRetryPolicy },
@@ -170,7 +217,7 @@ priv fn call(mut vm: CoreVm, w: Vec<str>) -> str needs { Wire } fails { Error } 
         "clearall" => { vm.sys_state_clear_all(label(w[1]))?; "ok" },
         "eget" => "e${vm.ephemeral_state_get(w[1])?.raw}",
         "etake" => show_value(vm.take_ephemeral_notification(EphemeralId { raw: small(w[1]) })?),
-        "sleep" => "h${vm.sys_sleep(Duration.from_millis(number(w[1])), label(w[2]))?}",
+        "sleep" => "h${vm.sys_sleep(read_millis(w[1]) ?? Duration.zero(), label(w[2]))?}",
         "call" => {
             let c: CallHandle = vm.sys_call(read_target(w), unhex(w[9]), label(w[10]), read_options(w[11]))?
             "c${c.invocation_id} ${c.result}"
@@ -193,7 +240,9 @@ priv fn call(mut vm: CoreVm, w: Vec<str>) -> str needs { Wire } fails { Error } 
                 if w[2].starts_with("f:") { .TerminalFailure(failure) } else {
                     .RetryableFailure {
                         attempt_duration: Duration.from_millis(number(w[3])),
-                        error: Error { code: failure.code, message: failure.message.clone(), metadata: failure.metadata.clone() },
+                        error: Error { code: failure.code, message: failure.message.clone(), metadata: failure.metadata.clone(),
+                            stacktrace: if w.len() > 5 { unescape_colons(label(w[5])) } else { "" },
+                        },
                     }
                 }
             }
@@ -211,6 +260,13 @@ priv fn call(mut vm: CoreVm, w: Vec<str>) -> str needs { Wire } fails { Error } 
         },
         "take" => show_value(vm.take_notification(handle_of(w[1]))?),
         "done" => show_bit(vm.is_completed(handle_of(w[1]))),
+        "fail" => {
+            vm.notify_error(Error {
+                code: number(w[1]).to_u16(), message: unescape_colons(w[2]), stacktrace: unescape_colons(label(w[4])),
+                behavior: if w[3] == "1" { .Pause } else { .Retry }, next_retry_delay: read_millis(w[5]),
+            }, read_about(w[6]))
+            "ok"
+        },
         "err" => {
             let about: Option<CommandRelationship> = if w[4] == "last" { .Some(.Last) }
                 else if w[4] == "next" { .Some(.Next { ty: .Sleep, name: .Some("nap") }) }
@@ -266,7 +322,7 @@ priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs
         scripts += 1
         at += 1
         while at + 2 < lines.len() && !lines[at].is_empty() {
-            let outcome = try call(mut vm, std.text.split(lines[at], " "))
+            let outcome = try call(mut vm, words(lines[at]))
             let answer: str = match outcome {
                 .Ok(text) => text.clone(),
                 .Err(error) => "E${error.code} ${std.text.replace(error.message, "\n", "\\n")}",
@@ -287,14 +343,26 @@ priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs
     differences
 }
 
-test "answers and writes what the Rust VM does" {
-    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/differential.corpus")? }
-    let scripts: u64 = 0
+/// The first differences with `corpus`, and how many scripts there are.
+priv fn differences_with(corpus: str, mut scripts: u64) -> str fails { Error } {
     let calls: u64 = 0
     // `Wire.Buffer` closes with a VM's output: each script gets its own bytes from `Tape`.
     let differences: Vec<str> = provide { Tape } { compare(corpus, mut scripts, mut calls)? }
     for i in 0..differences.len() { if i < 12 { let _ = dbg("${differences[i]}") } }
-    let _ = dbg("$scripts scripts, $calls calls, ${differences.len()} differ")
-    assert scripts > 100
-    assert differences.is_empty()
+    std.text.join(differences, "\n")
+}
+
+test "answers and writes what the Rust VM does" {
+    let scripts: u64 = 0
+    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/differential.corpus")? }
+    assert differences_with(corpus, mut scripts)? == ""
+    assert scripts == 201
+}
+
+/// Every call the Rust tests of the VM make, recorded while they passed.
+test "passes the tests of the Rust VM" {
+    let scripts: u64 = 0
+    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/rust_tests.corpus")? }
+    assert differences_with(corpus, mut scripts)? == ""
+    assert scripts == 182
 }

@@ -15,23 +15,31 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 | | |
 |---|---|
-| `core/` | the vocabulary: types, errors, versions, retry policies |
+| `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
 | `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
 | `pb/` | generated from the protocol's schemas by `generate.sh` |
-| `tests/`, `differential/` | tests, and the generator of the corpus that compares with Rust |
+| `models/` | proofs over everything small: combinators, the lifecycle, framing, state |
+| `sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
+| `tests/`, `differential/` | what Rust does, recorded, and the recorders |
+| `mutants/` | bugs to plant in the VM, each of which a test has to catch |
 
 ## Checking it
 
     blood check && blood lint && blood test
+    mutants/run.py
 
 `tests/differential_tests.blood` repeats random attempts recorded from the Rust VM, and compares every
-answer and every byte. For another corpus, with sdk-shared-core checked out next to this repository:
+answer and every byte. It
+does the same with every call that the Rust crate's own tests make of the VM on protocol V9. To record
+them again, with sdk-shared-core checked out next to this repository:
 
     cd differential && cargo run --release -- <seed> <scripts> > ../tests/differential.corpus
+    differential/recorder/record.sh ../sdk-shared-core
 
 ## Where it differs from Rust
 
+- Protocol V9 only. A runtime that speaks an older version is refused with a 415.
 - After `clear(key)`, `sys_state_get_keys` no longer lists the key. Rust still does when it knows the
   whole state (`EagerState::get_keys`), which looks like a bug there. The generator avoids the case.
 - A second start message is an error; Rust starts over.

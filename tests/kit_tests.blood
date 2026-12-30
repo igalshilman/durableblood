@@ -82,3 +82,15 @@ priv layer Tape: Wire, Wire.Reader {
     fn take() -> Vec<u8> { outbox_take(outbox) }
     fn is_finished() -> bool { false }
 }
+
+test "an ack for a run nobody proposed fails the attempt" {
+    provide { Wire.Buffer } {
+        let vm = processing_vm()?
+        from_runtime(mut vm, restate.pb.ProposeRunCompletionAckMessage { completion_id: 5 })
+        let outcome = try vm.sys_end()
+        if outcome is .Err(error) { assert error.code == PROTOCOL_VIOLATION } else { assert false }
+        let out = written()?
+        let _: restate.pb.ErrorMessage = out.next()?
+        assert vm.state() == .Closed
+    }
+}

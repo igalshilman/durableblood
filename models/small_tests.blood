@@ -1,0 +1,122 @@
+/// The small parts of the VM, checked over all of their inputs where there are few enough, and
+/// against a naive version of themselves otherwise.
+namespace restate;
+
+test "every message type has one id, and headers survive packing" {
+    let known: u64 = 0
+    for raw in 0..65_536 {
+        let id: u16 = raw.to_u16()
+        let unpacked = try MessageHeader.unpack<MessageType>(pack_header(id, 0x8001, 4_294_967_295))
+        match unpacked {
+            .Ok(header) => {
+                assert header.ty.id() == id && header.flags == 0x8001 && header.length == 4_294_967_295
+                assert !(header.ty.is_command() && header.ty.is_notification())
+                known += 1
+            },
+            .Err(fault) => assert fault == .UnknownMessageType(id),
+        }
+    }
+    assert known > 50
+}
+
+/// The frames in `bytes`, pushed in chunks as long as `t` says.
+priv fn decode_in_chunks(mut t: std.Tape, bytes: Vec<u8>, frames: u64) -> Vec<str> {
+    let decoder: Decoder<MessageType> = Decoder { buffer: std.bytes.Bytes.new() }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end: u64 = at + t.uint_span(1, bytes.len() - at)
+        decoder.push(bytes.view_range(at, end))
+        at = end
+        for _ in 0..frames + 1 {
+            let next = try decoder.next()
+            if next is .Ok(.Some(raw)) { let one: str = ""; print_raw(raw, mut one); out.push(one) } else { break }
+        }
+    }
+    if decoder.has_partial_frame() { out.push("cut short") }
+    out
+}
+
+test "frames don't depend on the chunks they arrive in" {
+    verify.property(.{ name: "chunks", trials: 2_000 }) { mut t =>
+        let bytes: Vec<u8> = []
+        let expected: Vec<str> = []
+        let frames: u64 = t.pick(6)
+        for _ in 0..frames {
+            let command = restate.pb.SetStateCommandMessage { key: t.bytes(20), value: .Some(restate.pb.Value { content: t.bytes(40) }) }
+            let one: Vec<u8> = frame(command)
+            bytes.push_bytes(one.view_of())
+            expected.push(" ${MessageType.SetStateCommand.id()}:${std.enc.hex_str(one.view_range(8, one.len()))}")
+        }
+        decode_in_chunks(mut t, bytes, frames) == expected
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum StateOp { Set { key: u8, value: u8 }, Clear { key: u8 }, ClearAll }
+
+/// What is known of the state answers for the server: never wrong, and `.Unknown` only for a key
+/// the server didn't send and nobody touched.
+test "the state known to an attempt is the state of the server" {
+    verify.property(.{ name: "state", trials: 3_000 }) { mut t =>
+        let is_partial: bool = t.bool()
+        let known = EagerState.new(is_partial)
+        let server: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new()
+        let touched: Vec<str> = []
+        let was_cleared: bool = false
+        for k in 0..4 {
+            if !t.bool() { continue }
+            let _ = server.insert("k$k", [k.to_u8()])
+            // The server may leave out a key only if it says so.
+            if !is_partial || t.bool() { known.set("k$k", [k.to_u8()]); touched.push("k$k") }
+        }
+        for _ in 0..t.pick(8) {
+            let key: str = "k${t.pick(4)}"
+            match t.pick(5) {
+                0 => { known.clear_all(); server.clear(); was_cleared = true },
+                1 | 2 => { known.clear(key); let _ = server.remove(key); touched.push(key) },
+                _ => { let value: u8 = t.pick(9).to_u8(); known.set(key, [value]); let _ = server.insert(key.clone(), [value]); touched.push(key) },
+            }
+        }
+        let holds: bool = true
+        for k in 0..4 {
+            let key: str = "k$k"
+            let agrees: bool = match known.get(key) {
+                .Unknown => is_partial && !was_cleared && !touched.contains(key),
+                .Empty => !server.contains(key),
+                .Value(value) => server.get_cloned(key) == .Some(value.clone()),
+            }
+            if !agrees { holds = false }
+        }
+        let keys: Vec<str> = []
+        server.for_each { key, _value => keys.push(key.clone()) }
+        match known.keys() {
+            .Some(listed) => holds && listed == keys,
+            .None => holds && is_partial && !was_cleared,
+        }
+    }
+}
+
+test "a retry policy never waits less than before, and gives up when it says" {
+    verify.property(.{ name: "retries", trials: 2_000 }) { mut t =>
+        let max: u32 = t.uint_span(1, 12).to_u32()
+        let ceiling: Duration = Duration.from_millis(t.uint_span(1, 100_000))
+        let policy: RetryPolicy = .Exponential {
+            initial_interval: Duration.from_millis(t.uint_span(1, 5_000)), factor: if t.bool() { 2.0 } else { 1.5 },
+            max_interval: .Some(ceiling), max_attempts: .Some(max),
+        }
+        let last: Duration = Duration.zero()
+        let holds: bool = true
+        for attempt in 1..15 {
+            match policy.next_retry(EntryRetryInfo { retry_count: attempt.to_u32() }) {
+                .Retry(.Some(delay)) => {
+                    if attempt.to_u32() >= max || delay < last || ceiling < delay { holds = false }
+                    last = delay
+                },
+                .FailAsTerminal => if attempt.to_u32() < max { holds = false },
+                _ => holds = false,
+            }
+        }
+        holds
+    }
+}

@@ -70,7 +70,11 @@ test "a run is retried until it succeeds" {
 }
 
 test "a run is retried until its policy gives up, and then fails for good" {
-    assert endings("give up", Rules { programs: [[.Run(.GivesUp { attempts: 3 }), await_one(0)]], crashes: 1, hang_ups: 1 }) == "0=!500 flaky"
+    // The server counts a crash as one of the attempts, unless it came before the run was stored.
+    assert endings("give up", Rules { programs: [[.Run(.GivesUp { attempts: 3 }), await_one(0)]], crashes: 1, hang_ups: 1 }) == "0=!500 flaky2 | 0=!500 flaky3 | 0=!500 flaky4"
+    // Attempts lost before the run was there don't count.
+    let late = Rules { programs: [[.Oops { times: 2 }, .Set { key: 1, value: 1 }, .Run(.GivesUp { attempts: 2 }), await_one(0)]] }
+    assert endings("give up late", late) == "0=!500 flaky2"
 }
 
 test "a run that fails for good isn't retried" {
@@ -109,6 +113,18 @@ test "everything, or the first failure, or a timeout" {
         crashes: 1, rejects: true,
     }
     assert endings("all", rules) == "0=!500 rejected | 0=yes&1=ran1 | 0=yes&1=ran2 | else -"
+}
+
+// How the server tells whether a suspended invocation got a new delivery isn't in the protocol:
+// nothing suspends here.
+test "a signal sent many times arrives as many times, in order" {
+    let rules = Rules { programs: [[.Signal, .Signal, .Signal, .Await { how: .AllCompleted, from: 0, to: 3 }]], crashes: 2, signals: 3 }
+    assert endings("signals", rules) == "0=1&1=2&2=3"
+    // Two are there before the handler asks for one.
+    let late = Rules { programs: [[.Signal, .Signal, .Sleep, await_one(2), await_one(0), await_one(1)]], crashes: 1, signals: 2 }
+    assert endings("signals wait", late) == "2=-,0=1,1=2"
+    let first = Rules { programs: [[.Signal, .Sleep, await_one(0), .Signal, .Await { how: .FirstCompleted, from: 1, to: 3 }]], crashes: 2, signals: 2 }
+    assert endings("signal or sleep", first) == "0=1,1=- | 0=1,2=2"
 }
 
 // --- State, UserErrors
@@ -158,6 +174,9 @@ test "a cancelled sleep, awakeable or run" {
 test "a cancellation reaches the callee, whose end reaches the caller" {
     let rules = Rules { programs: [[.Call { program: 1 }, await_one(0)], [.Sleep, await_one(0)]], crashes: 1, cancels: true }
     assert endings("cancel call", rules) == "!409 cancelled | 0=0=-"
+    // The callee waits for nobody's answer: it ends only because it is cancelled too.
+    let stuck = Rules { programs: [[.Call { program: 1 }, await_one(0)], [.Awakeable, await_one(0)]], crashes: 1, hang_ups: 1, answers: false, cancels: true }
+    assert endings("cancel stuck call", stuck) == "!409 cancelled"
 }
 
 // --- The `always-suspending` and `single thread` runs of the suite
