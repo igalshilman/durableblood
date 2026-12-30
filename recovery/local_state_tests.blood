@@ -1,0 +1,79 @@
+/// The state known locally against what is true: a map of everything the runtime has.
+namespace restate.recovery;
+
+priv const KEYS: [str; 3] = ["a", "b", "é"]
+
+/// One scope as the runtime has it, and which keys the attempt can know: naive on purpose.
+priv struct Truth {
+    priv value: Vec<Option<Vec<u8>>>,
+    priv known: Vec<bool>,
+    /// Whether the attempt knows that there are no other keys.
+    priv whole: bool,
+}
+
+priv fn bytes_like(n: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i in 0..n { bytes.push((i * 7).to_u8()) }
+    bytes
+}
+
+test "what is known locally is what is true, and nothing that could be known is asked for" {
+    verify.property(.{ name: "local state", seed: 7, trials: 2000 }) { mut t =>
+        let scopes: [StateScope; 4] = [.UserObject, .SystemObject, .UserInvocation, .SystemInvocation]
+        let limit: u64 = t.pick(4)
+        let partial: Vec<bool> = []
+        for _ in 0..4 { partial.push(t.bool()) }
+        let state = LocalState.new(PartialScopes {
+            user_object: partial[0], system_object: partial[1], user_invocation: partial[2], system_invocation: partial[3],
+        })
+        let truths: Vec<Truth> = []
+        for s in 0..4 {
+            let truth = Truth { value: [], known: [], whole: !partial[s] }
+            for k in 0..3 {
+                let value: Option<Vec<u8>> = if t.bool() { .Some(bytes_like(t.pick(6))) } else { .None }
+                // A whole scope comes with every key that has a value.
+                let preloads: bool = t.bool() || (!partial[s] && value.is_some())
+                if preloads { state.preload(scopes[s], KEYS[k].clone(), value.clone()) }
+                truth.known.push(preloads || !partial[s])
+                truth.value.push(value)
+            }
+            truths.push(truth)
+        }
+        let holds: bool = true
+        for _ in 0..t.pick(12) {
+            let s: u64 = t.pick(4)
+            let k: u64 = t.pick(3)
+            match t.pick(5) {
+                0 | 1 => {
+                    let value: Vec<u8> = bytes_like(t.pick(6))
+                    state.apply(.Set { r#scope: scopes[s], key: KEYS[k].clone(), value: value.clone() }, limit)
+                    truths[s].known[k] = value.len() <= limit
+                    truths[s].value[k] = .Some(value)
+                },
+                2 | 3 => {
+                    state.apply(.Clear { r#scope: scopes[s], key: KEYS[k].clone() }, limit)
+                    truths[s].known[k] = true
+                    truths[s].value[k] = .None
+                },
+                _ => {
+                    state.apply(.ClearAll { r#scope: scopes[s] }, limit)
+                    truths[s].known = [true, true, true]
+                    truths[s].value = [.None, .None, .None]
+                    truths[s].whole = true
+                },
+            }
+            for i in 0..4 {
+                let keys: Vec<str> = []
+                for j in 0..3 {
+                    let expected: KnownValue = if !truths[i].known[j] { .Unknown } else {
+                        match truths[i].value[j] { .Some(value) => .Value(value.clone()), .None => .Absent }
+                    }
+                    if state.get(scopes[i], KEYS[j]) != expected { holds = false }
+                    if truths[i].value[j].is_some() { keys.push(KEYS[j].clone()) }
+                }
+                if state.keys(scopes[i]) != (if truths[i].whole { .Some(keys) } else { .None }) { holds = false }
+            }
+        }
+        holds
+    }
+}

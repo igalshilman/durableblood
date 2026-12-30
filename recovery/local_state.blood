@@ -1,0 +1,136 @@
+/// The state known without asking the runtime: what the start message preloaded, and what this
+/// attempt wrote since, as far as it was kept. Checked against a plain map in
+/// `local_state_tests.blood`.
+namespace restate.recovery;
+
+@derive(Eq)
+priv enum Entry {
+    Value(Vec<u8>)
+    /// The key has no value.
+    Absent
+    /// It has one that was too large to keep.
+    Written
+}
+
+priv struct ScopeState {
+    /// Whether keys not in `entries` may have a value.
+    priv is_partial: bool,
+    priv entries: std.BTreeMap<str, Entry>,
+}
+
+@derive(Eq, Show)
+pub enum KnownValue {
+    /// Only the runtime can tell. It sees what this attempt wrote.
+    Unknown
+    Absent
+    Value(Vec<u8>)
+}
+
+/// A change the attempt makes.
+@derive(Eq)
+pub enum StateOp {
+    Set { r#scope: StateScope, key: str, value: Vec<u8> }
+    Clear { r#scope: StateScope, key: str }
+    ClearAll { r#scope: StateScope }
+}
+
+/// Of which scopes the start message preloaded only a part.
+@derive(Copy)
+pub struct PartialScopes {
+    pub user_object: bool = false,
+    pub system_object: bool = false,
+    pub user_invocation: bool = false,
+    pub system_invocation: bool = false,
+}
+
+pub struct LocalState {
+    priv user_object: ScopeState,
+    priv system_object: ScopeState,
+    priv user_invocation: ScopeState,
+    priv system_invocation: ScopeState,
+}
+
+pub fn LocalState.new(partial: PartialScopes) -> LocalState {
+    LocalState {
+        user_object: ScopeState { is_partial: partial.user_object, entries: std.BTreeMap.new() },
+        system_object: ScopeState { is_partial: partial.system_object, entries: std.BTreeMap.new() },
+        user_invocation: ScopeState { is_partial: partial.user_invocation, entries: std.BTreeMap.new() },
+        system_invocation: ScopeState { is_partial: partial.system_invocation, entries: std.BTreeMap.new() },
+    }
+}
+
+priv fn in_scope(state: LocalState, state_scope: StateScope) -> view ScopeState {
+    match state_scope {
+        .UserObject => state.user_object,
+        .SystemObject => state.system_object,
+        .UserInvocation => state.user_invocation,
+        .SystemInvocation => state.system_invocation,
+    }
+}
+
+/// Takes what the start message says of a key; `.None`: that it has no value.
+pub fn LocalState.preload(mut state: LocalState, state_scope: StateScope, move key: str, move value: Option<Vec<u8>>) {
+    let entry: Entry = match move value { .Some(bytes) => .Value(bytes), .None => .Absent }
+    match state_scope {
+        .UserObject => { let _ = state.user_object.entries.insert(key, entry) },
+        .SystemObject => { let _ = state.system_object.entries.insert(key, entry) },
+        .UserInvocation => { let _ = state.user_invocation.entries.insert(key, entry) },
+        .SystemInvocation => { let _ = state.system_invocation.entries.insert(key, entry) },
+    }
+}
+
+pub fn LocalState.get(state: LocalState, state_scope: StateScope, key: str) -> KnownValue {
+    let known: view ScopeState = in_scope(state, state_scope)
+    match known.entries.get_view(key) {
+        .Some(.Value(value)) => .Value(value.clone()),
+        .Some(.Absent) => .Absent,
+        .Some(.Written) => .Unknown,
+        .None => if known.is_partial { .Unknown } else { .Absent },
+    }
+}
+
+/// The keys of the scope that have a value, in order; `.None` when only the runtime can tell.
+pub fn LocalState.keys(state: LocalState, state_scope: StateScope) -> Option<Vec<str>> {
+    let known: view ScopeState = in_scope(state, state_scope)
+    if known.is_partial { return .None }
+    let keys: Vec<str> = []
+    known.entries.for_each { key, entry => if entry != .Absent { keys.push(key.clone()) } }
+    .Some(keys)
+}
+
+/// Follows a change that was sent. A value of more than `keep_up_to` bytes is not kept.
+pub fn LocalState.apply(mut state: LocalState, op: StateOp, keep_up_to: u64) {
+    let changed: StateScope = match op { .Set { r#scope: s, .. } => s, .Clear { r#scope: s, .. } => s, .ClearAll { r#scope: s } => s }
+    match changed {
+        .UserObject => change(mut state.user_object, op, keep_up_to),
+        .SystemObject => change(mut state.system_object, op, keep_up_to),
+        .UserInvocation => change(mut state.user_invocation, op, keep_up_to),
+        .SystemInvocation => change(mut state.system_invocation, op, keep_up_to),
+    }
+}
+
+priv fn change(mut known: ScopeState, op: StateOp, keep_up_to: u64) {
+    match op {
+        .Set { key, value, .. } => {
+            if value.len() <= keep_up_to {
+                let _ = known.entries.insert(key.clone(), .Value(value.clone()))
+            } else if known.is_partial {
+                // A key that is not there is asked for anyway.
+                let _ = known.entries.remove(key)
+            } else {
+                let _ = known.entries.insert(key.clone(), .Written)
+            }
+        },
+        .Clear { key, .. } => {
+            if known.is_partial {
+                let _ = known.entries.insert(key.clone(), .Absent)
+            } else {
+                let _ = known.entries.remove(key)
+            }
+        },
+        .ClearAll { .. } => {
+            known.entries.clear()
+            known.is_partial = false
+        },
+    }
+}

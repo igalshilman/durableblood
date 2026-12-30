@@ -1,0 +1,1962 @@
+# tests::explicit_recovery::vm::a_cancel_signal_not_taken_is_not_counted
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+sigread approval 0 -:-:0
+= h17
+@ Running false false
+> 043000000000000c0a08617070726f76616c5801
+in 800000000000000908012a050a03796573
+= ok
+@ Running false false
+> -
+in 80010000000000021001
+= ok
+@ Running false false
+> -
+take
+= h17 s:796573
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 00010000000000020801
+
+# tests::explicit_recovery::vm::a_group_leaves_as_one_message_with_its_own_result
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880107c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo tail 74 -:-:0 0
+= none
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+send MySvc MyHandler - - - - - - - -:-:0
+= h17
+@ Running false false
+> -
+beat
+= ok
+@ Running false false
+> 0004000000000000
+gend commit:-:0 1
+= h18
+@ Running false false
+> 04410000000000460a0f0a0d080112047461696c1a030a01740a0f0a0d08011204686561641a030a01680a1822160a054d7953766312094d7948616e646c65722200500758086206636f6d6d6974
+get uo head -:-:0
+= h19
+@ Running false false
+> -
+take
+= h19 s:68
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+in 800000000000000e08073a0a696e765f657870697265
+= ok
+@ Running false false
+> -
+in 800000000000000408082200
+= ok
+@ Running false false
+> -
+take
+= h17 id:inv_expire
+@ Running false false
+> -
+take
+= h18 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::a_large_written_value_is_not_kept_and_is_asked_for
+new 4
+in 00000000000000310a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101d00101d80101e00101
+= ok
+@ Running false false
+> -
+set uo small 74696e79 -:-:0 0
+= none
+@ Running false false
+> 041200000000001108011205736d616c6c1a060a0474696e79
+set uo page 612077686f6c652070616765 -:-:0 0
+= none
+@ Running false false
+> 041200000000001808011204706167651a0e0a0c612077686f6c652070616765
+get uo small -:-:0
+= h17
+@ Running false false
+> -
+get uo page -:-:0
+= h18
+@ Running false false
+> 041000000000000a08011204706167655801
+keys uo -:-:0
+= h19
+@ Running false false
+> -
+take
+= h17 s:74696e79
+@ Running false false
+> -
+take
+= h19 keys:page,small
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+in 800000000000001208012a0e0a0c612077686f6c652070616765
+= ok
+@ Running false false
+> -
+take
+= h18 s:612077686f6c652070616765
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::a_missing_feature_is_named_in_the_error_metadata
+new 4096
+in 00000000000000380a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e0010182020107
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+feature 7
+= true
+@ Running false false
+> -
+feature 3
+= false
+@ Running false false
+> -
+err 573 Thehandlerneedsfeaturesthisattemptdoesnotsupport3,9 '' - Retry restate.missing_features:3,9
+= ok
+@ Closed false false
+> 000200000000006308bd04123d5468652068616e646c6572206e65656473206665617475726573207468697320617474656d707420646f6573206e6f7420737570706f72743a20332c394a1f0a18726573746174652e6d697373696e675f66656174757265731203332c39
+
+# tests::explicit_recovery::vm::a_result_with_nothing_set_reads_as_void
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+flush -:-:0
+= h17
+@ Running false false
+> 04400000000000025801
+sigread s 0 -:-:0
+= h18
+@ Running false false
+> 04300000000000050a01735802
+in 80000000000000020801
+= ok
+@ Running false false
+> -
+in 80000000000000020802
+= ok
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= h18 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::a_span_is_sent_outside_the_open_group_and_can_parent_what_is_in_it
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+span commit -
+= 1
+@ Running false false
+> 045000000000000a08016206636f6d6d6974
+gabort
+= []
+@ Running false false
+> -
+spanend 1 -
+= ok
+@ Running false false
+> 045100000000000408011200
+
+# tests::explicit_recovery::vm::a_span_is_sent_outside_the_open_group_and_can_parent_what_is_in_it
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+span commit -
+= 1
+@ Running false false
+> 045000000000000a08016206636f6d6d6974
+set uo head 68 -:1:0 0
+= none
+@ Running false false
+> -
+spanend 1 -
+= ok
+@ Running false false
+> 045100000000000408011200
+gend -:-:0 0
+= none
+@ Running false false
+> 04410000000000130a110a0f08011204686561641a030a01686801
+
+# tests::explicit_recovery::vm::an_aborted_group_sends_nothing_and_changes_nothing
+new 4096
+in 00000000000000310a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+send MySvc MyHandler - - - - - - - -:-:0
+= h17
+@ Running false false
+> -
+gabort
+= [h17]
+@ Running false false
+> -
+get uo head -:-:0
+= h18
+@ Running false false
+> -
+take
+= h18 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+flush -:-:0
+= h19
+@ Running false false
+> 04400000000000025802
+
+# tests::explicit_recovery::vm::an_empty_group_whose_result_is_wanted_is_a_flush
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880104c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+gend -:-:0 1
+= h17
+@ Running false false
+> 04400000000000025804
+gstart
+= ok
+@ Running false false
+> -
+gend -:-:0 0
+= none
+@ Running false false
+> -
+in 800000000000000408042200
+= ok
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::an_unasked_shutdown_says_what_was_processed_and_drops_an_open_group
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+flush -:-:0
+= h17
+@ Running false false
+> 04400000000000025801
+in 800000000000000408012200
+= ok
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+shutdown
+= ok
+@ Closed false false
+> 00010000000000020801
+flush -:-:0
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false false
+> -
+close
+= ok
+@ Closed false true
+> -
+shutdown
+= ok
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::clear_all_makes_a_partial_scope_whole_and_aborted_ids_are_skipped
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+clearall ui -:-:0 0
+= none
+@ Running false false
+> 04140000000000020803
+get ui k -:-:0
+= h17
+@ Running false false
+> -
+keys ui -:-:0
+= h18
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= h18 keys:
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+get uo k -:-:0
+= h19
+@ Running false false
+> 0410000000000007080112016b5801
+gstart
+= ok
+@ Running false false
+> -
+call MySvc MyHandler - - - - - - - -:-:0
+= h20 h21
+@ Running false false
+> -
+gabort
+= [h20,h21]
+@ Running false false
+> -
+flush -:-:0
+= h22
+@ Running false false
+> 04400000000000025804
+
+# tests::explicit_recovery::vm::ids_follow_the_wire_order_in_a_group_and_a_call_in_it_may_want_its_result
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e70757480010188010ac80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set ui step 31 -:-:0 1
+= h17
+@ Running false false
+> -
+call MySvc MyHandler - - - - - - - -:-:0
+= h18 h19
+@ Running false false
+> -
+cancel inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl -:-:0 1
+= h20
+@ Running false false
+> -
+sigsend inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl go - -:-:0 1
+= h21
+@ Running false false
+> -
+gend -:-:0 1
+= h22
+@ Running false false
+> 04410000000000930a110a0f08031204737465701a030a0131580a0a1a22180a054d7953766312094d7948616e646c65722200500b580c0a2c2a2a0a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c580d0a3232300a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c1202676f1a00580e580f
+in 8000000000000004080a2200
+= ok
+@ Running false false
+> -
+in 800000000000000e080b3a0a696e765f63616c6c6565
+= ok
+@ Running false false
+> -
+in 8000000000000004080d2200
+= ok
+@ Running false false
+> -
+in 8000000000000004080e2200
+= ok
+@ Running false false
+> -
+in 8000000000000004080f2200
+= ok
+@ Running false false
+> -
+in 800000000000000e080c2a0a0a0872657475726e6564
+= ok
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= h18 id:inv_callee
+@ Running false false
+> -
+take
+= h20 void
+@ Running false false
+> -
+take
+= h21 void
+@ Running false false
+> -
+take
+= h22 void
+@ Running false false
+> -
+take
+= h19 s:72657475726e6564
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::invalid_input_fails_the_action_alone_sends_nothing_and_takes_no_result_id
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+cancel '' -:-:0 1
+= E400i '' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+sigsend '' go - -:-:0 0
+= E400i '' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+attach i:'' -:-:0
+= E400i '' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+cancel inv_garbage -:-:0 1
+= E400i 'inv_garbage' is not an invocation id: its version is not 1 (it does not start with 'inv_1')
+@ Running false false
+> -
+sigsend inv_garbage go - -:-:0 0
+= E400i 'inv_garbage' is not an invocation id: its version is not 1 (it does not start with 'inv_1')
+@ Running false false
+> -
+attach i:inv_garbage -:-:0
+= E400i 'inv_garbage' is not an invocation id: its version is not 1 (it does not start with 'inv_1')
+@ Running false false
+> -
+cancel inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -:-:0 1
+= E400i 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' is not an invocation id: it is not 38 characters long ('inv_1' and 33 base62 digits)
+@ Running false false
+> -
+sigsend inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa go - -:-:0 0
+= E400i 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' is not an invocation id: it is not 38 characters long ('inv_1' and 33 base62 digits)
+@ Running false false
+> -
+attach i:inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -:-:0
+= E400i 'inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' is not an invocation id: it is not 38 characters long ('inv_1' and 33 base62 digits)
+@ Running false false
+> -
+cancel dp_1x -:-:0 1
+= E400i 'dp_1x' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+sigsend dp_1x go - -:-:0 0
+= E400i 'dp_1x' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+attach i:dp_1x -:-:0
+= E400i 'dp_1x' is not an invocation id: it does not start with 'inv_'
+@ Running false false
+> -
+cancel inv_garbage -:-:0 0
+= E400i 'inv_garbage' is not an invocation id: its version is not 1 (it does not start with 'inv_1')
+@ Running false false
+> -
+attach w:Wf:k:'' -:-:0
+= E400i '' is not a scope: it is empty
+@ Running false false
+> -
+attach p:Svc:-:h:i:'' -:-:0
+= E400i '' is not a scope: it is empty
+@ Running false false
+> -
+call MySvc MyHandler - - '' - - - - -:-:0
+= E400i '' is not a scope: it is empty
+@ Running false false
+> -
+attach w:Wf:k:a/b -:-:0
+= E400i 'a/b' is not a scope: it has a character outside [a-zA-Z0-9_.-]
+@ Running false false
+> -
+attach p:Svc:-:h:i:a/b -:-:0
+= E400i 'a/b' is not a scope: it has a character outside [a-zA-Z0-9_.-]
+@ Running false false
+> -
+call MySvc MyHandler - - a/b - - - - -:-:0
+= E400i 'a/b' is not a scope: it has a character outside [a-zA-Z0-9_.-]
+@ Running false false
+> -
+attach w:Wf:k:sssssssssssssssssssssssssssssssssssss -:-:0
+= E400i 'sssssssssssssssssssssssssssssssssssss' is not a scope: it is longer than 36 characters
+@ Running false false
+> -
+attach p:Svc:-:h:i:sssssssssssssssssssssssssssssssssssss -:-:0
+= E400i 'sssssssssssssssssssssssssssssssssssss' is not a scope: it is longer than 36 characters
+@ Running false false
+> -
+call MySvc MyHandler - - sssssssssssssssssssssssssssssssssssss - - - - -:-:0
+= E400i 'sssssssssssssssssssssssssssssssssssss' is not a scope: it is longer than 36 characters
+@ Running false false
+> -
+send MySvc MyHandler - '' - - - - - -:-:0
+= E400i the idempotency key is empty
+@ Running false false
+> -
+call MySvc MyHandler - '' - - - - - -:-:0
+= E400i the idempotency key is empty
+@ Running false false
+> -
+send MySvc MyHandler - - s '' - - - -:-:0
+= E400i the limit key is empty
+@ Running false false
+> -
+call MySvc MyHandler - - s '' - - - -:-:0
+= E400i the limit key is empty
+@ Running false false
+> -
+send MySvc MyHandler - - - l - - - -:-:0
+= E400i a limit key needs a scope
+@ Running false false
+> -
+call MySvc MyHandler - - - l - - - -:-:0
+= E400i a limit key needs a scope
+@ Running false false
+> -
+cancel inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl -:-:0 1
+= h17
+@ Running false false
+> 042200000000002a0a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c5801
+attach i:inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl -:-:0
+= h18
+@ Running false false
+> 042100000000002a0a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c5802
+sigsend inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl go - -:-:0 0
+= none
+@ Running false false
+> 043100000000002e0a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c1202676f1a00
+send MySvc MyHandler - - tenant-1 l - - - -:-:0
+= h19
+@ Running false false
+> 04200000000000230a054d7953766312094d7948616e646c657222003a0874656e616e742d3142016c5003
+in 800000000000000408012200
+= ok
+@ Running false false
+> -
+in 800000000000000908022a050a036f7574
+= ok
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= h18 s:6f7574
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::invalid_input_in_a_group_leaves_it_open_for_the_sdk_to_abort
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+attach i:inv_bogus -:-:0
+= E500 'CmdAttachInvocation' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000b208f40312ac0127436d64417474616368496e766f636174696f6e272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::invalid_input_in_a_group_leaves_it_open_for_the_sdk_to_abort
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+sigsend inv_bogus go - -:-:0 1
+= E400i 'inv_bogus' is not an invocation id: its version is not 1 (it does not start with 'inv_1')
+@ Running false false
+> -
+set uo tail 74 -:-:0 0
+= none
+@ Running false false
+> -
+gabort
+= []
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+sigsend inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl go - -:-:0 1
+= h17
+@ Running false false
+> -
+gend -:-:0 0
+= none
+@ Running false false
+> 04410000000000450a0f0a0d08011204686561641a030a01680a3232300a26696e765f316147754566483166433046317444614859797932466655443744686b56766a536c1202676f1a005801
+
+# tests::explicit_recovery::vm::invalid_input_once_the_attempt_is_over_says_why_it_is_over
+new 4096
+cancel inv_bogus -:-:0 0
+= E500 Unexpected state '"WaitingStart"' when invoking '"CmdCancelInvocation"'
+@ Closed false false
+> 000200000000004c08f4031247556e657870656374656420737461746520272257616974696e6753746172742227207768656e20696e766f6b696e67202722436d6443616e63656c496e766f636174696f6e2227
+
+# tests::explicit_recovery::vm::invalid_input_once_the_attempt_is_over_says_why_it_is_over
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 0001000000000000
+cancel inv_bogus -:-:0 0
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 000000000000003a0a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c2010312016bc80101d00101d80101e00101
+= ok
+@ Closed false false
+> 000200000000005908bb04125453746172744d6573736167652e73746174655f6d6170206e616d6573207468652073746174652073636f706520302c207768696368206973206e6f7420612073636f7065206f6620746869732076657273696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 000000000000003c0a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c20105080512016bc80101d00101d80101e00101
+= ok
+@ Closed false false
+> 000200000000005908bb04125453746172744d6573736167652e73746174655f6d6170206e616d6573207468652073746174652073636f706520352c207768696368206973206e6f7420612073636f7065206f6620746869732076657273696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 000000000000003c0a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c20105080712016bc80101d00101d80101e00101
+= ok
+@ Closed false false
+> 000200000000005908bb04125453746172744d6573736167652e73746174655f6d6170206e616d6573207468652073746174652073636f706520372c207768696368206973206e6f7420612073636f7065206f6620746869732076657273696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 8000000000000002ffff
+= ok
+@ Closed false false
+> 000200000000005a08bb04125543616e6e6f74206465636f64652027526573756c744e6f74696669636174696f6e273a206661696c656420746f206465636f64652050726f746f627566206d6573736167653a20696e76616c696420766172696e74
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+send MySvc MyHandler - - - - - - - -:-:0
+= h17
+@ Running false false
+> 04200000000000160a054d7953766312094d7948616e646c657222005001
+in 80000000000000020801
+= ok
+@ Closed false false
+> 000200000000004e08bb041249526573756c742031206973206f6620612076617269616e742069747320616374696f6e20646f6573206e6f7420616c6c6f772c20657870656374656420496e766f636174696f6e4964
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000370a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101900101c80101d00101d80101e00101
+= ok
+@ Running true false
+> -
+ready
+= true
+@ Running true false
+> -
+in 80010000000000021001
+= ok
+@ Closed true false
+> 000200000000004a08bb04124541207365636f6e642063616e63656c207369676e616c3a207468697320617474656d707420616c7265616479206b6e6577206f66207468652063616e63656c6c6174696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80010000000000021001
+= ok
+@ Running false false
+> -
+in 80010000000000021001
+= ok
+@ Closed false false
+> 000200000000004a08bb04124541207365636f6e642063616e63656c207369676e616c3a207468697320617474656d707420616c7265616479206b6e6577206f66207468652063616e63656c6c6174696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80010000000000021002
+= ok
+@ Closed false false
+> 000200000000003508bb041230546865206275696c742d696e207369676e616c2032206973206e6f74206f6e65206f6620746869732076657273696f6e
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 800000000000000408012200
+= ok
+@ Closed false false
+> 000200000000003f08bb04123a556e6578706563746564206d6573736167652027526573756c744e6f74696669636174696f6e27207768696c652057616974696e675374617274
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880105c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80000000000000022200
+= ok
+@ Closed false false
+> 000200000000002d08bb041228526573756c744e6f74696669636174696f6e4d6573736167652e726573756c745f69642069732030
+
+# tests::explicit_recovery::vm::more_of_what_the_runtime_must_not_send
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880105c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 800000000000000a08032a060a046c617465
+= ok
+@ Closed false false
+> 000200000000006108bb04125c526573756c7420333a207468652069642069732062656c6f77207468697320617474656d70742773206e6578745f726573756c745f69642c20736f2069742062656c6f6e677320746f20616e206561726c69657220617474656d7074
+
+# tests::explicit_recovery::vm::post_end_calls_do_not_poison_closed_state
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+end s:646f6e65
+= ok
+@ Closed false false
+> 00030000000000080a060a04646f6e65
+err 500 lateerror '' - Retry -
+= ok
+@ Closed false false
+> -
+beat
+= E598 State machine was closed when invoking 'Heartbeat'
+@ Closed false false
+> -
+in 0400000000000000
+= ok
+@ Closed false false
+> -
+take
+= none
+@ Closed false false
+> -
+close
+= ok
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::premature_notification_for_unsent_atomic_group_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+send MySvc MyHandler - - - - - - - -:-:0
+= h17
+@ Running false false
+> -
+in 800000000000001108013a0d696e765f7072656d6174757265
+= ok
+@ Closed false false
+> 000200000000005808bb041253526573756c7420313a207468697320617474656d70742073656e74206e6f20616374696f6e2077697468207468617420726573756c742069642c206f722074686520726573756c742063616d65207477696365
+
+# tests::explicit_recovery::vm::result_ids_start_at_next_result_id_and_only_wanted_results_take_one
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880107c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+set uo a 31 -:-:0 0
+= none
+@ Running false false
+> 041200000000000a08011201611a030a0131
+get uo other -:-:0
+= h17
+@ Running false false
+> 041000000000000b080112056f746865725807
+call MySvc MyHandler - - - - - - - -:-:0
+= h18 h19
+@ Running false false
+> 04200000000000180a054d7953766312094d7948616e646c6572220050085809
+send MySvc MyHandler - - - - - - - -:-:0
+= h20
+@ Running false false
+> 04200000000000160a054d7953766312094d7948616e646c65722200500a
+set ui cursor 33 -:-:0 1
+= h21
+@ Running false false
+> 041200000000001108031206637572736f721a030a0133580b
+in 8000000000000004080b2200
+= ok
+@ Running false false
+> -
+in 800000000000000e08092a0a0a0872657475726e6564
+= ok
+@ Running false false
+> -
+in 800000000000000e08083a0a696e765f63616c6c6565
+= ok
+@ Running false false
+> -
+in 800000000000000c080a3a08696e765f73656e74
+= ok
+@ Running false false
+> -
+in 800000000000000408072200
+= ok
+@ Running false false
+> -
+take
+= h21 void
+@ Running false false
+> -
+take
+= h19 s:72657475726e6564
+@ Running false false
+> -
+take
+= h18 id:inv_callee
+@ Running false false
+> -
+take
+= h20 id:inv_sent
+@ Running false false
+> -
+take
+= h17 void
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::shutdown_answers_at_once_with_the_notifications_handed_out
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+call MySvc MyHandler - - - - - - - -:-:0
+= h17 h18
+@ Running false false
+> 04200000000000180a054d7953766312094d7948616e646c6572220050015802
+in 800000000000000e08013a0a696e765f63616c6c6565
+= ok
+@ Running false false
+> -
+take
+= h17 id:inv_callee
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+in 800000000000000e08022a0a0a0872657475726e6564
+= ok
+@ Running false false
+> -
+set ui progress 31 -:-:0 0
+= none
+@ Running false false
+> 04120000000000110803120870726f67726573731a030a0131
+close
+= ok
+@ Closed false true
+> 00010000000000020801
+take
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false true
+> -
+flush -:-:0
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false true
+> -
+end s:-
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false true
+> -
+err 500 toolate '' - Retry -
+= ok
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::shutdown_drops_an_open_group
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 0001000000000000
+
+# tests::explicit_recovery::vm::signals_flush_spans_and_record_levels
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+span turn -
+= 1
+@ Running false false
+> 0450000000000008080162047475726e
+span model 1
+= 2
+@ Running false false
+> 045000000000000b080262056d6f64656c6801
+sigread approval 2 waitforapproval:2:0
+= h17
+@ Running false false
+> 04300000000000230a08617070726f76616c1002580162117761697420666f7220617070726f76616c6802
+set uo v22/tail/1 70616765 -:-:1 0
+= none
+@ Running false false
+> 04120000000000180801120a7632322f7461696c2f311a060a04706167657001
+spanend 2 s:343220746f6b656e73
+= ok
+@ Running false false
+> 045100000000000f08021a0b0a09343220746f6b656e73
+flush -:-:0
+= h18
+@ Running false false
+> 04400000000000025802
+in 800000000000000408022200
+= ok
+@ Running false false
+> -
+in 800000000000000908012a050a03796573
+= ok
+@ Running false false
+> -
+take
+= h18 void
+@ Running false false
+> -
+take
+= h17 s:796573
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+spanend 2 -
+= E500 Unknown span 2: it was never started by this attempt, or it was already ended
+@ Closed false false
+> 000200000000005208f403124d556e6b6e6f776e207370616e20323a20697420776173206e657665722073746172746564206279207468697320617474656d70742c206f722069742077617320616c726561647920656e646564
+
+# tests::explicit_recovery::vm::state_is_answered_locally_per_scope
+new 4096
+in 00000000000000610a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c2010e08011204686561641a040a026831c2010808011204676f6e65c2011108031204686561641a070a056f74686572c80101d00101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+get uo head -:-:0
+= h17
+@ Running false false
+> -
+get uo gone -:-:0
+= h18
+@ Running false false
+> -
+get ui head -:-:0
+= h19
+@ Running false false
+> -
+get ui missing -:-:0
+= h20
+@ Running false false
+> -
+keys ui -:-:0
+= h21
+@ Running false false
+> -
+take
+= h17 s:6831
+@ Running false false
+> -
+take
+= h18 void
+@ Running false false
+> -
+take
+= h19 s:6f74686572
+@ Running false false
+> -
+take
+= h20 void
+@ Running false false
+> -
+take
+= h21 keys:head
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+get uo missing -:-:0
+= h22
+@ Running false false
+> 041000000000000d080112076d697373696e675801
+close
+= ok
+@ Closed false true
+> 0001000000000000
+
+# tests::explicit_recovery::vm::the_cancel_signal_is_a_notification_and_counts_once_taken
+new 4096
+in 00000000000000370a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101900101c80101d00101d80101e00101
+= ok
+@ Running true false
+> -
+ready
+= true
+@ Running true false
+> -
+take
+= none
+@ Running true false
+> -
+
+# tests::explicit_recovery::vm::the_cancel_signal_is_a_notification_and_counts_once_taken
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80010000000000021001
+= ok
+@ Running false false
+> -
+take
+= h1 void
+@ Running true false
+> -
+take
+= none
+@ Running true false
+> -
+close
+= ok
+@ Closed true true
+> 00010000000000020801
+
+# tests::explicit_recovery::vm::the_handler_starts_with_the_start_message_alone
+new 4096
+in 000000000000003e0a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e70757432086d792d73636f7065800103880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+input
+= inv_123 [my-key] [] 6d792d696e707574 'my-scope' - - 3
+@ Running false false
+> -
+end s:6d792d6f7574707574
+= ok
+@ Closed false false
+> 000300000000000d0a0b0a096d792d6f7574707574
+
+# tests::explicit_recovery::vm::the_other_family_and_unknown_versions_are_refused_with_415
+new 4096
+
+# tests::explicit_recovery::vm::the_sdk_closes_after_the_runtime
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 0001000000000000
+
+# tests::explicit_recovery::vm::the_sdk_closes_after_the_runtime
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+err 500 boom '' - Retry -
+= ok
+@ Closed false false
+> 000200000000000908f4031204626f6f6d
+close
+= ok
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::the_sdk_closes_after_the_runtime
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+end s:6f7574
+= ok
+@ Closed false false
+> 00030000000000070a050a036f7574
+in 800000000000000408012200
+= ok
+@ Closed false false
+> -
+close
+= ok
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::truncated_input_on_eof_is_a_protocol_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80000000000000040102
+= ok
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 000200000000004008bb04123b54686520696e7075742077617320636c6f73656420776974682061207472756e6361746564206d65737361676520696e2074686520627566666572
+
+# tests::explicit_recovery::vm::truncated_input_on_eof_is_a_protocol_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 8000000000000004
+= ok
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 000200000000004008bb04123b54686520696e7075742077617320636c6f73656420776974682061207472756e6361746564206d65737361676520696e2074686520627566666572
+
+# tests::explicit_recovery::vm::truncated_input_on_eof_is_a_protocol_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 80000000
+= ok
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 000200000000004008bb04123b54686520696e7075742077617320636c6f73656420776974682061207472756e6361746564206d65737361676520696e2074686520627566666572
+
+# tests::explicit_recovery::vm::user_and_system_state_are_apart
+new 4096
+in 00000000000000680a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c2011008011204686561641a060a0475736572c2011208021204686561641a080a0673797374656dc2010f08041206637572736f721a030a0133c80101d80101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+get uo head -:-:0
+= h17
+@ Running false false
+> -
+get so head -:-:0
+= h18
+@ Running false false
+> -
+get so missing -:-:0
+= h19
+@ Running false false
+> -
+keys so -:-:0
+= h20
+@ Running false false
+> -
+keys si -:-:0
+= h21
+@ Running false false
+> -
+clearall so -:-:0 0
+= none
+@ Running false false
+> 04140000000000020802
+get so head -:-:0
+= h22
+@ Running false false
+> -
+get uo head -:-:0
+= h23
+@ Running false false
+> -
+get si cursor -:-:0
+= h24
+@ Running false false
+> -
+take
+= h17 s:75736572
+@ Running false false
+> -
+take
+= h18 s:73797374656d
+@ Running false false
+> -
+take
+= h19 void
+@ Running false false
+> -
+take
+= h20 keys:head
+@ Running false false
+> -
+take
+= h21 keys:cursor
+@ Running false false
+> -
+take
+= h22 void
+@ Running false false
+> -
+take
+= h23 s:75736572
+@ Running false false
+> -
+take
+= h24 s:33
+@ Running false false
+> -
+take
+= none
+@ Running false false
+> -
+get ui cursor -:-:0
+= h25
+@ Running false false
+> 041000000000000c08031206637572736f725801
+set si cursor 34 -:-:0 0
+= none
+@ Running false false
+> 041200000000000f08041206637572736f721a030a0134
+close
+= ok
+@ Closed false true
+> 0001000000000000
+
+# tests::explicit_recovery::vm::validation_checks_empty_attach_idempotency_key_invoke_time_order_and_cache_hit_spans
+new 4096
+in 00000000000000310a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+keys uo -:42:0
+= E500 Unknown span 42: it was never started by this attempt, or it was already ended
+@ Closed false false
+> 000200000000005308f403124e556e6b6e6f776e207370616e2034323a20697420776173206e657665722073746172746564206279207468697320617474656d70742c206f722069742077617320616c726561647920656e646564
+
+# tests::explicit_recovery::vm::validation_checks_empty_attach_idempotency_key_invoke_time_order_and_cache_hit_spans
+new 4096
+in 00000000000000310a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+get uo missing -:42:0
+= E500 Unknown span 42: it was never started by this attempt, or it was already ended
+@ Closed false false
+> 000200000000005308f403124e556e6b6e6f776e207370616e2034323a20697420776173206e657665722073746172746564206279207468697320617474656d70742c206f722069742077617320616c726561647920656e646564
+
+# tests::explicit_recovery::vm::validation_checks_empty_attach_idempotency_key_invoke_time_order_and_cache_hit_spans
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+close
+= ok
+@ Closed false true
+> 0001000000000000
+send MySvc MyHandler - - - - - - max -:-:0
+= E599 The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore
+@ Closed false true
+> -
+
+# tests::explicit_recovery::vm::validation_checks_empty_attach_idempotency_key_invoke_time_order_and_cache_hit_spans
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+attach p:Svc:-:h:'':- -:-:0
+= E400i the idempotency key is empty
+@ Running false false
+> -
+
+# tests::explicit_recovery::vm::waiting_start_misuse_is_internal_and_non_utf8_state_keys_are_violations
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+keys uo -:-:0
+= h17
+@ Running false false
+> 041100000000000408015801
+in 8000000000000008080142040a02fffe
+= ok
+@ Closed false false
+> 000200000000006a08bb041265526573756c74203120636f6e7461696e732061207374617465206b65792074686174206973206e6f742076616c6964205554462d383a20696e76616c6964207574662d382073657175656e6365206f6620312062797465732066726f6d20696e6465782030
+
+# tests::explicit_recovery::vm::waiting_start_misuse_is_internal_and_non_utf8_state_keys_are_violations
+new 4096
+in 000000000000003d0a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c2010608011202fffec80101d00101d80101e00101
+= ok
+@ Closed false false
+> 000200000000006208bb04125d53746172744d6573736167652e73746174655f6d6170206b6579206973206e6f742076616c6964205554462d383a20696e76616c6964207574662d382073657175656e6365206f6620312062797465732066726f6d20696e6465782030
+
+# tests::explicit_recovery::vm::waiting_start_misuse_is_internal_and_non_utf8_state_keys_are_violations
+new 4096
+flush -:-:0
+= E500 Unexpected state '"WaitingStart"' when invoking '"CmdFlush"'
+@ Closed false false
+> 000200000000004108f403123c556e657870656374656420737461746520272257616974696e6753746172742227207768656e20696e766f6b696e67202722436d64466c7573682227
+
+# tests::explicit_recovery::vm::what_a_group_cannot_hold_fails_the_attempt
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+get uo k -:-:0
+= E500 'CmdStateGet' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000aa08f40312a40127436d645374617465476574272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::what_a_group_cannot_hold_fails_the_attempt
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+flush -:-:0
+= E500 'CmdFlush' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000a708f40312a10127436d64466c757368272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::what_a_group_cannot_hold_fails_the_attempt
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+sigread s 0 -:-:0
+= E500 'CmdSignalRead' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000ac08f40312a60127436d645369676e616c52656164272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::what_a_group_cannot_hold_fails_the_attempt
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+gstart
+= E500 'AtomicGroupStart' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000af08f40312a9012741746f6d696347726f75705374617274272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::what_a_group_cannot_hold_fails_the_attempt
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+gstart
+= ok
+@ Running false false
+> -
+set uo head 68 -:-:0 0
+= none
+@ Running false false
+> -
+end s:-
+= E500 'CmdEnd' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done
+@ Closed false false
+> 00020000000000a508f403129f0127436d64456e64272063616e6e6f74206265206d616465207768696c6520616e2061746f6d69632067726f7570206973206f70656e3a20612067726f757020686f6c6473207374617465206368616e6765732c2063616c6c732c2063616e63656c7320616e64207369676e616c732073656e742c20616e6420697320636c6f736564206265666f726520616e797468696e6720656c736520697320646f6e65
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+close
+= ok
+@ Closed false true
+> 000200000000003208bb04122d54686520696e7075742077617320636c6f736564206265666f726520746865207374617274206d657373616765
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880105c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+flush -:-:0
+= h17
+@ Running false false
+> 04400000000000025805
+in 800000000000000e08052a0a0a086e6f7420766f6964
+= ok
+@ Closed false false
+> 000200000000004608bb041241526573756c742035206973206f6620612076617269616e742069747320616374696f6e20646f6573206e6f7420616c6c6f772c20657870656374656420566f6964
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880105c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+flush -:-:0
+= h17
+@ Running false false
+> 04400000000000025805
+in 800000000000000408052200
+= ok
+@ Running false false
+> -
+in 800000000000000408052200
+= ok
+@ Closed false false
+> 000200000000005808bb041253526573756c7420353a207468697320617474656d70742073656e74206e6f20616374696f6e2077697468207468617420726573756c742069642c206f722074686520726573756c742063616d65207477696365
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880105c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 800000000000000408092200
+= ok
+@ Closed false false
+> 000200000000005808bb041253526573756c7420393a207468697320617474656d70742073656e74206e6f20616374696f6e2077697468207468617420726573756c742069642c206f722074686520726573756c742063616d65207477696365
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 0004000000000000
+= ok
+@ Closed false false
+> 000200000000003108bb04122c556e6578706563746564206d657373616765202748656172746265617427207768696c652052756e6e696e67
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Closed false false
+> 000200000000002d08bb041228556e6578706563746564206d6573736167652027537461727427207768696c652052756e6e696e67
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 8001800000000000
+= ok
+@ Closed false false
+> 000200000000004c08bb0412475468652072657365727665642062697473206f662074686520686561646572206f6620275369676e616c4e6f74696669636174696f6e2720617265207365743a20307838303030
+
+# tests::explicit_recovery::vm::what_the_runtime_must_not_send_is_a_violation
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+in 0400000000000000
+= ok
+@ Closed false false
+> 000200000000002808bb041223756e6b6e6f776e2070726f746f636f6c2e6d65737361676520636f6465203078343030
+
+# tests::explicit_recovery::vm::what_the_vm_refuses_from_the_sdk
+new 4096
+in 000000000000002c0a033132331207696e765f3132332a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+set ui cursor 31 -:-:0 0
+= none
+@ Running false false
+> 041200000000000f08031206637572736f721a030a0131
+set si cursor 31 -:-:0 0
+= none
+@ Running false false
+> 041200000000000f08041206637572736f721a030a0131
+get uo k -:-:0
+= E500 The target of this invocation has no key: there is no object state (user or system) to read or write
+@ Closed false false
+> 000200000000006908f403126454686520746172676574206f66207468697320696e766f636174696f6e20686173206e6f206b65793a207468657265206973206e6f206f626a656374207374617465202875736572206f722073797374656d2920746f2072656164206f72207772697465
+
+# tests::explicit_recovery::vm::what_the_vm_refuses_from_the_sdk
+new 4096
+in 000000000000002c0a033132331207696e765f3132332a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+set ui cursor 31 -:-:0 0
+= none
+@ Running false false
+> 041200000000000f08031206637572736f721a030a0131
+set si cursor 31 -:-:0 0
+= none
+@ Running false false
+> 041200000000000f08041206637572736f721a030a0131
+get so k -:-:0
+= E500 The target of this invocation has no key: there is no object state (user or system) to read or write
+@ Closed false false
+> 000200000000006908f403126454686520746172676574206f66207468697320696e766f636174696f6e20686173206e6f206b65793a207468657265206973206e6f206f626a656374207374617465202875736572206f722073797374656d2920746f2072656164206f72207772697465
+
+# tests::explicit_recovery::vm::what_the_vm_refuses_from_the_sdk
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+span turn -
+= 1
+@ Running false false
+> 0450000000000008080162047475726e
+spanend 1 -
+= ok
+@ Running false false
+> 045100000000000408011200
+flush -:1:0
+= h17
+@ Running false false
+> 044000000000000458016801
+
+# tests::explicit_recovery::vm::what_the_vm_refuses_from_the_sdk
+new 4096
+in 00000000000000340a033132331207696e765f3132331a066d792d6b65792a0a0a086d792d696e707574800101880101c80101d00101d80101e00101
+= ok
+@ Running false false
+> -
+ready
+= true
+@ Running false false
+> -
+flush -:9:0
+= E500 Unknown span 9: it was never started by this attempt, or it was already ended
+@ Closed false false
+> 000200000000005208f403124d556e6b6e6f776e207370616e20393a20697420776173206e657665722073746172746564206279207468697320617474656d70742c206f722069742077617320616c726561647920656e646564
+

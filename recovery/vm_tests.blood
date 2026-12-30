@@ -1,0 +1,696 @@
+/// The tests of the Rust VM.
+namespace restate.recovery;
+
+test "other protocols and unknown versions are refused with 415" {
+    for content_type in [
+        "application/vnd.restate.invocation.v8",
+        "application/vnd.restate.invocation.explicitrecovery.v2",
+        "application/json",
+    ] {
+        assert code_of(try RecoveryVm.new(.Some(content_type.clone()))) == 415
+    }
+    assert code_of(try RecoveryVm.new(.None)) == 415
+    assert code_of(try restate.CoreVm.new(.Some("application/vnd.restate.invocation.explicitrecovery.v1"))) == 415
+    let head: ResponseHead = new_vm()?.response_head()
+    assert head.headers[0].value == "application/vnd.restate.invocation.explicitrecovery.v1"
+}
+
+test "the handler starts with the start message alone" {
+    provide { Tape } {
+        let vm = new_vm()?
+        assert vm.state() == .Starting
+        assert !vm.is_ready_to_execute()?
+        let start = start_message(1)
+        start.attempt = 3
+        start.r#scope = .Some("my-scope")
+        give(mut vm, start)
+        assert vm.is_ready_to_execute()?
+        assert vm.state() == .Running
+        assert vm.get_input()? == Input {
+            invocation_id: "inv_123", key: "my-key", headers: [], input: bytes_of("my-input"),
+            r#scope: .Some("my-scope"), limit_key: .None, idempotency_key: .None, attempt: 3,
+        }
+        vm.end(.Success(bytes_of("my-output")))?
+        assert vm.state() == .Closed
+        let out = written()?
+        let end: restate.pb.recovery.EndMessage = pop(mut out)?
+        assert end.output == .Some(.Value(restate.pb.recovery.Value { content: bytes_of("my-output") }))
+        assert is_drained(out)
+    }
+}
+
+test "result ids start where the runtime says, and only wanted results take one" {
+    provide { Tape } {
+        let vm = running(start_message(7))?
+        assert vm.state_set(.UserObject, "a", bytes_of("1"))? == .None
+        let read = vm.state_get(.UserObject, "other")?
+        let call: restate.CallHandle = vm.call(a_target(), [])?
+        let sent = vm.send(a_target(), [])?
+        let set = vm.state_set(.UserInvocation, "cursor", bytes_of("3"), ActionOptions {}, true)?
+
+        // Results come in any order, and are handed out in the order they came.
+        give(mut vm, void_result(11))
+        give(mut vm, value_result(9, "returned"))
+        give(mut vm, result(8, .InvocationId("inv_callee")))
+        give(mut vm, result(10, .InvocationId("inv_sent")))
+        give(mut vm, void_result(7))
+        assert take_all(mut vm)? == [
+            note(wanted(set), .Void),
+            note(call.result, success("returned")),
+            note(call.invocation_id, .InvocationId("inv_callee")),
+            note(sent, .InvocationId("inv_sent")),
+            note(read, .Void),
+        ]
+        let out = written()?
+        assert pop<restate.pb.recovery.SetStateActionMessage>(mut out)?.result_id == 0
+        assert pop<restate.pb.recovery.GetStateActionMessage>(mut out)?.result_id == 7
+        let first: restate.pb.recovery.CallActionMessage = pop(mut out)?
+        assert first.invocation_id_result_id == 8 && first.result_id == 9
+        let second: restate.pb.recovery.CallActionMessage = pop(mut out)?
+        assert second.invocation_id_result_id == 10 && second.result_id == 0
+        let last: restate.pb.recovery.SetStateActionMessage = pop(mut out)?
+        assert last.result_id == 11 && last.r#scope == .UserInvocation
+        assert is_drained(out)
+    }
+}
+
+test "state is answered locally, scope by scope" {
+    provide { Tape } {
+        let start = start_message(1)
+        start.state_map = [
+            preloaded(.UserObject, "head", .Some("user")),
+            preloaded(.UserObject, "gone", .None),
+            preloaded(.SystemObject, "head", .Some("system")),
+            preloaded(.SystemInvocation, "cursor", .Some("3")),
+        ]
+        start.is_system_object_scope_partial_state = false
+        start.is_system_invocation_scope_partial_state = false
+        let vm = running(start)?
+        let _ = vm.state_get(.UserObject, "head")?
+        let _ = vm.state_get(.UserObject, "gone")?
+        let _ = vm.state_get(.SystemObject, "head")?
+        let _ = vm.state_get(.SystemObject, "missing")?
+        let _ = vm.state_get_keys(.SystemObject)?
+        let _ = vm.state_get_keys(.SystemInvocation)?
+        // Clearing a scope leaves the others alone.
+        let _ = vm.state_clear_all(.SystemObject)?
+        let _ = vm.state_get(.SystemObject, "head")?
+        let _ = vm.state_get(.UserObject, "head")?
+        let _ = vm.state_get(.SystemInvocation, "cursor")?
+        let values: Vec<restate.Value> = take_all(mut vm)?.map { n => n.value.clone() }
+        assert values == [
+            success("user"), .Void, success("system"), .Void, .StateKeys(["head"]), .StateKeys(["cursor"]),
+            .Void, success("user"), success("3"),
+        ]
+        // Not known: asked for, also when the other scope of the invocation is all there.
+        let _ = vm.state_get(.UserInvocation, "cursor")?
+        let _ = vm.state_get_keys(.UserObject)?
+        // Answers of the VM's own don't count.
+        vm.notify_input_closed()
+        let out = written()?
+        assert pop<restate.pb.recovery.ClearAllStateActionMessage>(mut out)?.r#scope == .SystemObject
+        let asked: restate.pb.recovery.GetStateActionMessage = pop(mut out)?
+        assert asked.r#scope == .UserInvocation && asked.key == bytes_of("cursor") && asked.result_id == 1
+        assert pop<restate.pb.recovery.GetStateKeysActionMessage>(mut out)?.result_id == 2
+        assert pop<restate.pb.recovery.ShutdownMessage>(mut out)?.processed_notifications == 0
+        assert is_drained(out)
+    }
+}
+
+test "a large written value is not kept, and is asked for" {
+    provide { Tape } {
+        let vm = new_vm(Options { keep_written_values_up_to: 4 })?
+        let start = start_message(1)
+        start.is_user_object_scope_partial_state = false
+        give(mut vm, start)
+        let _ = vm.state_set(.UserObject, "small", bytes_of("tiny"))?
+        let _ = vm.state_set(.UserObject, "page", bytes_of("a whole page"))?
+        let small = vm.state_get(.UserObject, "small")?
+        let page = vm.state_get(.UserObject, "page")?
+        let keys = vm.state_get_keys(.UserObject)?
+        assert take_all(mut vm)? == [note(small, success("tiny")), note(keys, .StateKeys(["page", "small"]))]
+        give(mut vm, value_result(1, "a whole page"))
+        assert take_all(mut vm)? == [note(page, success("a whole page"))]
+    }
+}
+
+test "a group leaves as one message with its own result" {
+    provide { Tape } {
+        let vm = running(start_message(7))?
+        vm.atomic_group_start()?
+        let _ = vm.state_set(.UserObject, "tail", bytes_of("t"))?
+        let _ = vm.state_set(.UserObject, "head", bytes_of("h"))?
+        let sent = vm.send(a_target(), [])?
+        // Goes around the group.
+        vm.heartbeat()?
+        let commit = vm.atomic_group_end(ActionOptions { name: "commit" }, true)?
+        // The attempt sees what the group wrote, once it is sent.
+        let head = vm.state_get(.UserObject, "head")?
+        assert take_all(mut vm)? == [note(head, success("h"))]
+        give(mut vm, result(7, .InvocationId("inv_expire")))
+        give(mut vm, void_result(8))
+        assert take_all(mut vm)? == [note(sent, .InvocationId("inv_expire")), note(wanted(commit), .Void)]
+        let out = written()?
+        let _ = pop<restate.pb.recovery.HeartbeatMessage>(mut out)?
+        let group: restate.pb.recovery.AtomicGroupActionMessage = pop(mut out)?
+        assert group.result_id == 8 && group.name == "commit" && group.actions.len() == 3
+        assert group.actions[0].action is .Some(.SetState(a)) && a.key == bytes_of("tail") && a.result_id == 0
+        assert group.actions[1].action is .Some(.SetState(a)) && a.key == bytes_of("head")
+        assert group.actions[2].action is .Some(.Call(a)) && a.invocation_id_result_id == 7 && a.result_id == 0
+        assert is_drained(out)
+    }
+}
+
+test "what a group cannot hold fails the attempt" {
+    for which in 0..7 {
+        provide { Tape } {
+            let vm = running(start_message(1))?
+            vm.atomic_group_start()?
+            let _ = vm.state_set(.UserObject, "head", bytes_of("h"))?
+            let code: u16 = match which {
+                0 => code_of(try vm.state_get(.UserObject, "k")),
+                1 => code_of(try vm.flush()),
+                2 => code_of(try vm.signal_read("s", 0)),
+                3 => code_of(try vm.atomic_group_start()),
+                4 => code_of(try vm.end(.Success([]))),
+                5 => code_of(try vm.state_get_keys(.UserObject)),
+                // Misuse, whatever else is wrong with it.
+                _ => code_of(try vm.attach_invocation(.InvocationId("inv_bogus"))),
+            }
+            assert code == 500
+            assert vm.state() == .Closed
+            // Nothing of the group left.
+            let out = written()?
+            assert pop<restate.pb.recovery.ErrorMessage>(mut out)?.code == 500
+            assert is_drained(out)
+        }
+    }
+}
+
+test "a group needs to be open to be closed" {
+    for end in [true, false] {
+        provide { Tape } {
+            let vm = running(start_message(1))?
+            assert (if end { code_of(try vm.atomic_group_end()) } else { code_of(try vm.atomic_group_abort()) }) == 500
+            assert vm.state() == .Closed
+        }
+    }
+}
+
+test "an aborted group sends nothing and changes nothing, but its ids are gone" {
+    provide { Tape } {
+        let start = start_message(1)
+        start.is_user_object_scope_partial_state = false
+        let vm = running(start)?
+        vm.atomic_group_start()?
+        let _ = vm.state_set(.UserObject, "head", bytes_of("h"))?
+        let call: restate.CallHandle = vm.call(a_target(), [])?
+        assert vm.atomic_group_abort()? == [call.invocation_id, call.result]
+        let head = vm.state_get(.UserObject, "head")?
+        assert take_all(mut vm)? == [note(head, .Void)]
+        let _ = vm.flush()?
+        let out = written()?
+        assert pop<restate.pb.recovery.FlushActionMessage>(mut out)?.result_id == 3
+        assert is_drained(out)
+    }
+}
+
+test "a result can't come for a group that wasn't sent" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        vm.atomic_group_start()?
+        let _ = vm.send(a_target(), [])?
+        give(mut vm, result(1, .InvocationId("inv_premature")))
+        assert violated(vm)?
+    }
+}
+
+test "an empty group whose result is wanted is a flush, and any other is nothing" {
+    provide { Tape } {
+        let vm = running(start_message(4))?
+        vm.atomic_group_start()?
+        let commit = vm.atomic_group_end(ActionOptions {}, true)?
+        vm.atomic_group_start()?
+        assert vm.atomic_group_end()? == .None
+        give(mut vm, void_result(4))
+        assert take_all(mut vm)? == [note(wanted(commit), .Void)]
+        let out = written()?
+        assert pop<restate.pb.recovery.FlushActionMessage>(mut out)?.result_id == 4
+        assert is_drained(out)
+    }
+}
+
+test "ids follow the order on the wire in a group" {
+    provide { Tape } {
+        let vm = running(start_message(10))?
+        vm.atomic_group_start()?
+        let set = vm.state_set(.UserInvocation, "step", bytes_of("1"), ActionOptions {}, true)?
+        let call: restate.CallHandle = vm.call(a_target(), [])?
+        let cancelled = vm.cancel_invocation(OTHER, ActionOptions {}, true)?
+        let signalled = vm.signal_send(OTHER, "go", .None, ActionOptions {}, true)?
+        let commit = vm.atomic_group_end(ActionOptions {}, true)?
+        give(mut vm, void_result(10))
+        give(mut vm, result(11, .InvocationId("inv_callee")))
+        for id in 13..16 { give(mut vm, void_result(id.to_u32())) }
+        give(mut vm, value_result(12, "returned"))
+        let taken: Vec<restate.NotificationHandle> = take_all(mut vm)?.map { n => n.handle }
+        assert taken == [wanted(set), call.invocation_id, wanted(cancelled), wanted(signalled), wanted(commit), call.result]
+        let group: restate.pb.recovery.AtomicGroupActionMessage = first()?
+        assert group.result_id == 15
+        assert group.actions[0].action is .Some(.SetState(a)) && a.result_id == 10
+        assert group.actions[1].action is .Some(.Call(a)) && a.invocation_id_result_id == 11 && a.result_id == 12
+        assert group.actions[2].action is .Some(.CancelInvocation(a)) && a.result_id == 13
+        assert group.actions[3].action is .Some(.SendSignal(a)) && a.result_id == 14
+    }
+}
+
+test "a shutdown answers at once with the notifications handed out" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let call: restate.CallHandle = vm.call(a_target(), [])?
+        give(mut vm, result(1, .InvocationId("inv_callee")))
+        assert take_all(mut vm)? == [note(call.invocation_id, .InvocationId("inv_callee"))]
+        // Received, but the handler never got it.
+        give(mut vm, value_result(2, "returned"))
+        let _ = vm.state_set(.UserInvocation, "progress", bytes_of("1"))?
+        vm.notify_input_closed()
+        assert vm.state() == .Closed
+        assert vm.should_close_output()
+        assert code_of(try vm.take_next_notification()) == 599
+        assert code_of(try vm.flush()) == 599
+        assert code_of(try vm.end(.Success([]))) == 599
+        // The shutdown, not what is wrong with the input or the time.
+        assert code_of(try vm.cancel_invocation("inv_bogus")) == 599
+        assert code_of(try vm.send(a_target(), [], .Some(restate.Duration.max()))) == 599
+        vm.notify_error(restate.Error.new(500, "too late"))
+        let out = written()?
+        let _ = pop<restate.pb.recovery.CallActionMessage>(mut out)?
+        let _ = pop<restate.pb.recovery.SetStateActionMessage>(mut out)?
+        assert pop<restate.pb.recovery.ShutdownMessage>(mut out)?.processed_notifications == 1
+        assert is_drained(out)
+    }
+}
+
+test "a shutdown nobody asked for drops an open group" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let _ = vm.flush()?
+        give(mut vm, void_result(1))
+        let _ = take_all(mut vm)?
+        vm.atomic_group_start()?
+        let _ = vm.state_set(.UserObject, "head", bytes_of("h"))?
+        vm.shutdown()
+        assert vm.state() == .Closed
+        assert code_of(try vm.flush()) == 599
+        // The runtime closes its side after the last message.
+        assert !vm.should_close_output()
+        vm.notify_input_closed()
+        assert vm.should_close_output()
+        vm.shutdown()
+        let out = written()?
+        let _ = pop<restate.pb.recovery.FlushActionMessage>(mut out)?
+        assert pop<restate.pb.recovery.ShutdownMessage>(mut out)?.processed_notifications == 1
+        assert is_drained(out)
+    }
+}
+
+test "the cancel signal is a notification, and counts once taken" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let read = vm.signal_read("approval", 0)?
+        give(mut vm, value_result(1, "yes"))
+        give(mut vm, cancel_signal())
+        assert vm.take_next_notification()? == .Some(note(read, success("yes")))
+        assert !vm.is_cancelled()
+        let other: RecoveryVm = vm.clone()
+        vm.notify_input_closed()
+        let out = written()?
+        let _ = pop<restate.pb.recovery.ReadSignalActionMessage>(mut out)?
+        assert pop<restate.pb.recovery.ShutdownMessage>(mut out)?.processed_notifications == 1
+
+        assert take_all(mut other)? == [note(restate.CANCEL_HANDLE, .Void)]
+        assert other.is_cancelled()
+        other.notify_input_closed()
+        assert first<restate.pb.recovery.ShutdownMessage>()?.processed_notifications == 2
+
+        // Cancelled before the attempt: known from the start.
+        let start = start_message(1)
+        start.cancelled = true
+        let late = running(start)?
+        assert late.is_cancelled()
+        assert take_all(mut late)?.is_empty()
+    }
+}
+
+test "signals, flush, spans and record levels" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let turn: SpanId = vm.span_start("turn")?
+        let model: SpanId = vm.span_start("model", .Some(turn))?
+        let approval = vm.signal_read("approval", 2, ActionOptions { name: "wait for approval", parent_span: .Some(model) })?
+        let _ = vm.state_set(.UserObject, "tail", bytes_of("page"), ActionOptions { record: .Nothing })?
+        vm.span_end(model, .Some(.Success(bytes_of("42 tokens"))))?
+        let flushed = vm.flush()?
+        give(mut vm, void_result(2))
+        give(mut vm, value_result(1, "yes"))
+        assert take_all(mut vm)? == [note(flushed, .Void), note(approval, success("yes"))]
+        assert code_of(try vm.span_end(model)) == 500
+        let out = written()?
+        assert pop<restate.pb.recovery.SpanStartActionMessage>(mut out)? == restate.pb.recovery.SpanStartActionMessage { span_id: 1, name: "turn" }
+        assert pop<restate.pb.recovery.SpanStartActionMessage>(mut out)? == restate.pb.recovery.SpanStartActionMessage { span_id: 2, name: "model", parent_span_id: 1 }
+        assert pop<restate.pb.recovery.ReadSignalActionMessage>(mut out)? == restate.pb.recovery.ReadSignalActionMessage {
+            signal_name: "approval", signal_index: 2, result_id: 1, name: "wait for approval", parent_span_id: 2,
+        }
+        assert pop<restate.pb.recovery.SetStateActionMessage>(mut out)?.record == .RecordNone
+        assert pop<restate.pb.recovery.SpanEndActionMessage>(mut out)?.span_id == 2
+        assert pop<restate.pb.recovery.FlushActionMessage>(mut out)?.result_id == 2
+        let _ = pop<restate.pb.recovery.ErrorMessage>(mut out)?
+        assert is_drained(out)
+    }
+}
+
+test "a span is sent outside of the open group, and can be a parent in it" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        vm.atomic_group_start()?
+        let span: SpanId = vm.span_start("commit")?
+        let _ = vm.state_set(.UserObject, "head", bytes_of("h"), ActionOptions { parent_span: .Some(span) })?
+        vm.span_end(span)?
+        let _ = vm.atomic_group_end(ActionOptions { parent_span: .Some(span) })?
+        // It stays when the group is dropped.
+        vm.atomic_group_start()?
+        let other: SpanId = vm.span_start("dropped")?
+        let _ = vm.atomic_group_abort()?
+        vm.span_end(other)?
+        let out = written()?
+        assert pop<restate.pb.recovery.SpanStartActionMessage>(mut out)?.span_id == 1
+        assert pop<restate.pb.recovery.SpanEndActionMessage>(mut out)?.span_id == 1
+        let group: restate.pb.recovery.AtomicGroupActionMessage = pop(mut out)?
+        assert group.result_id == 0 && group.actions.len() == 1
+        assert pop<restate.pb.recovery.SpanStartActionMessage>(mut out)?.span_id == 2
+        assert pop<restate.pb.recovery.SpanEndActionMessage>(mut out)?.span_id == 2
+        assert is_drained(out)
+    }
+}
+
+test "a missing feature is named in the error's metadata" {
+    provide { Tape } {
+        let start = start_message(1)
+        start.features = [7]
+        let vm = running(start)?
+        assert vm.is_feature_supported(7) && !vm.is_feature_supported(3)
+        vm.notify_error(missing_features([3, 9]))
+        let told: restate.pb.recovery.ErrorMessage = first()?
+        assert told.code == 573
+        assert told.metadata == [restate.pb.recovery.FailureMetadata { key: "restate.missing_features", value: "3,9" }]
+    }
+}
+
+/// A message or bytes that the runtime must not send once `prepare` ran.
+priv fn is_violation(next_result_id: u32, flushes: u32, input: Vec<u8>) -> bool needs { restate.Wire, restate.Wire.Reader } fails { restate.Error } {
+    let vm = running(start_message(next_result_id))?
+    for _ in 0..flushes { let _ = vm.flush()? }
+    vm.notify_input(input.view_of())
+    (try violated(vm)) is .Ok(true)
+}
+
+priv fn twice(frame: Vec<u8>) -> Vec<u8> {
+    let both: Vec<u8> = frame.clone()
+    both.append_copy(frame)
+    both
+}
+
+test "what the runtime must not send is a violation" {
+    provide { Tape } {
+        // A type of another protocol, a reserved bit, what can't be decoded.
+        assert is_violation(1, 0, [4, 0, 0, 0, 0, 0, 0, 0])?
+        assert is_violation(1, 0, [0x80, 1, 0x80, 0, 0, 0, 0, 0])?
+        assert is_violation(1, 0, [0x80, 0, 0, 0, 0, 0, 0, 2, 0xff, 0xff])?
+        // A second start, a message only the SDK sends, a signal nobody knows, the cancel signal twice.
+        assert is_violation(1, 0, frame(start_message(1)))?
+        assert is_violation(1, 0, frame(restate.pb.recovery.HeartbeatMessage {}))?
+        assert is_violation(1, 0, frame(restate.pb.recovery.SignalNotificationMessage { signal_id: .Unknown(2) }))?
+        assert is_violation(1, 0, twice(frame(cancel_signal())))?
+        // A result nothing waits for, of an earlier attempt, without an id, twice, or not of the action's kind.
+        assert is_violation(5, 0, frame(void_result(9)))?
+        assert is_violation(5, 0, frame(value_result(3, "late")))?
+        assert is_violation(5, 0, frame(void_result(0)))?
+        assert is_violation(5, 1, twice(frame(void_result(5))))?
+        assert is_violation(5, 1, frame(value_result(5, "not void")))?
+        // Nothing set reads as void, which these allow.
+        assert !is_violation(5, 1, frame(restate.pb.recovery.ResultNotificationMessage { result_id: 5 }))?
+        let vm = running(start_message(1))?
+        let _ = vm.send(a_target(), [])?
+        give(mut vm, restate.pb.recovery.ResultNotificationMessage { result_id: 1 })
+        assert violated(vm)?
+    }
+}
+
+test "what the runtime must not start with is a violation" {
+    let closed_early: restate.pb.recovery.StartMessage = start_message(0)
+    let starts: Vec<restate.pb.recovery.StartMessage> = [closed_early]
+    for state_scope in [restate.pb.recovery.StateScope.Unspecified, .Unknown(5), .Unknown(7)] {
+        let start = start_message(1)
+        start.state_map = [preloaded(state_scope, "k", .None)]
+        starts.push(start)
+    }
+    let not_text = start_message(1)
+    not_text.state_map = [restate.pb.recovery.StartMessage_StateEntry { r#scope: .UserObject, key: [0xff, 0xfe] }]
+    starts.push(not_text)
+    provide { Tape } {
+        for start in starts {
+            let vm = new_vm()?
+            give(mut vm, start)
+            assert violated(vm)?
+        }
+        let vm = new_vm()?
+        give(mut vm, void_result(1))
+        assert violated(vm)?
+        let closed = new_vm()?
+        closed.notify_input_closed()
+        assert violated(closed)?
+        let cancelled = start_message(1)
+        cancelled.cancelled = true
+        let told = running(cancelled)?
+        give(mut told, cancel_signal())
+        assert violated(told)?
+    }
+}
+
+test "a state key that is no text is a violation" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let _ = vm.state_get_keys(.UserObject)?
+        give(mut vm, result(1, .StateKeys(restate.pb.recovery.StateKeys { keys: [[0xff, 0xfe]] })))
+        assert violated(vm)?
+    }
+}
+
+test "input that ends inside of a message is a violation" {
+    let cuts: Vec<Vec<u8>> = [[0x80, 0, 0, 0], [0x80, 0, 0, 0, 0, 0, 0, 4], [0x80, 0, 0, 0, 0, 0, 0, 4, 1, 2]]
+    provide { Tape } {
+        for cut in cuts {
+            let vm = running(start_message(1))?
+            vm.notify_input(cut.view_of())
+            vm.notify_input_closed()
+            assert violated(vm)?
+        }
+    }
+}
+
+test "what the VM refuses from the SDK" {
+    provide { Tape } {
+        for object_scope in [StateScope.UserObject, .SystemObject] {
+            let start = start_message(1)
+            start.key = ""
+            let vm = running(start)?
+            let _ = vm.state_set(.UserInvocation, "cursor", bytes_of("1"))?
+            let _ = vm.state_set(.SystemInvocation, "cursor", bytes_of("1"))?
+            assert code_of(try vm.state_get(object_scope, "k")) == 500
+            assert vm.state() == .Closed
+        }
+        // A span never started, also when the answer is known.
+        let never: ActionOptions = ActionOptions { parent_span: .Some(SpanId { raw: 42 }) }
+        let known = start_message(1)
+        known.is_user_object_scope_partial_state = false
+        let one = running(known)?
+        assert code_of(try one.state_get(.UserObject, "missing", never)) == 500
+        let two = running(known)?
+        assert code_of(try two.state_get_keys(.UserObject, never)) == 500
+        // One that ended can still be a parent.
+        let three = running(known)?
+        let ended: SpanId = three.span_start("turn")?
+        three.span_end(ended)?
+        let _ = three.flush(ActionOptions { parent_span: .Some(ended) })?
+        // Before the start.
+        let early = new_vm()?
+        assert code_of(try early.flush()) == 500
+        let bogus = new_vm()?
+        assert code_of(try bogus.cancel_invocation("inv_bogus")) == 500
+    }
+}
+
+test "invalid input fails the action alone, sends nothing and takes no id" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let long: str = "sssssssssssssssssssssssssssssssssssss"
+        for bad in ["", "inv_garbage", "inv_1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dp_1x"] {
+            assert is_invalid_input(try vm.cancel_invocation(bad, ActionOptions {}, true))
+            assert is_invalid_input(try vm.signal_send(bad, "go"))
+            assert is_invalid_input(try vm.attach_invocation(.InvocationId(bad.clone())))
+        }
+        for bad in ["", "a/b", long] {
+            assert is_invalid_input(try vm.attach_invocation(.Workflow { name: "Wf", key: "k", r#scope: .Some(bad.clone()) }))
+            assert is_invalid_input(try vm.attach_invocation(.IdempotentRequest { service_name: "Svc", handler_name: "h", idempotency_key: "i", r#scope: .Some(bad.clone()) }))
+            assert is_invalid_input(try vm.call(restate.Target { r#scope: .Some(bad.clone()), ..a_target() }, []))
+        }
+        assert is_invalid_input(try vm.attach_invocation(.IdempotentRequest { service_name: "Svc", handler_name: "h", idempotency_key: "" }))
+        let targets: Vec<restate.Target> = [
+            restate.Target { idempotency_key: .Some(""), ..a_target() },
+            restate.Target { limit_key: .Some(""), r#scope: .Some("s"), ..a_target() },
+            restate.Target { limit_key: .Some("l"), ..a_target() },
+        ]
+        for bad in targets {
+            assert is_invalid_input(try vm.send(bad, []))
+            assert is_invalid_input(try vm.call(bad, []))
+        }
+        assert vm.state() == .Running
+        assert is_drained(written()?)
+
+        // The next action takes the first id.
+        let cancelled = vm.cancel_invocation(OTHER, ActionOptions {}, true)?
+        let attached = vm.attach_invocation(.InvocationId(OTHER))?
+        let _ = vm.signal_send(OTHER, "go")?
+        let _ = vm.send(restate.Target { r#scope: .Some("tenant-1"), limit_key: .Some("l"), ..a_target() }, [])?
+        give(mut vm, void_result(1))
+        give(mut vm, value_result(2, "out"))
+        assert take_all(mut vm)? == [note(wanted(cancelled), .Void), note(attached, success("out"))]
+        let out = written()?
+        let cancel: restate.pb.recovery.CancelInvocationActionMessage = pop(mut out)?
+        assert cancel.invocation_id == OTHER && cancel.result_id == 1
+        assert pop<restate.pb.recovery.AttachInvocationActionMessage>(mut out)?.result_id == 2
+        assert pop<restate.pb.recovery.SendSignalActionMessage>(mut out)?.target_invocation_id == OTHER
+        assert pop<restate.pb.recovery.CallActionMessage>(mut out)?.invocation_id_result_id == 3
+        assert is_drained(out)
+    }
+}
+
+test "invalid input in a group leaves it open for the SDK to abort" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        vm.atomic_group_start()?
+        let _ = vm.state_set(.UserObject, "head", bytes_of("h"))?
+        assert is_invalid_input(try vm.signal_send("inv_bogus", "go", .None, ActionOptions {}, true))
+        let _ = vm.state_set(.UserObject, "tail", bytes_of("t"))?
+        assert vm.atomic_group_abort()?.is_empty()
+        vm.atomic_group_start()?
+        let _ = vm.signal_send(OTHER, "go", .None, ActionOptions {}, true)?
+        let _ = vm.atomic_group_end()?
+        let group: restate.pb.recovery.AtomicGroupActionMessage = first()?
+        assert group.actions.len() == 1
+        assert group.actions[0].action is .Some(.SendSignal(a)) && a.result_id == 1
+    }
+}
+
+test "invocation ids" {
+    assert problem_with_invocation_id(OTHER) == .None
+    // The largest there are, and one more of each.
+    assert problem_with_invocation_id("inv_1$MAX_PARTITION_KEY$MAX_ULID") == .None
+    for bad in [
+        "inv", "inv_", "inv_2aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl", "prom_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl",
+        "inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjS", "inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSlx",
+        "inv_1aGuEfH1fC0-1tDaHYyy2FfUD7DhkVvjSl", "inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjé",
+        "inv_1lYGhA16ahyg0000000000000000000000", "inv_1000000000007N42dgm5tFLK9N8MT7fHC8",
+    ] { assert problem_with_invocation_id(bad).is_some() }
+    assert problem_with_scope("tenant-1.eu_west") == .None
+    assert problem_with_scope("ssssssssssssssssssssssssssssssssssss") == .None
+    for bad in ["with space", "é"] { assert problem_with_scope(bad).is_some() }
+}
+
+test "the SDK closes after the runtime, and nothing disturbs the end" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        assert !vm.should_close_output()
+        vm.end(.Success(bytes_of("done")))?
+        assert !vm.should_close_output()
+        vm.notify_error(restate.Error.new(500, "late error"))
+        vm.shutdown()
+        assert code_of(try vm.heartbeat()) == 598
+        // Whatever the runtime sends meanwhile.
+        give(mut vm, void_result(1))
+        vm.notify_input([4, 0, 0, 0, 0, 0, 0, 0])
+        assert vm.take_next_notification()? == .None
+        assert code_of(try vm.flush()) == 598
+        vm.notify_input_closed()
+        assert vm.should_close_output()
+        let out = written()?
+        let _ = pop<restate.pb.recovery.EndMessage>(mut out)?
+        assert is_drained(out)
+
+        let failed = running(start_message(1))?
+        failed.notify_error(restate.Error.new(500, "boom"))
+        assert !failed.should_close_output()
+        failed.notify_input_closed()
+        assert failed.should_close_output()
+    }
+}
+
+test "clearing a scope makes it known whole" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let _ = vm.state_clear_all(.UserInvocation)?
+        let missing = vm.state_get(.UserInvocation, "k")?
+        let keys = vm.state_get_keys(.UserInvocation)?
+        assert take_all(mut vm)? == [note(missing, .Void), note(keys, .StateKeys([]))]
+        let _ = vm.state_get(.UserObject, "k")?
+        let out = written()?
+        let _ = pop<restate.pb.recovery.ClearAllStateActionMessage>(mut out)?
+        assert pop<restate.pb.recovery.GetStateActionMessage>(mut out)?.result_id == 1
+    }
+}
+
+test "ids run out instead of coming twice" {
+    let ids = Ids { next_result: .Some(MAX_ID), next_span: .Some(MAX_ID) }
+    assert ids.new_result()? == MAX_ID
+    assert (try ids.new_result()) is .Err(.ResultIdsExhausted)
+    assert ids.new_span()? == MAX_ID
+    assert (try ids.new_span()) is .Err(.SpanIdsExhausted)
+    let results = Results { next_handle: .Some(MAX_ID), processed: MAX_ID, ..Results.new() }
+    assert results.new_handle()?.raw == MAX_ID
+    assert (try results.new_handle()) is .Err(.HandlesExhausted)
+    results.receive_cancel()
+    assert results.take().is_some()
+    assert results.processed() == MAX_ID
+}
+
+test "failures and errors on the wire" {
+    assert failure_from_pb(restate.pb.recovery.Failure { code: 65536, message: "overflow" }).code == 500
+    let paused = restate.Error { code: 500, message: "paused", next_retry_delay: .Some(restate.Duration.from_secs(5)), behavior: .Pause }
+    assert error_message(paused).next_retry_delay == .None
+    assert error_message(restate.Error { behavior: .Retry, ..paused }).next_retry_delay == .Some(5000)
+}
+
+test "a commit sends what doesn't fit first, and the head last" {
+    provide { Tape } {
+        let vm = running(start_message(1))?
+        let puts: Vec<Put> = [
+            Put { key: "p1", value: bytes_of("0123456789") }, Put { key: "p2", value: bytes_of("0123456789") },
+            Put { key: "p3", value: bytes_of("0123456789") },
+        ]
+        // The head and the delete take 8, a put 12.
+        vm.begin_commit(.SystemObject, puts, ["old"], Put { key: "head", value: bytes_of("3") }, 20)?
+        let _ = vm.send(a_target(), [])?
+        let commit = vm.end_commit()?
+        give(mut vm, void_result(2))
+        assert take_all(mut vm)? == [note(commit, .Void)]
+        let out = written()?
+        assert pop<restate.pb.recovery.SetStateActionMessage>(mut out)?.key == bytes_of("p1")
+        assert pop<restate.pb.recovery.SetStateActionMessage>(mut out)?.key == bytes_of("p2")
+        let group: restate.pb.recovery.AtomicGroupActionMessage = pop(mut out)?
+        assert group.name == "commit" && group.result_id == 2 && group.actions.len() == 4
+        assert group.actions[0].action is .Some(.SetState(a)) && a.key == bytes_of("p3") && a.record == .RecordNone
+        assert group.actions[1].action is .Some(.ClearState(a)) && a.key == bytes_of("old")
+        assert group.actions[2].action is .Some(.SetState(a)) && a.key == bytes_of("head")
+        assert is_drained(out)
+    }
+}

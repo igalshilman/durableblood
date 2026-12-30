@@ -1,0 +1,40 @@
+/// A commit of many writes under one: they are durable when the write of the head is, or never
+/// were.
+namespace restate.recovery;
+
+/// The most a commit puts in its atomic group, in bytes of keys and values: a quarter of the
+/// runtime's default limit on a message.
+pub const ATOMIC_GROUP_BUDGET: u64 = 8_388_608
+
+@derive(Eq)
+pub struct Put { pub key: str, pub value: Vec<u8> }
+
+priv fn size_of(put: Put) -> u64 { put.key.len() + put.value.len() }
+
+priv fn quietly() -> ActionOptions { ActionOptions { record: .Nothing } }
+
+/// Begins a commit: `puts`, then `deletes`, then the head, the write that commits. What doesn't fit
+/// in `budget` goes first as ordinary writes: nothing names those keys until the head does, so a
+/// crash can cut them anywhere. The rest is in an atomic group, open on return: add what commits
+/// with it, then call `end_commit`, or abort the group.
+pub fn RecoveryVm.begin_commit(mut vm: RecoveryVm, state_scope: StateScope, puts: Vec<Put>, deletes: Vec<str>, head: Put, budget: u64 = ATOMIC_GROUP_BUDGET) needs { restate.Wire } fails { restate.Error } {
+    let in_group: u64 = size_of(head)
+    for put in puts { in_group += size_of(put) }
+    for key in deletes { in_group += key.len() }
+
+    let next: u64 = 0
+    while in_group > budget && next < puts.len() {
+        in_group -= size_of(puts[next])
+        let _ = vm.state_set(state_scope, puts[next].key, puts[next].value, quietly())?
+        next += 1
+    }
+    vm.atomic_group_start()?
+    for i in next..puts.len() { let _ = vm.state_set(state_scope, puts[i].key, puts[i].value, quietly())? }
+    for key in deletes { let _ = vm.state_clear(state_scope, key, quietly())? }
+    let _ = vm.state_set(state_scope, head.key, head.value, quietly())?
+}
+
+/// Sends the commit. It is durable when the result of the handle is there.
+pub fn RecoveryVm.end_commit(mut vm: RecoveryVm) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
+    wanted(vm.atomic_group_end(ActionOptions { name: "commit" }, true)?)
+}

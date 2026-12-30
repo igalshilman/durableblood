@@ -3,6 +3,7 @@ name = "differential"
 version = "0.0.0"
 edition = "2021"
 publish = false
+default-run = "differential"
 
 # Needs a checkout of sdk-shared-core next to this repository.
 [dependencies]

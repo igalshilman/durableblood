@@ -36,8 +36,11 @@ jobs:
   mutants:
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make toolchain
-      - run: make mutants JOBS=1
+      - run: make mutants JOBS=1 SHARD=${{ matrix.shard }}/4

@@ -1,0 +1,153 @@
+/// The ids the attempt hands out, and the results that come back for them.
+namespace restate.recovery;
+
+priv const MAX_ID: u32 = 4_294_967_295
+
+/// Result ids and span ids. They only go up, and never wrap: after the largest there is none.
+@derive(Copy)
+pub struct Ids {
+    priv next_result: Option<u32> = .Some(1),
+    /// The ids below are of the actions of earlier attempts.
+    priv first_result: u32 = 1,
+    priv next_span: Option<u32> = .Some(1),
+}
+
+priv fn after(id: u32) -> Option<u32> { if id == MAX_ID { .None } else { .Some(id + 1) } }
+
+/// Starts with the id the runtime says is free.
+pub fn Ids.start_at(mut ids: Ids, first: u32) requires first >= 1 {
+    ids.next_result = .Some(first)
+    ids.first_result = first
+}
+
+pub fn Ids.new_result(mut ids: Ids) -> u32 fails { Fault } ensures { id => id >= 1 } {
+    let .Some(id) = ids.next_result else { fail .ResultIdsExhausted }
+    ids.next_result = after(id)
+    id
+}
+
+pub fn Ids.new_span(mut ids: Ids) -> u32 fails { Fault } ensures { id => id >= 1 } {
+    let .Some(id) = ids.next_span else { fail .SpanIdsExhausted }
+    ids.next_span = after(id)
+    id
+}
+
+pub fn Ids.is_of_earlier_attempt(ids: Ids, result_id: u32) -> bool { result_id < ids.first_result }
+
+/// The variants an action allows for its result.
+@derive(Copy, Eq)
+pub enum Expected { Void, ValueOrVoid, ValueOrFailure, VoidValueOrFailure, InvocationId, StateKeys }
+
+impl std.Show for Expected {
+    fn show(expected: Self, mut out: str) {
+        out.push(match expected {
+            .Void => "Void",
+            .ValueOrVoid => "ValueOrVoid",
+            .ValueOrFailure => "ValueOrFailure",
+            .VoidValueOrFailure => "VoidValueOrFailure",
+            .InvocationId => "InvocationId",
+            .StateKeys => "StateKeys",
+        })
+    }
+}
+
+pub fn Expected.allows(expected: Expected, value: restate.Value) -> bool {
+    match value {
+        .Void => expected == .Void || expected == .ValueOrVoid || expected == .VoidValueOrFailure,
+        .Success(_) => expected == .ValueOrVoid || expected == .ValueOrFailure || expected == .VoidValueOrFailure,
+        .Failure(_) => expected == .ValueOrFailure || expected == .VoidValueOrFailure,
+        .InvocationId(_) => expected == .InvocationId,
+        .StateKeys(_) => expected == .StateKeys,
+    }
+}
+
+/// A result an action of the attempt waits for.
+@derive(Copy, Eq)
+pub struct Awaited {
+    pub result_id: u32,
+    pub handle: restate.NotificationHandle,
+    pub expected: Expected,
+}
+
+priv struct Ready {
+    priv notification: Notification,
+    /// Whether the runtime sent it, and counts it. A result the VM knew by itself it doesn't.
+    priv from_runtime: bool,
+}
+
+pub struct Results {
+    priv awaited: Map<u32, Awaited>,
+    /// In the order they came.
+    priv ready: std.VecDeque<Ready>,
+    /// The first ones are reserved, as in the invocation VM: 1 is the cancel signal.
+    priv next_handle: Option<u32> = .Some(17),
+    priv processed: u32 = 0,
+}
+
+pub fn Results.new() -> Results { Results { awaited: Map.new(), ready: std.VecDeque.new() } }
+
+/// A handle nothing is awaited on yet.
+pub fn Results.new_handle(mut results: Results) -> restate.NotificationHandle fails { Fault } ensures { handle => handle.raw >= 17 } {
+    let .Some(raw) = results.next_handle else { fail .HandlesExhausted }
+    results.next_handle = after(raw)
+    restate.NotificationHandle { raw }
+}
+
+/// Awaits a result. Only for an action that was sent: no result can come for one that wasn't.
+pub fn Results.expect(mut results: Results, awaited: Awaited) { let _ = results.awaited.insert(awaited.result_id, awaited) }
+
+/// A handle for a result the VM knows by itself.
+pub fn Results.resolved(mut results: Results, move value: restate.Value) -> restate.NotificationHandle fails { Fault } {
+    let handle: restate.NotificationHandle = results.new_handle()?
+    results.ready.push_back(Ready { notification: Notification { handle, value }, from_runtime: false })
+    handle
+}
+
+/// Takes a result of the runtime. Each comes once.
+pub fn Results.receive(mut results: Results, ids: Ids, message: restate.pb.recovery.ResultNotificationMessage) fails { Fault } {
+    let id: u32 = message.result_id
+    if id == 0 { fail .ResultIdIsZero }
+    let .Some(awaited) = results.awaited.get_cloned(id) else {
+        fail if ids.is_of_earlier_attempt(id) { Fault.ResultOfEarlierAttempt(id) } else { Fault.UnexpectedResult(id) }
+    }
+    // The variant is checked before what is in it.
+    let expected: Expected = awaited.expected
+    if message.result is .Some(.StateKeys(_)) && expected != .StateKeys { fail .UnexpectedVariant { result_id: id, expected } }
+    let value: restate.Value = value_of(message)?
+    if !expected.allows(value) { fail .UnexpectedVariant { result_id: id, expected } }
+    let _ = results.awaited.remove(id)
+    results.ready.push_back(Ready { notification: Notification { handle: awaited.handle, value }, from_runtime: true })
+}
+
+priv fn value_of(message: restate.pb.recovery.ResultNotificationMessage) -> restate.Value fails { Fault } {
+    match message.result {
+        // Nothing set: a message this version can't tell from an empty one.
+        .Some(.Void(_)) | .None => .Void,
+        .Some(.Value(value)) => .Success(value.content.clone()),
+        .Some(.Failure(failure)) => .Failure(failure_from_pb(failure)),
+        .Some(.InvocationId(id)) => .InvocationId(id.clone()),
+        .Some(.StateKeys(found)) => {
+            let keys: Vec<str> = []
+            for key in found.keys {
+                keys.push(std.bytes.to_str(key.view_of()) catch { bad => fail .BadStateKey { result_id: message.result_id, at: bad.at } })
+            }
+            .StateKeys(keys)
+        },
+    }
+}
+
+pub fn Results.receive_cancel(mut results: Results) {
+    results.ready.push_back(Ready {
+        notification: Notification { handle: restate.CANCEL_HANDLE, value: .Void }, from_runtime: true,
+    })
+}
+
+/// The next notification, in the order they came. The one who takes it processes it.
+pub fn Results.take(mut results: Results) -> Option<Notification> {
+    let .Some(next) = results.ready.pop_front() else { return .None }
+    if next.from_runtime { results.processed = results.processed.saturating_add(1) }
+    .Some(next.notification.clone())
+}
+
+/// How many notifications of the runtime were taken.
+pub fn Results.processed(results: Results) -> u32 { results.processed }

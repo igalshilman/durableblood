@@ -1,0 +1,523 @@
+/// The life of an attempt without a journal, explored exhaustively: every order in which the
+/// runtime can start, answer, cancel and hang up, and the SDK can act, commit, abort and leave, at
+/// the right time or not, for an attempt with up to three results. `conform` then walks the real VM
+/// along every edge, so what is proved of the model is proved of `RecoveryVm`.
+namespace restate.recovery;
+
+priv const SLOTS: u8 = 3
+/// What the queue holds for the cancel signal.
+priv const CANCEL: u8 = 4
+/// The result id of the first slot.
+priv const BASE: u32 = 5
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum At { Waiting, Running, InGroup, Ended, ShutDown, Failed }
+
+/// A result id, and what became of it.
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Slot {
+    Free
+    /// Its action is in the open group: the runtime knows nothing of it.
+    Held
+    Sent
+    /// The runtime answered; the handler doesn't know yet.
+    Ready
+    Taken
+    /// Its group was aborted.
+    Dropped
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv struct Life {
+    priv at: At = .Waiting,
+    priv slots: [Slot; 3] = [.Free, .Free, .Free],
+    /// The slot of the next result id.
+    priv next: u8 = 0,
+    /// The notifications not taken yet, in order: a slot and one, or `CANCEL`, or 0.
+    priv queue: [u8; 4] = [0, 0, 0, 0],
+    priv cancel: Slot = .Free,
+    /// One write of state: in the open group, known to the runtime, seen by the attempt.
+    priv pending: bool = false,
+    priv stored: bool = false,
+    priv visible: bool = false,
+    priv hung_up: bool = false,
+    /// The notifications the shutdown says were processed.
+    priv reported: u8 = 0,
+    priv farewells: u8 = 0,
+    /// Wrote after a farewell, or a part of a group.
+    priv strayed: bool = false,
+    /// Used a result id twice.
+    priv reused: bool = false,
+    /// Handed out a notification twice.
+    priv repeated: bool = false,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Act {
+    // The runtime
+    Start, Answer(u8), Rogue(u8), CancelSignal, HangUp,
+    // The SDK
+    Ask, Write, Open, Commit, Close, Drop, Take, Finish, Leave, Abort,
+}
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    ReuseDroppedIds
+    SeeDroppedWrites
+    LeakGroupAtShutdown
+    CountUntaken
+    SecondFarewell
+    WaitAfterHangUp
+    KeepTaken
+    LoseGroupResults
+    LoseAnswers
+}
+
+@derive(Copy)
+priv struct LifeModel { priv bug: Bug = .None }
+
+priv fn has_ended(at: At) -> bool { at == .Ended || at == .ShutDown || at == .Failed }
+
+priv fn enqueue(s: Life, notification: u8) -> Life {
+    let n: Life = s
+    for i in 0..4 { if n.queue[i] == 0 { n.queue[i] = notification; return n } }
+    n
+}
+
+priv fn taken(s: Life) -> u8 {
+    let count: u8 = if s.cancel == .Taken { 1 } else { 0 }
+    for i in 0..3 { if s.slots[i] == .Taken { count += 1 } }
+    count
+}
+
+priv fn waiting(s: Life) -> u8 {
+    let count: u8 = 0
+    for i in 0..4 { if s.queue[i] != 0 { count += 1 } }
+    count
+}
+
+/// The attempt is over: what was not taken is lost.
+priv fn over(s: Life, at: At) -> Life {
+    let n: Life = s
+    n.at = at
+    n.farewells += 1
+    n.queue = [0, 0, 0, 0]
+    n.pending = false
+    n
+}
+
+priv fn shuts_down(m: LifeModel, s: Life) -> Life {
+    let n: Life = over(s, .ShutDown)
+    n.reported = taken(s) + (if m.bug == .CountUntaken { waiting(s) } else { 0 })
+    if m.bug == .LeakGroupAtShutdown && s.pending { n.stored = true }
+    n
+}
+
+/// Uses the next result id.
+priv fn uses_id(s: Life, held: bool) -> Life {
+    let n: Life = s
+    if s.slots[s.next.to_u64()] != .Free { n.reused = true }
+    n.slots[s.next.to_u64()] = if held { .Held } else { .Sent }
+    n.next += 1
+    n
+}
+
+priv fn sends_group(m: LifeModel, s: Life) -> Life {
+    let n: Life = s
+    n.at = .Running
+    for i in 0..3 { if s.slots[i] == .Held && m.bug != .LoseGroupResults { n.slots[i] = .Sent } }
+    if s.pending { n.stored = true; n.visible = true }
+    n.pending = false
+    n
+}
+
+priv fn next_life(m: LifeModel, s: Life, act: Act) -> Option<Life> {
+    let n: Life = s
+    if has_ended(s.at) {
+        // Nothing changes anymore, and nothing is written, whatever is called.
+        match act {
+            .Answer(_) | .Rogue(_) => return .None,
+            .HangUp => n.hung_up = true,
+            .Finish => if m.bug == .SecondFarewell { n.farewells += 1 },
+            _ => {},
+        }
+        return .Some(n)
+    }
+    let started: bool = s.at != .Waiting
+    let grouped: bool = s.at == .InGroup
+    match act {
+        .Start => { if started { return .Some(over(s, .Failed)) }; n.at = .Running },
+        .Answer(slot) => {
+            if s.slots[slot.to_u64()] != .Sent { return .None }
+            if m.bug == .LoseAnswers { return .Some(s) }
+            n.slots[slot.to_u64()] = .Ready
+            n = enqueue(n, slot + 1)
+        },
+        // Never asked, not sent yet, or answered already.
+        .Rogue(slot) => {
+            if s.slots[slot.to_u64()] == .Sent { return .None }
+            return .Some(over(s, .Failed))
+        },
+        .CancelSignal => {
+            if !started || s.cancel != .Free { return .Some(over(s, .Failed)) }
+            n.cancel = .Ready
+            n = enqueue(n, CANCEL)
+        },
+        .HangUp => {
+            n.hung_up = true
+            if !started { return .Some(over(n, .Failed)) }
+            if m.bug != .WaitAfterHangUp { return .Some(shuts_down(m, n)) }
+        },
+        .Ask => {
+            if !started { return .Some(over(s, .Failed)) }
+            if s.next == SLOTS { return .None }
+            n = uses_id(s, grouped)
+        },
+        .Write => {
+            if !started { return .Some(over(s, .Failed)) }
+            if s.stored || s.pending { return .None }
+            if grouped { n.pending = true } else { n.stored = true; n.visible = true }
+        },
+        .Open => { if s.at != .Running { return .Some(over(s, .Failed)) }; n.at = .InGroup },
+        // The group's own result comes after those of its actions.
+        .Commit => {
+            if !grouped { return .Some(over(s, .Failed)) }
+            if s.next == SLOTS { return .None }
+            n = uses_id(sends_group(m, s), false)
+        },
+        .Close => { if !grouped { return .Some(over(s, .Failed)) }; n = sends_group(m, s) },
+        .Drop => {
+            if !grouped { return .Some(over(s, .Failed)) }
+            n.at = .Running
+            for i in 0..3 {
+                if s.slots[i] == .Held {
+                    n.slots[i] = .Dropped
+                    if m.bug == .ReuseDroppedIds && n.next.to_u64() > i { n.next = i.to_u8() }
+                }
+            }
+            if m.bug == .SeeDroppedWrites && s.pending { n.visible = true }
+            n.pending = false
+        },
+        .Take => {
+            let first: u8 = s.queue[0]
+            if first != 0 {
+                if first == CANCEL { n.cancel = .Taken } else {
+                    if s.slots[(first - 1).to_u64()] != .Ready { n.repeated = true }
+                    n.slots[(first - 1).to_u64()] = .Taken
+                }
+                if m.bug != .KeepTaken { n.queue = [s.queue[1], s.queue[2], s.queue[3], 0] }
+            }
+        },
+        .Finish => return .Some(over(s, if s.at == .Running { .Ended } else { .Failed })),
+        // The SDK goes away. Before the start there is nothing to say.
+        .Leave => if started { return .Some(shuts_down(m, s)) },
+        .Abort => return .Some(over(s, .Failed)),
+    }
+    .Some(n)
+}
+
+priv const ACTS: [Act; 19] = [
+    .Start, .Answer(0), .Answer(1), .Answer(2), .Rogue(0), .Rogue(1), .Rogue(2), .CancelSignal, .HangUp,
+    .Ask, .Write, .Open, .Commit, .Close, .Drop, .Take, .Finish, .Leave, .Abort,
+]
+
+priv fn broken_law(name: str) -> verify.FailureId { verify.FailureId.invariant("attempt", .Custom(name.clone())) }
+
+impl verify.Model<Life, Act> for LifeModel {
+    fn init(_m: Self, mut out: Vec<Life>) { out.push(Life {}) }
+    fn actions(m: Self, s: Life, mut out: Vec<Act>) {
+        for i in 0..19 { if next_life(m, s, ACTS[i]) is .Some(_) { out.push(ACTS[i]) } }
+    }
+    fn step(m: Self, s: Life, a: Act) -> Option<Life> { next_life(m, s, a) }
+    fn check(_m: Self, s: Life, mut broken: Vec<verify.FailureId>) {
+        // The runtime hears how the attempt ended, once, and nothing after.
+        if s.farewells != (if has_ended(s.at) { 1 } else { 0 }) { broken.push(broken_law("one-farewell")) }
+        if s.strayed { broken.push(broken_law("silent-when-over")) }
+        // No result can come anymore: the handler must not wait for one.
+        if s.hung_up && !has_ended(s.at) { broken.push(broken_law("hang-up-ends")) }
+        // The attempt sees a write if and only if the runtime got it, and that is with its group.
+        if s.visible != s.stored { broken.push(broken_law("sees-what-is-sent")) }
+        if s.reused { broken.push(broken_law("ids-once")) }
+        if s.repeated { broken.push(broken_law("delivered-once")) }
+        // The runtime learns of exactly the notifications the handler got.
+        if s.at == .ShutDown && s.reported != taken(s) { broken.push(broken_law("counts-taken")) }
+        for i in 0..3 {
+            // Every action was either sent or dropped, once no group is open.
+            if s.slots[i] == .Held && (s.at == .Running || s.at == .Ended) { broken.push(broken_law("nothing-held-back")) }
+            // An answer that was not taken is in the queue.
+            if s.slots[i] == .Ready && !has_ended(s.at) {
+                let queued: u8 = 0
+                for j in 0..4 { if s.queue[j].to_u64() == i + 1 { queued += 1 } }
+                if queued != 1 { broken.push(broken_law("queued-once")) }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum LifePred { Asked(u8), Settled(u8), Cancelled, Told }
+@derive(Copy, Eq, Ord, Hash)
+priv enum LifeLaw { Runtime, Handler }
+
+impl verify.Temporal<Life, Act, LifePred, LifeLaw> for LifeModel {
+    fn holds(_m: Self, p: LifePred, s: Life) -> bool {
+        match p {
+            .Asked(slot) => s.slots[slot.to_u64()] == .Sent,
+            .Settled(slot) => s.slots[slot.to_u64()] == .Taken || has_ended(s.at),
+            .Cancelled => s.cancel == .Ready,
+            .Told => s.cancel == .Taken || has_ended(s.at),
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<LifeLaw> {
+        match a { .Answer(_) => .Some(.Runtime), .Take => .Some(.Handler), _ => .None }
+    }
+    fn law_bit(_m: Self, law: LifeLaw) -> u8 { match law { .Runtime => 0, .Handler => 1 } }
+    /// As long as the runtime answers and the handler takes, every action sent gets its result, and
+    /// the cancellation gets through: or the attempt is over.
+    fn properties(_m: Self, mut props: Vec<verify.Property<LifePred>>, mut fair: Vec<verify.Fairness<LifeLaw>>) {
+        for slot in 0..3 { props.push(.LeadsTo { trigger: .Asked(slot.to_u8()), response: .Settled(slot.to_u8()) }) }
+        props.push(.LeadsTo { trigger: .Cancelled, response: .Told })
+        fair.push(.Weak { law: .Runtime }); fair.push(.Weak { law: .Handler })
+    }
+}
+
+impl verify.Named<Act> for LifeModel {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+/// The real VM, told what the model does. Everything it is seen to do comes from what it wrote,
+/// what its calls gave back, and its own state.
+priv struct LifeOfVm {
+    priv vm: Option<RecoveryVm> = .None,
+    priv handles: [u32; 3] = [0, 0, 0],
+    priv asked: u8 = 0,
+    priv seen: Life = Life {},
+}
+
+/// The slot of a handle, and one; `CANCEL` for the cancel signal.
+priv fn slot_of(handles: [u32; 3], handle: restate.NotificationHandle) -> u8 {
+    if handle == restate.CANCEL_HANDLE { return CANCEL }
+    for i in 0..3 { if handles[i] == handle.raw { return i.to_u8() + 1 } }
+    255
+}
+
+priv fn hands_out(mut sut: LifeOfVm, handle: Option<restate.NotificationHandle>) {
+    if handle is .Some(given) && sut.asked < SLOTS {
+        sut.handles[sut.asked.to_u64()] = given.raw
+        // What was not written is held.
+        if sut.seen.slots[sut.asked.to_u64()] == .Free { sut.seen.slots[sut.asked.to_u64()] = .Held }
+        sut.asked += 1
+    }
+}
+
+priv fn act_on(mut vm: RecoveryVm, mut sut: LifeOfVm, a: Act) needs { restate.Wire } fails { restate.Error } {
+    match a {
+        .Start => give(mut vm, start_message(BASE)),
+        .Answer(slot) | .Rogue(slot) => give(mut vm, void_result(BASE + slot.to_u32())),
+        .CancelSignal => give(mut vm, cancel_signal()),
+        .HangUp => { sut.seen.hung_up = true; vm.notify_input_closed() },
+        .Ask => {
+            let handle = vm.state_clear(.UserInvocation, "other", ActionOptions {}, true)?
+            hands_out(mut sut, handle)
+        },
+        .Write => { let _ = vm.state_set(.UserObject, "k", [1])? },
+        .Open => vm.atomic_group_start()?,
+        .Commit => {
+            let handle = vm.atomic_group_end(ActionOptions {}, true)?
+            hands_out(mut sut, handle)
+        },
+        .Close => { let _ = vm.atomic_group_end()? },
+        .Drop => for handle in vm.atomic_group_abort()? {
+            let slot: u8 = slot_of(sut.handles, handle)
+            if slot <= SLOTS { sut.seen.slots[(slot - 1).to_u64()] = .Dropped } else { sut.seen.strayed = true }
+        },
+        .Take => if vm.take_next_notification()? is .Some(taken) {
+            let slot: u8 = slot_of(sut.handles, taken.handle)
+            if slot == CANCEL {
+                if !vm.is_cancelled() { sut.seen.strayed = true }
+                sut.seen.cancel = .Taken
+            } else if slot <= SLOTS {
+                if sut.seen.slots[(slot - 1).to_u64()] != .Ready { sut.seen.repeated = true }
+                sut.seen.slots[(slot - 1).to_u64()] = .Taken
+            } else { sut.seen.strayed = true }
+        },
+        .Finish => vm.end(.Success([1]))?,
+        .Leave => vm.shutdown(),
+        .Abort => vm.notify_error(restate.Error.new(500, "oops")),
+    }
+}
+
+/// The runtime learns of an action with a result.
+priv fn is_told(mut seen: Life, result_id: u32) {
+    if result_id == 0 { return }
+    let slot: u64 = (result_id - BASE).to_u64()
+    if slot >= 3 { seen.strayed = true; return }
+    if seen.slots[slot] != .Free && seen.slots[slot] != .Held { seen.reused = true }
+    seen.slots[slot] = .Sent
+}
+
+/// Notes a frame. `grouped`: a group is open, and this doesn't close it.
+priv fn is_written(mut seen: Life, raw: restate.RawMessage<MessageType>, grouped: bool) fails { Fault } {
+    if seen.farewells > 0 { seen.strayed = true }
+    let is_farewell: bool = raw.header.ty.is_control()
+    if grouped && !is_farewell { seen.strayed = true }
+    match raw.header.ty {
+        .End => { seen.at = .Ended; seen.farewells += 1 },
+        .Error => { seen.at = .Failed; seen.farewells += 1 },
+        .Shutdown => {
+            seen.at = .ShutDown
+            seen.farewells += 1
+            seen.reported = decode<restate.pb.recovery.ShutdownMessage>(raw)?.processed_notifications.to_u8()
+        },
+        .SetStateAction => { seen.stored = true },
+        .ClearStateAction => is_told(mut seen, decode<restate.pb.recovery.ClearStateActionMessage>(raw)?.result_id),
+        .FlushAction => is_told(mut seen, decode<restate.pb.recovery.FlushActionMessage>(raw)?.result_id),
+        .AtomicGroupAction => {
+            let group: restate.pb.recovery.AtomicGroupActionMessage = decode(raw)?
+            for member in group.actions {
+                match member.action {
+                    .Some(.SetState(_)) => { seen.stored = true },
+                    .Some(.ClearState(action)) => is_told(mut seen, action.result_id),
+                    _ => { seen.strayed = true },
+                }
+            }
+            is_told(mut seen, group.result_id)
+        },
+        _ => { seen.strayed = true },
+    }
+}
+
+/// Whether the attempt holds what the model says, and nothing more. `conform` gets to each state one
+/// way, the shortest: only when equal states of the model are equal states of the VM too, whatever
+/// led there, does what holds after the shortest way hold after every other.
+priv fn is_known(sut: LifeOfVm, attempt: Attempt) -> bool {
+    let sent: u64 = 0
+    let held: u64 = 0
+    for i in 0..3 {
+        if sut.seen.slots[i] == .Held { held += 1 }
+        if sut.seen.slots[i] == .Sent {
+            sent += 1
+            let .Some(awaited) = attempt.results.awaited.get_cloned(BASE + i.to_u32()) else { return false }
+            if awaited.handle.raw != sut.handles[i] || awaited.expected != .Void { return false }
+        }
+    }
+    let grouped: bool = match attempt.group {
+        .Some(group) => {
+            let writes: u64 = if sut.seen.pending { 1 } else { 0 }
+            group.awaited.len() == held && group.actions.len() == held + writes && group.state_ops.len() == held + writes
+        },
+        .None => held == 0,
+    }
+    grouped && attempt.results.awaited.len() == sent && attempt.results.processed() == taken(sut.seen).to_u32()
+        && attempt.results.next_handle == .Some(17 + sut.asked.to_u32())
+}
+
+/// What the VM's own state says.
+priv fn look_at(mut sut: LifeOfVm, vm: RecoveryVm) {
+    if vm.cx.ids.next_result is .Some(next) && vm.phase is .Running(_) { sut.seen.next = (next - BASE).to_u8() }
+    sut.seen.queue = [0, 0, 0, 0]
+    sut.seen.pending = false
+    match vm.phase {
+        .WaitingStart => sut.seen.at = .Waiting,
+        .Running(attempt) => {
+            sut.seen.at = if attempt.group.is_some() { .InGroup } else { .Running }
+            if attempt.group is .Some(group) { for op in group.state_ops { if op is .Set { .. } { sut.seen.pending = true } } }
+            sut.seen.visible = attempt.state.get(.UserObject, "k") is .Value(_)
+            if attempt.results.ready.len() > 4 { sut.seen.strayed = true }
+            let ready: std.VecDeque<Ready> = attempt.results.ready.clone()
+            for at in 0..4 {
+                let .Some(next) = ready.pop_front() else { break }
+                let slot: u8 = slot_of(sut.handles, next.notification.handle)
+                sut.seen.queue[at] = slot
+                if slot == CANCEL { sut.seen.cancel = .Ready }
+                else if slot <= SLOTS && sut.seen.slots[(slot - 1).to_u64()] == .Sent { sut.seen.slots[(slot - 1).to_u64()] = .Ready }
+            }
+            if !is_known(sut, attempt) { sut.seen.strayed = true }
+        },
+        .Closed => if sut.seen.at != .Ended { sut.seen.strayed = true },
+        .Over(_) => if sut.seen.at != .ShutDown && sut.seen.at != .Failed { sut.seen.strayed = true },
+    }
+    // Once both said their last, and only then, the SDK closes.
+    if vm.should_close_output() != (sut.seen.hung_up && has_ended(sut.seen.at)) { sut.seen.strayed = true }
+    if vm.cx.cancel_received != (sut.seen.cancel != .Free) || vm.decoder.has_partial_frame() { sut.seen.strayed = true }
+    // The cancellation shows once it was taken.
+    if vm.is_cancelled() != (sut.seen.cancel == .Taken) { sut.seen.strayed = true }
+}
+
+impl verify.Sut<Life, Act> for LifeOfVm {
+    fn reset(mut sut: Self) {
+        let made = try new_vm()
+        sut = LifeOfVm { vm: match move made { .Ok(vm) => .Some(vm), .Err(_) => .None } }
+    }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        let .Some(vm) = std.mem.take(mut sut.vm) else { fail verify.Refused {} }
+        let machine: RecoveryVm = vm
+        let grouped: bool = sut.seen.at == .InGroup && a != .Commit && a != .Close
+        provide { Tape } {
+            // The errors show in the state.
+            let _failed = try act_on(mut machine, mut sut, a)
+            let bytes: Vec<u8> = restate.Wire.Reader.take()
+            let decoder = restate.Decoder.new<MessageType>()
+            decoder.push(bytes.view_of())
+            while (decoder.next() ?? .None) is .Some(raw) {
+                if (try is_written(mut sut.seen, raw, grouped)) is .Err(_) { sut.seen.strayed = true }
+            }
+        }
+        look_at(mut sut, machine)
+        sut.vm = .Some(machine)
+    }
+    fn observe(sut: Self) -> Life { sut.seen }
+}
+
+test "every attempt says how it ended once, and its groups are sent whole or not at all" {
+    let sp = verify.spec<LifeModel, Life, Act>(LifeModel {})
+    let space = sp.explore(.{ name: "attempt", deadlock: true })
+    sp.liveness(space, .{ name: "attempt" })
+    let sut = LifeOfVm {}
+    sp.conform(space, mut sut, .{ name: "attempt" })
+}
+
+test "the VM does what the model does, whatever led there" {
+    verify.property(.{ name: "walks", seed: 11, trials: 4000 }) { mut t =>
+        let state: Life = Life {}
+        let sut = LifeOfVm {}
+        verify.Sut.reset(mut sut)
+        let same: bool = true
+        for _ in 0..t.pick(40) {
+            let act: Act = ACTS[t.pick(19)]
+            let .Some(next) = next_life(LifeModel {}, state, act) else { continue }
+            // Most acts end the attempt at the wrong time: left out for the most, or no walk is long.
+            if has_ended(next.at) && !has_ended(state.at) && t.pick(12) != 0 { continue }
+            let refused = try verify.Sut.apply(mut sut, act)
+            if refused is .Err(_) || verify.Sut.observe(sut) != next { same = false; break }
+            state = next
+        }
+        same
+    }
+}
+
+priv fn life_with(bug: Bug) -> verify.Proof<Act> {
+    let sp = verify.spec<LifeModel, Life, Act>(LifeModel { bug })
+    let found = sp.try_explore(.{ name: "attempt", deadlock: true })
+    if found.verdict is .Violated { .. } { return found.verdict.clone() }
+    sp.try_liveness(found.space, .{ name: "attempt" })
+}
+
+priv fn breaks(what: str, bug: Bug, law: str) -> verify.BreakVerdict {
+    verify.breaks(what, life_with(bug), op: .Some("attempt"), kind: .Some(.Custom(law.clone())))
+}
+
+test "the laws of an attempt catch what they are for" {
+    verify.assert_all_break([
+        breaks("reuses the ids of an aborted group", .ReuseDroppedIds, "ids-once"),
+        breaks("sees the writes of an aborted group", .SeeDroppedWrites, "sees-what-is-sent"),
+        breaks("sends an open group at a shutdown", .LeakGroupAtShutdown, "sees-what-is-sent"),
+        breaks("counts what the handler never got", .CountUntaken, "counts-taken"),
+        breaks("says goodbye twice", .SecondFarewell, "one-farewell"),
+        breaks("waits for a runtime that hung up", .WaitAfterHangUp, "hang-up-ends"),
+        breaks("hands out a result again", .KeepTaken, "delivered-once"),
+        breaks("forgets the results of a sent group", .LoseGroupResults, "nothing-held-back"),
+        verify.breaks("loses answers", life_with(.LoseAnswers), kind: .Some(.Liveness)),
+    ])
+}

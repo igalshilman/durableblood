@@ -1,0 +1,121 @@
+/// What the tests share: a runtime that is played by hand, and shorthands.
+namespace restate.recovery;
+
+/// Everything written, also after the output ended: `Wire.Buffer` would hide that.
+priv layer Tape: restate.Wire, restate.Wire.Reader {
+    let bytes: Shared<Mutex<Vec<u8>>> = std.sync.Shared.new_mutex<Vec<u8>>([])
+    fn send(frame: [u8]) { Shared.with_mutex<Vec<u8>, ()>(bytes, { mut b: Vec<u8> => b.push_bytes(frame) }) }
+    fn finish() {}
+    fn take() -> Vec<u8> { Shared.with_mutex<Vec<u8>, Vec<u8>>(bytes, { mut b: Vec<u8> => std.mem.take(mut b) }) }
+    fn is_finished() -> bool { false }
+}
+
+priv fn give<M: Message>(mut vm: RecoveryVm, message: M) needs { restate.Wire } { vm.notify_input(frame(message).view_of()) }
+
+priv fn new_vm(options: Options = Options {}) -> RecoveryVm fails { restate.Error } {
+    RecoveryVm.new(.Some(CONTENT_TYPE), options)?
+}
+
+/// Nothing of the state is preloaded.
+priv fn start_message(next_result_id: u32) -> restate.pb.recovery.StartMessage {
+    restate.pb.recovery.StartMessage {
+        id: bytes_of("123"), debug_id: "inv_123", key: "my-key",
+        input: .Some(restate.pb.recovery.Value { content: bytes_of("my-input") }),
+        attempt: 1, next_result_id,
+        is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true,
+        is_user_invocation_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
+    }
+}
+
+priv fn running(start: restate.pb.recovery.StartMessage) -> RecoveryVm needs { restate.Wire } fails { restate.Error } {
+    let vm = new_vm()?
+    give(mut vm, start)
+    let _ = vm.is_ready_to_execute()?
+    vm
+}
+
+priv fn result(result_id: u32, move value: restate.pb.recovery.ResultNotificationMessage_Result) -> restate.pb.recovery.ResultNotificationMessage {
+    restate.pb.recovery.ResultNotificationMessage { result_id, result: .Some(value) }
+}
+
+priv fn void_result(result_id: u32) -> restate.pb.recovery.ResultNotificationMessage {
+    result(result_id, .Void(restate.pb.recovery.Void {}))
+}
+
+priv fn value_result(result_id: u32, text: str) -> restate.pb.recovery.ResultNotificationMessage {
+    result(result_id, .Value(restate.pb.recovery.Value { content: bytes_of(text) }))
+}
+
+priv fn cancel_signal() -> restate.pb.recovery.SignalNotificationMessage {
+    restate.pb.recovery.SignalNotificationMessage { signal_id: .Cancel }
+}
+
+priv fn preloaded(state_scope: restate.pb.recovery.StateScope, key: str, value: Option<str>) -> restate.pb.recovery.StartMessage_StateEntry {
+    restate.pb.recovery.StartMessage_StateEntry {
+        r#scope: state_scope, key: bytes_of(key),
+        value: match value { .Some(text) => .Some(restate.pb.recovery.Value { content: bytes_of(text) }), .None => .None },
+    }
+}
+
+priv fn a_target() -> restate.Target { restate.Target { service_name: "MySvc", handler_name: "MyHandler" } }
+
+/// An invocation id a Restate server minted.
+priv const OTHER: str = "inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl"
+
+priv fn success(text: str) -> restate.Value { .Success(bytes_of(text)) }
+
+priv fn note(handle: restate.NotificationHandle, move value: restate.Value) -> Notification { Notification { handle, value } }
+
+priv fn take_all(mut vm: RecoveryVm) -> Vec<Notification> needs { restate.Wire } fails { restate.Error } {
+    let all: Vec<Notification> = []
+    while vm.take_next_notification()? is .Some(next) { all.push(next) }
+    all
+}
+
+/// The code a call failed with, 0 when it didn't.
+priv fn code_of<T>(outcome: Result<T, restate.Error>) -> u16 { match outcome { .Ok(_) => 0, .Err(error) => error.code } }
+
+priv fn is_invalid_input<T>(outcome: Result<T, restate.Error>) -> bool {
+    match outcome { .Ok(_) => false, .Err(error) => error.invalid_input && error.code == 400 }
+}
+
+/// What the VM wrote since the last look, frame by frame.
+priv struct Written { priv frames: std.VecDeque<restate.RawMessage<MessageType>> }
+
+priv fn written() -> Written needs { restate.Wire.Reader } fails { restate.Fault } {
+    let bytes: Vec<u8> = restate.Wire.Reader.take()
+    let decoder = restate.Decoder.new<MessageType>()
+    decoder.push(bytes.view_of())
+    let frames: std.VecDeque<restate.RawMessage<MessageType>> = std.VecDeque.new()
+    while decoder.next()? is .Some(raw) {
+        assert raw.header.flags == 0
+        frames.push_back(raw)
+    }
+    assert !decoder.has_partial_frame()
+    Written { frames }
+}
+
+/// The next frame, which must be an `M`.
+priv fn pop<M: Message>(mut w: Written) -> M fails { Fault } {
+    let .Some(raw) = w.frames.pop_front() else { fail .UnexpectedState { state: "no frame", event: "${M.message_type()}" } }
+    if raw.header.ty != M.message_type() { fail .UnexpectedMessage { ty: raw.header.ty, state: "expecting ${M.message_type()}" } }
+    decode<M>(raw)?
+}
+
+priv fn is_drained(w: Written) -> bool { w.frames.is_empty() }
+
+/// The first frame written since the last look, whatever follows it.
+priv fn first<M: Message>() -> M needs { restate.Wire.Reader } fails { restate.Fault, Fault } {
+    let out: Written = written()?
+    pop<M>(mut out)?
+}
+
+/// Whether the attempt is over because the runtime violated the protocol, and the runtime was told.
+priv fn violated(vm: RecoveryVm) -> bool needs { restate.Wire.Reader } fails { restate.Fault } {
+    let out: Written = written()?
+    let last: Option<restate.RawMessage<MessageType>> = .None
+    while out.frames.pop_front() is .Some(raw) { last = .Some(raw) }
+    let .Some(raw) = last else { return false }
+    let told = try decode<restate.pb.recovery.ErrorMessage>(raw)
+    vm.state() == .Closed && told is .Ok(message) && message.code == 571
+}

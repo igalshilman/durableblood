@@ -1,0 +1,246 @@
+/// Repeats what the Rust VM did, with the answer to every call, its state after it, and every byte
+/// written: `differential.corpus` holds random attempts (see `differential/src/bin/recovery.rs`),
+/// and `rust_tests.corpus` what the tests of the Rust VM do (`differential/recorder/recovery.sh`).
+namespace restate.recovery;
+
+/// Spaces, colons and newlines separate the words of a line and their parts: the recorder writes
+/// others in their place.
+priv fn unescaped(word: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(word, "\u{E000}", " "), "\u{E001}", ":"), "\u{E002}", "\n")
+}
+
+/// `-` is nothing, `''` an empty string.
+priv fn absent(word: str) -> Option<str> {
+    if word == "-" { .None } else if word == "''" { .Some("") } else { .Some(unescaped(word)) }
+}
+
+priv fn label(word: str) -> str { absent(word) ?? "" }
+
+/// Zero when it isn't one: a corpus that can't be read shows as a difference.
+priv fn number(word: str) -> u64 { std.text.parse_u64(word) ?? 0 }
+
+priv fn unhex(word: str) -> Vec<u8> { if word == "-" { [] } else { std.enc.hex_decode_vec(word) ?? [] } }
+
+priv fn hex(bytes: [u8]) -> str { if bytes.len() == 0 { "-" } else { std.enc.hex_str(bytes) } }
+
+priv fn read_value(word: str) -> restate.NonEmptyValue {
+    let p: Vec<str> = std.text.split(word, ":")
+    if p[0] == "s" { return .Success(unhex(p[1])) }
+    let metadata: Vec<restate.Metadata> = []
+    let at: u64 = 3
+    while at + 1 < p.len() { metadata.push(restate.Metadata { key: label(p[at]), value: label(p[at + 1]) }); at += 2 }
+    .Failure(restate.TerminalFailure { code: number(p[1]).to_u16(), message: label(p[2]), metadata })
+}
+
+priv fn read_optional_value(word: str) -> Option<restate.NonEmptyValue> { if word == "-" { .None } else { .Some(read_value(word)) } }
+
+priv fn read_span(word: str) -> Option<SpanId> { if word == "-" { .None } else { .Some(SpanId { raw: number(word).to_u32() }) } }
+
+priv fn read_scope(word: str) -> StateScope {
+    match word { "uo" => .UserObject, "so" => .SystemObject, "ui" => .UserInvocation, _ => .SystemInvocation }
+}
+
+priv fn read_options(word: str) -> ActionOptions {
+    let p: Vec<str> = std.text.split(word, ":")
+    ActionOptions {
+        name: label(p[0]),
+        parent_span: read_span(p[1]),
+        record: match p[2] { "0" => .Default, "1" => .Nothing, "2" => .Summary, _ => .Full },
+    }
+}
+
+priv fn read_target(w: Vec<str>) -> restate.Target {
+    let headers: Vec<restate.Header> = []
+    if w[7] != "-" {
+        for part in std.text.split(w[7], ";") {
+            let pair: Vec<str> = std.text.splitn(part, "=", 2)
+            headers.push(restate.Header { key: label(pair[0]), value: label(pair[1]) })
+        }
+    }
+    restate.Target {
+        service_name: label(w[1]), handler_name: label(w[2]), key: absent(w[3]), idempotency_key: absent(w[4]),
+        r#scope: absent(w[5]), limit_key: absent(w[6]), headers,
+    }
+}
+
+priv fn read_attach(word: str) -> restate.AttachTarget {
+    let p: Vec<str> = std.text.split(word, ":")
+    if p[0] == "i" { return .InvocationId(label(p[1])) }
+    if p[0] == "w" { return .Workflow { name: label(p[1]), key: label(p[2]), r#scope: absent(p[3]) } }
+    .IdempotentRequest {
+        service_name: label(p[1]), service_key: absent(p[2]), handler_name: label(p[3]),
+        idempotency_key: label(p[4]), r#scope: absent(p[5]),
+    }
+}
+
+priv fn read_time(word: str) -> Option<restate.Duration> {
+    if word == "-" { .None } else if word == "max" { .Some(restate.Duration.max()) } else { .Some(restate.Duration.from_millis(number(word))) }
+}
+
+priv fn read_error(w: Vec<str>) -> restate.Error {
+    let error: restate.Error = restate.Error.new(number(w[1]).to_u16(), label(w[2]))
+    error.stacktrace = label(w[3])
+    error.next_retry_delay = read_time(w[4])
+    error.behavior = match w[5] { "Pause" => .Pause, "Fail" => .Fail, _ => .Retry }
+    if w[6] != "-" {
+        let p: Vec<str> = std.text.split(w[6], ":")
+        let at: u64 = 0
+        while at + 1 < p.len() { error.metadata.push(restate.Metadata { key: label(p[at]), value: label(p[at + 1]) }); at += 2 }
+    }
+    error
+}
+
+priv fn show_handle(handle: Option<restate.NotificationHandle>) -> str { match handle { .Some(h) => "h$h", .None => "none" } }
+
+priv fn show_value(value: restate.Value) -> str {
+    match value {
+        .Void => "void",
+        .Success(bytes) => "s:${hex(bytes.view_of())}",
+        .Failure(failure) => {
+            let out: str = "f:${failure.code}:${failure.message}"
+            for m in failure.metadata { out.push(":${m.key}:${m.value}") }
+            out
+        },
+        .StateKeys(keys) => "keys:${std.text.join(keys, ",")}",
+        .InvocationId(id) => "id:$id",
+    }
+}
+
+priv fn show_quoted(text: Option<str>) -> str { match text { .Some(t) => "'$t'", .None => "-" } }
+
+priv fn done(_nothing: ()) -> str { "ok" }
+
+/// Makes the call of a line.
+priv fn repeat(mut vm: RecoveryVm, w: Vec<str>) -> str needs { restate.Wire } fails { restate.Error } {
+    let want: bool = w[w.len() - 1] == "1"
+    match w[0] {
+        "in" => done(vm.notify_input(unhex(w[1]).view_of())),
+        "close" => done(vm.notify_input_closed()),
+        "ready" => "${vm.is_ready_to_execute()?}",
+        "feature" => "${vm.is_feature_supported(number(w[1]).to_u32())}",
+        "input" => {
+            let i: Input = vm.get_input()?
+            let headers: Vec<str> = i.headers.map { h => "${h.key}=${h.value}" }
+            "${i.invocation_id} [${i.key}] [${std.text.join(headers, ",")}] ${hex(i.input.view_of())} ${show_quoted(i.r#scope)} ${show_quoted(i.limit_key)} ${show_quoted(i.idempotency_key)} ${i.attempt}"
+        },
+        "take" => match vm.take_next_notification()? { .Some(n) => "h${n.handle} ${show_value(n.value)}", .None => "none" },
+        "get" => "h${vm.state_get(read_scope(w[1]), label(w[2]), read_options(w[3]))?}",
+        "keys" => "h${vm.state_get_keys(read_scope(w[1]), read_options(w[2]))?}",
+        "set" => show_handle(vm.state_set(read_scope(w[1]), label(w[2]), unhex(w[3]), read_options(w[4]), want)?),
+        "clear" => show_handle(vm.state_clear(read_scope(w[1]), label(w[2]), read_options(w[3]), want)?),
+        "clearall" => show_handle(vm.state_clear_all(read_scope(w[1]), read_options(w[2]), want)?),
+        "call" => {
+            let c: restate.CallHandle = vm.call(read_target(w), unhex(w[8]), read_time(w[9]), read_options(w[10]))?
+            "h${c.invocation_id} h${c.result}"
+        },
+        "send" => "h${vm.send(read_target(w), unhex(w[8]), read_time(w[9]), read_options(w[10]))?}",
+        "attach" => "h${vm.attach_invocation(read_attach(w[1]), read_options(w[2]))?}",
+        "cancel" => show_handle(vm.cancel_invocation(label(w[1]), read_options(w[2]), want)?),
+        "sigread" => "h${vm.signal_read(label(w[1]), number(w[2]).to_u32(), read_options(w[3]))?}",
+        "sigsend" => show_handle(vm.signal_send(label(w[1]), label(w[2]), read_optional_value(w[3]), read_options(w[4]), want)?),
+        "flush" => "h${vm.flush(read_options(w[1]))?}",
+        "gstart" => done(vm.atomic_group_start()?),
+        "gend" => show_handle(vm.atomic_group_end(read_options(w[1]), want)?),
+        "gabort" => "[${std.text.join(vm.atomic_group_abort()?.map { h => "h$h" }, ",")}]",
+        "span" => "${vm.span_start(label(w[1]), read_span(w[2]))?.raw}",
+        "spanend" => done(vm.span_end(SpanId { raw: number(w[1]).to_u32() }, read_optional_value(w[2]))?),
+        "beat" => done(vm.heartbeat()?),
+        "commit" => {
+            let puts: Vec<Put> = [
+                Put { key: "p1", value: bytes_of("0123456789") }, Put { key: "p2", value: bytes_of("abc") }, Put { key: "p3", value: [] },
+            ]
+            done(vm.begin_commit(read_scope(w[1]), puts, ["old"], Put { key: "head", value: bytes_of("3") }, number(w[2]))?)
+        },
+        "endcommit" => "h${vm.end_commit()?}",
+        "end" => done(vm.end(read_value(w[1]))?),
+        "err" => done(vm.notify_error(read_error(w))),
+        "missing" => done(vm.notify_error(missing_features([3, 9]))),
+        "shutdown" => done(vm.shutdown()),
+        unknown => "unknown call $unknown",
+    }
+}
+
+/// The text of an error without the words of the library underneath: those of prost and of Rust's
+/// standard library are their own. What failed, and where, is before them.
+priv fn without_cause(text: str) -> str {
+    let decoded: Vec<str> = std.text.splitn(text, "Cannot decode '", 2)
+    if decoded.len() == 2 { return "${decoded[0]}Cannot decode '${std.text.splitn(decoded[1], "'", 2)[0]}'" }
+    let read: Vec<str> = std.text.splitn(text, "is not valid UTF-8: ", 2)
+    if read.len() == 2 { return "${read[0]}is not valid UTF-8" }
+    // What Rust shows of it depends on its version.
+    let converted: Vec<str> = std.text.splitn(text, "TryFromIntError(", 2)
+    if converted.len() == 2 { return converted[0].clone() }
+    text.clone()
+}
+
+/// Whether both are one error frame, the same but for the words of a library.
+priv fn same_but_cause(expected: Vec<u8>, actual: Vec<u8>) -> bool {
+    let left: Option<restate.pb.recovery.ErrorMessage> = try only_error(expected)
+    let right: Option<restate.pb.recovery.ErrorMessage> = try only_error(actual)
+    left is .Some(a) && right is .Some(b) && a.message != b.message
+        && restate.pb.recovery.ErrorMessage { message: without_cause(a.message), ..a } == restate.pb.recovery.ErrorMessage { message: without_cause(b.message), ..b }
+}
+
+priv fn only_error(bytes: Vec<u8>) -> restate.pb.recovery.ErrorMessage fails { Fault, restate.Fault } {
+    let decoder = restate.Decoder.new<MessageType>()
+    decoder.push(bytes.view_of())
+    let .Some(raw) = decoder.next()? else { fail Fault.TruncatedInput }
+    if raw.header.ty != .Error || !(decoder.next()? is .None) || decoder.has_partial_frame() { fail Fault.TruncatedInput }
+    decode(raw)?
+}
+
+/// What differs from the corpus: the first difference of each script.
+priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs { restate.Wire, restate.Wire.Reader } fails { restate.Error } {
+    let lines: Vec<str> = std.text.lines(corpus)
+    let differences: Vec<str> = []
+    let at: u64 = 0
+    while at < lines.len() {
+        if !lines[at].starts_with("new ") { at += 1; continue }
+        let vm: RecoveryVm = new_vm(Options { keep_written_values_up_to: number(std.text.split(lines[at], " ")[1]) })?
+        let _ = restate.Wire.Reader.take()
+        scripts += 1
+        at += 1
+        while at + 3 < lines.len() && !lines[at].is_empty() {
+            let outcome = try repeat(mut vm, std.text.split(lines[at], " "))
+            let answer: str = match outcome {
+                .Ok(text) => text.clone(),
+                .Err(error) => "E${error.code}${if error.invalid_input { "i" } else { "" }} ${std.text.replace(error.message, "\n", "\\n")}",
+            }
+            let bytes: Vec<u8> = restate.Wire.Reader.take()
+            let state: str = match vm.state() { .Starting => "Starting", .Running => "Running", .Closed => "Closed" }
+            let after: str = "@ $state ${vm.is_cancelled()} ${vm.should_close_output()}"
+            let output: str = "> ${hex(bytes.view_of())}"
+            calls += 1
+            let same: bool = without_cause(lines[at + 1]) == without_cause("= $answer") && lines[at + 2] == after
+                && (lines[at + 3] == output || same_but_cause(unhex(std.text.splitn(lines[at + 3], " ", 2)[1]), bytes))
+            if !same {
+                let expected: str = "${lines[at + 1]}\n${lines[at + 2]}\n${lines[at + 3]}"
+                let seen: str = "= $answer\n$after\n$output"
+                differences.push("line ${at + 1}: ${lines[at]}\n--- rust\n$expected\n--- blood\n$seen")
+                while at < lines.len() && !lines[at].is_empty() { at += 1 }
+                break
+            }
+            at += 4
+        }
+    }
+    differences
+}
+
+priv fn repeats(path: str, at_least: u64) needs { std.sys.Fs } fails { restate.Error, std.sys.IoError, std.Malformed } {
+    let corpus: str = std.sys.Fs.read_text(path)?
+    let scripts: u64 = 0
+    let calls: u64 = 0
+    let differences: Vec<str> = provide { Tape } { compare(corpus, mut scripts, mut calls)? }
+    for i in 0..differences.len() { if i < 12 { let _ = dbg("${differences[i]}") } }
+    let _ = dbg("$scripts scripts, $calls calls, ${differences.len()} differ")
+    assert scripts >= at_least
+    assert differences.is_empty()
+}
+
+test "answers and writes what the Rust VM does" {
+    provide { std.sys.SystemFs } { repeats("recovery/differential.corpus", 150)? }
+}
+
+test "the tests of the Rust VM" {
+    provide { std.sys.SystemFs } { repeats("recovery/rust_tests.corpus", 30)? }
+}

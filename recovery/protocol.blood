@@ -1,0 +1,163 @@
+/// The explicit recovery protocol: its message types and its frames. The framing is
+/// the invocation protocol's, the types are not.
+namespace restate.recovery;
+
+/// What a request of this protocol says it is, and its response.
+pub const CONTENT_TYPE: str = "application/vnd.restate.invocation.explicitrecovery.v1"
+
+/// A type of message. There are no custom ones: a type not listed here violates the protocol.
+@derive(Copy, Eq, Ord, Hash)
+pub enum MessageType {
+    Start
+    Shutdown
+    Error
+    End
+    Heartbeat
+    GetStateAction
+    GetStateKeysAction
+    SetStateAction
+    ClearStateAction
+    ClearAllStateAction
+    CallAction
+    AttachInvocationAction
+    CancelInvocationAction
+    ReadSignalAction
+    SendSignalAction
+    FlushAction
+    AtomicGroupAction
+    SpanStartAction
+    SpanEndAction
+    ResultNotification
+    SignalNotification
+}
+
+priv const ACTION_IDS_FROM: u16 = 0x0400
+priv const NOTIFICATION_IDS_FROM: u16 = 0x8000
+
+pub fn MessageType.id(ty: MessageType) -> u16 {
+    match ty {
+        .Start => 0x0000,
+        .Shutdown => 0x0001,
+        .Error => 0x0002,
+        .End => 0x0003,
+        .Heartbeat => 0x0004,
+        .GetStateAction => 0x0410,
+        .GetStateKeysAction => 0x0411,
+        .SetStateAction => 0x0412,
+        .ClearStateAction => 0x0413,
+        .ClearAllStateAction => 0x0414,
+        .CallAction => 0x0420,
+        .AttachInvocationAction => 0x0421,
+        .CancelInvocationAction => 0x0422,
+        .ReadSignalAction => 0x0430,
+        .SendSignalAction => 0x0431,
+        .FlushAction => 0x0440,
+        .AtomicGroupAction => 0x0441,
+        .SpanStartAction => 0x0450,
+        .SpanEndAction => 0x0451,
+        .ResultNotification => 0x8000,
+        .SignalNotification => 0x8001,
+    }
+}
+
+impl restate.MessageRegistry for MessageType {
+    fn from_id(id: u16) -> Self fails { restate.Fault } {
+        match id {
+            0x0000 => .Start,
+            0x0001 => .Shutdown,
+            0x0002 => .Error,
+            0x0003 => .End,
+            0x0004 => .Heartbeat,
+            0x0410 => .GetStateAction,
+            0x0411 => .GetStateKeysAction,
+            0x0412 => .SetStateAction,
+            0x0413 => .ClearStateAction,
+            0x0414 => .ClearAllStateAction,
+            0x0420 => .CallAction,
+            0x0421 => .AttachInvocationAction,
+            0x0422 => .CancelInvocationAction,
+            0x0430 => .ReadSignalAction,
+            0x0431 => .SendSignalAction,
+            0x0440 => .FlushAction,
+            0x0441 => .AtomicGroupAction,
+            0x0450 => .SpanStartAction,
+            0x0451 => .SpanEndAction,
+            0x8000 => .ResultNotification,
+            0x8001 => .SignalNotification,
+            other => fail .UnknownMessageType(other),
+        }
+    }
+}
+
+impl std.Show for MessageType {
+    fn show(ty: Self, mut out: str) {
+        out.push(match ty {
+            .Start => "Start",
+            .Shutdown => "Shutdown",
+            .Error => "Error",
+            .End => "End",
+            .Heartbeat => "Heartbeat",
+            .GetStateAction => "GetStateAction",
+            .GetStateKeysAction => "GetStateKeysAction",
+            .SetStateAction => "SetStateAction",
+            .ClearStateAction => "ClearStateAction",
+            .ClearAllStateAction => "ClearAllStateAction",
+            .CallAction => "CallAction",
+            .AttachInvocationAction => "AttachInvocationAction",
+            .CancelInvocationAction => "CancelInvocationAction",
+            .ReadSignalAction => "ReadSignalAction",
+            .SendSignalAction => "SendSignalAction",
+            .FlushAction => "FlushAction",
+            .AtomicGroupAction => "AtomicGroupAction",
+            .SpanStartAction => "SpanStartAction",
+            .SpanEndAction => "SpanEndAction",
+            .ResultNotification => "ResultNotification",
+            .SignalNotification => "SignalNotification",
+        })
+    }
+}
+
+/// Something the SDK has the runtime do.
+pub fn MessageType.is_action(ty: MessageType) -> bool { ACTION_IDS_FROM <= ty.id() && ty.id() < NOTIFICATION_IDS_FROM }
+
+/// Something the runtime tells the handler.
+pub fn MessageType.is_notification(ty: MessageType) -> bool { ty.id() >= NOTIFICATION_IDS_FROM }
+
+pub fn MessageType.is_control(ty: MessageType) -> bool { ty.id() < ACTION_IDS_FROM }
+
+/// A protobuf message of the protocol.
+pub trait Message {
+    fn message_type() -> MessageType;
+    fn encoded_len(m: Self) -> u64;
+    fn write(m: Self, mut w: proto.Writer);
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error };
+}
+
+/// Decodes as the other implementations do: any size, unknown fields dropped.
+priv const ANY_MESSAGE: proto.Options = proto.Options {
+    max_message_bytes: 18_446_744_073_709_551_615,
+    max_fields: 18_446_744_073_709_551_615,
+    max_unknown_bytes: 18_446_744_073_709_551_615,
+    discard_unknown: true,
+}
+
+/// The bytes of a message, header first. The 16 bits between type and length are reserved: zero.
+pub fn frame<M: Message>(message: M) -> Vec<u8> {
+    let length: u64 = Message.encoded_len(message)
+    let ty: MessageType = M.message_type()
+    let out = std.bytes.Bytes.with_capacity(8 + length)
+    out.push_u64_be(restate.pack_header(ty.id(), 0, length.to_u32()))
+    let w = proto.Writer.from_bytes(move out)
+    Message.write(message, mut w)
+    w.finish()
+}
+
+pub fn decode<M: Message>(raw: restate.RawMessage<MessageType>) -> M fails { Fault } {
+    M.decode(raw.payload.view_of(), ANY_MESSAGE) catch { cause => fail .Undecodable { ty: M.message_type(), cause } }
+}
+
+/// What an atomic group can hold: actions that change something, and ask nothing of the runtime.
+/// That a read or a flush is never put in a group is checked by the compiler: it isn't one.
+pub trait Groupable {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action;
+}

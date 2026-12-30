@@ -1,0 +1,94 @@
+/// The vocabulary of the VM's API, beside what it shares with the invocation VM's.
+namespace restate.recovery;
+
+/// Whose state a key is in, and who it is for. The same key in two scopes names two values.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum StateScope {
+    /// The state of the object the invocation targets, for user code. Every invocation of the
+    /// object sees it, and it outlives them.
+    UserObject
+    /// The same, for the SDK itself.
+    SystemObject
+    /// The state of the invocation, for user code. Its attempts see it, and it ends with it.
+    UserInvocation
+    /// The same, for the SDK itself.
+    SystemInvocation
+}
+
+pub fn StateScope.is_object(state_scope: StateScope) -> bool { state_scope == .UserObject || state_scope == .SystemObject }
+
+priv fn scope_to_pb(state_scope: StateScope) -> restate.pb.recovery.StateScope {
+    match state_scope {
+        .UserObject => .UserObject,
+        .SystemObject => .SystemObject,
+        .UserInvocation => .UserInvocation,
+        .SystemInvocation => .SystemInvocation,
+    }
+}
+
+/// How much of an action the runtime records.
+@derive(Copy, Eq, Show, std.Default)
+pub enum RecordLevel {
+    /// What the runtime keeps for that kind of action.
+    @std.Default(default)
+    Default
+    Nothing
+    Summary
+    Full
+}
+
+/// A span of the attempt.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct SpanId { pub raw: u32 }
+
+/// How an action appears in the runtime's record of the attempt. None of it changes what it does.
+@derive(Eq)
+pub struct ActionOptions {
+    pub name: str = "",
+    /// The span the action is inside of, ended or not.
+    pub parent_span: Option<SpanId> = .None,
+    pub record: RecordLevel = .Default,
+}
+
+/// The invocation, and this attempt of it.
+@derive(Eq, Show)
+pub struct Input {
+    pub invocation_id: str,
+    pub key: str,
+    pub headers: Vec<restate.Header>,
+    pub input: Vec<u8>,
+    pub r#scope: Option<str>,
+    pub limit_key: Option<str>,
+    pub idempotency_key: Option<str>,
+    /// 1 for the first.
+    pub attempt: u32,
+}
+
+@derive(Eq)
+pub struct ResponseHead {
+    pub status_code: u16,
+    pub headers: Vec<restate.Header>,
+}
+
+/// The result of the action that returned `handle`, or the cancel signal (`restate.CANCEL_HANDLE`).
+@derive(Eq, Show)
+pub struct Notification {
+    pub handle: restate.NotificationHandle,
+    pub value: restate.Value,
+}
+
+@derive(Copy)
+pub struct Options {
+    /// The largest value this attempt writes that is kept, to answer its own reads. Of a larger one
+    /// only that the key has a value is known.
+    pub keep_written_values_up_to: u64 = 4096,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AttemptState {
+    /// Waiting for the start message.
+    Starting
+    Running
+    /// The handler ended, the attempt was shut down, or it failed.
+    Closed
+}

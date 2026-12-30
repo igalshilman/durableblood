@@ -1,0 +1,174 @@
+/// Ties every generated message to its message type, and the actions a group can hold to their
+/// place in it.
+namespace restate.recovery;
+
+impl Message for restate.pb.recovery.StartMessage {
+    fn message_type() -> MessageType { .Start }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.StartMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.StartMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.StartMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ShutdownMessage {
+    fn message_type() -> MessageType { .Shutdown }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ShutdownMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ShutdownMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ShutdownMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ErrorMessage {
+    fn message_type() -> MessageType { .Error }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ErrorMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ErrorMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ErrorMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.EndMessage {
+    fn message_type() -> MessageType { .End }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.EndMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.EndMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.EndMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.HeartbeatMessage {
+    fn message_type() -> MessageType { .Heartbeat }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.HeartbeatMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.HeartbeatMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.HeartbeatMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.GetStateActionMessage {
+    fn message_type() -> MessageType { .GetStateAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.GetStateActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.GetStateActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.GetStateActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.GetStateKeysActionMessage {
+    fn message_type() -> MessageType { .GetStateKeysAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.GetStateKeysActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.GetStateKeysActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.GetStateKeysActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.SetStateActionMessage {
+    fn message_type() -> MessageType { .SetStateAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.SetStateActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.SetStateActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.SetStateActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ClearStateActionMessage {
+    fn message_type() -> MessageType { .ClearStateAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ClearStateActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ClearStateActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ClearStateActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ClearAllStateActionMessage {
+    fn message_type() -> MessageType { .ClearAllStateAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ClearAllStateActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ClearAllStateActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ClearAllStateActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.CallActionMessage {
+    fn message_type() -> MessageType { .CallAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.CallActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.CallActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.CallActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.AttachInvocationActionMessage {
+    fn message_type() -> MessageType { .AttachInvocationAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.AttachInvocationActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.AttachInvocationActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.AttachInvocationActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.CancelInvocationActionMessage {
+    fn message_type() -> MessageType { .CancelInvocationAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.CancelInvocationActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.CancelInvocationActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.CancelInvocationActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ReadSignalActionMessage {
+    fn message_type() -> MessageType { .ReadSignalAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ReadSignalActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ReadSignalActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ReadSignalActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.SendSignalActionMessage {
+    fn message_type() -> MessageType { .SendSignalAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.SendSignalActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.SendSignalActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.SendSignalActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.FlushActionMessage {
+    fn message_type() -> MessageType { .FlushAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.FlushActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.FlushActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.FlushActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.AtomicGroupActionMessage {
+    fn message_type() -> MessageType { .AtomicGroupAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.AtomicGroupActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.AtomicGroupActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.AtomicGroupActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.SpanStartActionMessage {
+    fn message_type() -> MessageType { .SpanStartAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.SpanStartActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.SpanStartActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.SpanStartActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.SpanEndActionMessage {
+    fn message_type() -> MessageType { .SpanEndAction }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.SpanEndActionMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.SpanEndActionMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.SpanEndActionMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.ResultNotificationMessage {
+    fn message_type() -> MessageType { .ResultNotification }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.ResultNotificationMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.ResultNotificationMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.ResultNotificationMessage.decode(payload, options)? }
+}
+
+impl Message for restate.pb.recovery.SignalNotificationMessage {
+    fn message_type() -> MessageType { .SignalNotification }
+    fn encoded_len(m: Self) -> u64 { restate.pb.recovery.SignalNotificationMessage.encoded_len(m) }
+    fn write(m: Self, mut w: proto.Writer) { restate.pb.recovery.SignalNotificationMessage.write(m, mut w) }
+    fn decode(payload: [u8], options: proto.Options) -> Self fails { proto.Error } { restate.pb.recovery.SignalNotificationMessage.decode(payload, options)? }
+}
+
+impl Groupable for restate.pb.recovery.SetStateActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .SetState(m) }
+}
+
+impl Groupable for restate.pb.recovery.ClearStateActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .ClearState(m) }
+}
+
+impl Groupable for restate.pb.recovery.ClearAllStateActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .ClearAllState(m) }
+}
+
+impl Groupable for restate.pb.recovery.CallActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .Call(m) }
+}
+
+impl Groupable for restate.pb.recovery.CancelInvocationActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .CancelInvocation(m) }
+}
+
+impl Groupable for restate.pb.recovery.SendSignalActionMessage {
+    fn into_group(move m: Self) -> restate.pb.recovery.AtomicGroupActionMessage_Action_Action { .SendSignal(m) }
+}

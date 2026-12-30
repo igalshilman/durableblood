@@ -173,6 +173,8 @@ pub struct Decoder<T> {
     priv pending: Option<MessageHeader<T>> = .None,
 }
 
+pub fn Decoder.new<T>() -> Decoder<T> { Decoder { buffer: std.bytes.Bytes.new() } }
+
 pub fn Decoder.push<T>(mut decoder: Decoder<T>, chunk: [u8]) { decoder.buffer.push_bytes(chunk) }
 
 /// Whether part of a frame is there and the rest is not.

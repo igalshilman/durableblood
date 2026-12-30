@@ -1,0 +1,93 @@
+/// The values user code passes to an action that the runtime would refuse as malformed. Checked
+/// before the action is sent, an invalid one fails that action alone, with an error user code can
+/// catch, instead of the whole attempt.
+namespace restate.recovery;
+
+/// `inv_`, the version of the scheme, then a partition key (64 bits) and a ULID (128 bits), both in
+/// base62 and padded to a fixed width.
+priv const ID_PREFIX: str = "inv_1"
+priv const ID_LENGTH: u64 = 38
+priv const ULID_FROM: u64 = 16
+
+/// The largest of each, 2^64 - 1 and 2^128 - 1. Of two numbers as wide, the larger is the one with
+/// the larger first digit that differs: no need for the numbers themselves.
+priv const MAX_PARTITION_KEY: str = "lYGhA16ahyf"
+priv const MAX_ULID: str = "7N42dgm5tFLK9N8MT7fHC7"
+
+/// The value of a base62 digit: `0-9`, `a-z`, `A-Z`.
+priv fn base62(c: u8) -> Option<u8> {
+    if '0' <= c && c <= '9' { .Some(c - '0') }
+    else if 'a' <= c && c <= 'z' { .Some(c - 'a' + 10) }
+    else if 'A' <= c && c <= 'Z' { .Some(c - 'A' + 36) }
+    else { .None }
+}
+
+priv fn exceeds(digits: [u8], limit: [u8]) -> bool requires digits.len() == limit.len() {
+    for i in 0..digits.len() {
+        let digit: u8 = base62(digits[i]) ?? 0
+        let most: u8 = base62(limit[i]) ?? 0
+        if digit != most { return digit > most }
+    }
+    false
+}
+
+/// Why `id` isn't an invocation id; `.None` when it is one.
+priv fn problem_with_invocation_id(id: str) -> Option<str> {
+    let bytes: [u8] = id
+    let why: str = if !id.starts_with("inv_") {
+        "it does not start with 'inv_'"
+    } else if !id.starts_with(ID_PREFIX) {
+        "its version is not 1 (it does not start with 'inv_1')"
+    } else if bytes.len() != ID_LENGTH {
+        "it is not 38 characters long ('inv_1' and 33 base62 digits)"
+    } else if !all_bytes(bytes, 5, { c => base62(c).is_some() }) {
+        "it has a character that is not a base62 digit (0-9, a-z, A-Z)"
+    } else if exceeds(bytes[5..ULID_FROM], MAX_PARTITION_KEY) || exceeds(bytes[ULID_FROM..ID_LENGTH], MAX_ULID) {
+        "its digits are out of range"
+    } else {
+        return .None
+    }
+    .Some("'$id' is not an invocation id: $why")
+}
+
+priv fn all_bytes(bytes: [u8], start: u64, holds: |u8| -> bool) -> bool {
+    for i in start..bytes.len() { if !holds(bytes[i]) { return false } }
+    true
+}
+
+/// Why `name` isn't a scope: 1 to 36 characters of `[a-zA-Z0-9_.-]`.
+priv fn problem_with_scope(name: str) -> Option<str> {
+    let bytes: [u8] = name
+    let why: str = if bytes.len() == 0 {
+        "it is empty"
+    } else if bytes.len() > 36 {
+        "it is longer than 36 characters"
+    } else if !all_bytes(bytes, 0, { c => base62(c).is_some() || c == '_' || c == '.' || c == '-' }) {
+        "it has a character outside [a-zA-Z0-9_.-]"
+    } else {
+        return .None
+    }
+    .Some("'$name' is not a scope: $why")
+}
+
+priv fn problem_with_optional_scope(name: Option<str>) -> Option<str> {
+    match name { .Some(given) => problem_with_scope(given), .None => .None }
+}
+
+priv fn problem_with_target(target: restate.Target) -> Option<str> {
+    if target.idempotency_key is .Some(key) && key.is_empty() { return .Some("the idempotency key is empty") }
+    if target.limit_key is .Some(key) {
+        if key.is_empty() { return .Some("the limit key is empty") }
+        if target.r#scope is .None { return .Some("a limit key needs a scope") }
+    }
+    problem_with_optional_scope(target.r#scope)
+}
+
+priv fn problem_with_attach(target: restate.AttachTarget) -> Option<str> {
+    match target {
+        .InvocationId(id) => problem_with_invocation_id(id),
+        .Workflow { r#scope: s, .. } => problem_with_optional_scope(s),
+        .IdempotentRequest { idempotency_key, r#scope: s, .. } =>
+            if idempotency_key.is_empty() { .Some("the idempotency key is empty") } else { problem_with_optional_scope(s) },
+    }
+}

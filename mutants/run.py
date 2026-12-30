@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Plants one bug at a time in a copy of the VM, and tells which tests catch it.
 
-Usage: mutants/run.py [--jobs N] [part of a name]...   Fails when a mutant survives.
+Usage: mutants/run.py [--jobs N] [--shard I/N] [--all] [part of a name]...
+
+Fails when a mutant survives. Stops at the first test that fails, unless told to run --all of them.
 """
 import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
+
+import recovery
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -81,6 +85,8 @@ MUTANTS = [
     ("ends without a word", "vm/progress.blood", "            Wire.send(frame(restate.pb.EndMessage {}).view_of())\n", ""),
 ]
 
+MUTANTS += recovery.MUTANTS
+
 def run(original, mutant):
     name, path, code, bug = mutant
     with tempfile.TemporaryDirectory(prefix="mutant-") as parent:
@@ -104,7 +110,9 @@ def main():
     ALL = "--all" in args
     if ALL: args.remove("--all")
     if args[:1] == ["--jobs"]: jobs, args = int(args[1]), args[2:]
-    chosen = [m for m in MUTANTS if not args or any(a in m[0] for a in args)]
+    shard, shards = 1, 1
+    if args[:1] == ["--shard"]: (shard, shards), args = map(int, args[1].split("/")), args[2:]
+    chosen = [m for m in MUTANTS if not args or any(a in m[0] for a in args)][shard - 1::shards]
     bad = 0
     # The package as it is now, whatever happens to it in the meantime.
     with tempfile.TemporaryDirectory(prefix="mutants-") as parent, concurrent.futures.ThreadPoolExecutor(jobs) as pool:

@@ -1,0 +1,154 @@
+/// Everything the VM can fail with on its own account: a closed set, so that each has its code and
+/// its text in exactly one place.
+namespace restate.recovery;
+
+@derive(Eq)
+pub enum Fault {
+    // The request
+    MissingContentType
+    /// Of another protocol, or of another version of this one.
+    OtherContentType(str)
+
+    // The runtime violated the protocol
+    BadFrame(restate.Fault)
+    TruncatedInput
+    ReservedBits { ty: MessageType, flags: u16 }
+    Undecodable { ty: MessageType, cause: proto.Error }
+    UnexpectedMessage { ty: MessageType, state: str }
+    InputClosedBeforeStart
+    NextResultIdIsZero
+    UnknownStateScope(i32)
+    BadPreloadedKey { at: u64 }
+    ResultIdIsZero
+    ResultOfEarlierAttempt(u32)
+    UnexpectedResult(u32)
+    UnexpectedVariant { result_id: u32, expected: Expected }
+    BadStateKey { result_id: u32, at: u64 }
+    SecondCancelSignal
+    UnknownSignal(i32)
+
+    // The SDK misused the VM
+    UnexpectedState { state: str, event: str }
+    NotInAtomicGroup { event: str }
+    NoOpenAtomicGroup { event: str }
+    UnknownSpan(SpanId)
+    ObjectStateWithoutKey
+    InvokeTimeOutOfBounds
+    ResultIdsExhausted
+    SpanIdsExhausted
+    HandlesExhausted
+
+    /// User code passed a value the runtime would refuse: that action fails alone.
+    InvalidInput(str)
+
+    Closed { event: str }
+    ShutDown
+}
+
+pub fn Fault.code(fault: Fault) -> u16 {
+    match fault {
+        .MissingContentType | .OtherContentType(_) => restate.UNSUPPORTED_MEDIA_TYPE,
+        .BadFrame(_) | .TruncatedInput | .ReservedBits { .. } | .Undecodable { .. } | .UnexpectedMessage { .. }
+            | .InputClosedBeforeStart | .NextResultIdIsZero | .UnknownStateScope(_) | .BadPreloadedKey { .. }
+            | .ResultIdIsZero | .ResultOfEarlierAttempt(_) | .UnexpectedResult(_) | .UnexpectedVariant { .. }
+            | .BadStateKey { .. } | .SecondCancelSignal | .UnknownSignal(_) => restate.PROTOCOL_VIOLATION,
+        .UnexpectedState { .. } | .NotInAtomicGroup { .. } | .NoOpenAtomicGroup { .. } | .UnknownSpan(_)
+            | .ObjectStateWithoutKey | .InvokeTimeOutOfBounds | .ResultIdsExhausted | .SpanIdsExhausted
+            | .HandlesExhausted => restate.INTERNAL,
+        .InvalidInput(_) => restate.BAD_REQUEST,
+        .Closed { .. } => restate.CLOSED,
+        .ShutDown => restate.SUSPENDED,
+    }
+}
+
+impl std.Show for Fault {
+    fn show(fault: Self, mut out: str) {
+        match fault {
+            .MissingContentType => out.push("${restate.Fault.MissingContentType}"),
+            .OtherContentType(found) => out.push("${restate.Fault.OtherContentType(found.clone())}"),
+            .BadFrame(cause) => out.push("$cause"),
+            .TruncatedInput => out.push("The input was closed with a truncated message in the buffer"),
+            .ReservedBits { ty, flags } => {
+                let digits = std.text.fmt_hex_u64(flags.to_u64(), 4)
+                out.push("The reserved bits of the header of '$ty' are set: 0x$digits")
+            },
+            .Undecodable { ty, cause } => out.push("Cannot decode '$ty': $cause"),
+            .UnexpectedMessage { ty, state } => out.push("Unexpected message '$ty' while $state"),
+            .InputClosedBeforeStart => out.push("The input was closed before the start message"),
+            .NextResultIdIsZero => out.push("StartMessage.next_result_id is 0"),
+            .UnknownStateScope(found) => out.push("StartMessage.state_map names the state scope $found, which is not a scope of this version"),
+            .BadPreloadedKey { at } => out.push("StartMessage.state_map key is not valid UTF-8: invalid at byte $at"),
+            .ResultIdIsZero => out.push("ResultNotificationMessage.result_id is 0"),
+            .ResultOfEarlierAttempt(id) => out.push("Result $id: the id is below this attempt's next_result_id, so it belongs to an earlier attempt"),
+            .UnexpectedResult(id) => out.push("Result $id: this attempt sent no action with that result id, or the result came twice"),
+            .UnexpectedVariant { result_id, expected } => out.push("Result $result_id is of a variant its action does not allow, expected $expected"),
+            .BadStateKey { result_id, at } => out.push("Result $result_id contains a state key that is not valid UTF-8: invalid at byte $at"),
+            .SecondCancelSignal => out.push("A second cancel signal: this attempt already knew of the cancellation"),
+            .UnknownSignal(id) => out.push("The built-in signal $id is not one of this version"),
+            .UnexpectedState { state, event } => out.push("Unexpected state '\"$state\"' when invoking '\"$event\"'"),
+            .NotInAtomicGroup { event } => out.push("'$event' cannot be made while an atomic group is open: a group holds state changes, calls, cancels and signals sent, and is closed before anything else is done"),
+            .NoOpenAtomicGroup { event } => out.push("'$event' needs an open atomic group"),
+            .UnknownSpan(span) => out.push("Unknown span ${span.raw}: it was never started by this attempt, or it was already ended"),
+            .ObjectStateWithoutKey => out.push("The target of this invocation has no key: there is no object state (user or system) to read or write"),
+            .InvokeTimeOutOfBounds => out.push("${restate.Fault.DurationOutOfBounds { what: "invoke time" }}"),
+            .ResultIdsExhausted => out.push("The invocation used every result id: no further action can have a result"),
+            .SpanIdsExhausted => out.push("The attempt used every span id: no further span can be started"),
+            .HandlesExhausted => out.push("The attempt used every notification handle: no further handle can be allocated"),
+            .InvalidInput(why) => out.push(why),
+            .Closed { event } => out.push("State machine was closed when invoking '$event'"),
+            .ShutDown => out.push("The attempt was shut down: Restate closed its side of the stream, so no result can arrive anymore"),
+        }
+    }
+}
+
+pub fn Fault.to_error(fault: Fault) -> restate.Error {
+    restate.Error { code: fault.code(), message: "$fault", invalid_input: fault is .InvalidInput(_) }
+}
+
+/// The handler needs what the attempt doesn't support.
+priv const UNSUPPORTED_FEATURE: u16 = 573
+
+/// The error of a handler that needs features the attempt doesn't support. The runtime reads them
+/// from its metadata.
+pub fn missing_features(features: Vec<u32>) -> restate.Error {
+    let numbers: str = std.text.join(features.map { f => "$f" }, ",")
+    restate.Error {
+        code: UNSUPPORTED_FEATURE,
+        message: "The handler needs features this attempt does not support: $numbers",
+        metadata: [restate.Metadata { key: "restate.missing_features", value: numbers.clone() }],
+    }
+}
+
+/// The message that tells the runtime how the attempt failed.
+pub fn error_message(error: restate.Error) -> restate.pb.recovery.ErrorMessage {
+    restate.pb.recovery.ErrorMessage {
+        code: error.code.to_u32(),
+        message: error.message.clone(),
+        stacktrace: error.stacktrace.clone(),
+        next_retry_delay: match error.next_retry_delay {
+            .Some(delay) => if error.behavior == .Retry { .Some(delay.to_millis() ?? 18_446_744_073_709_551_615) } else { .None },
+            .None => .None,
+        },
+        behavior: match error.behavior { .Retry => .Retry, .Pause => .Pause, .Fail => .Fail },
+        metadata: metadata_to_pb(error.metadata),
+    }
+}
+
+priv fn metadata_to_pb(metadata: Vec<restate.Metadata>) -> Vec<restate.pb.recovery.FailureMetadata> {
+    metadata.map { m => restate.pb.recovery.FailureMetadata { key: m.key.clone(), value: m.value.clone() } }
+}
+
+priv fn failure_to_pb(failure: restate.TerminalFailure) -> restate.pb.recovery.Failure {
+    restate.pb.recovery.Failure {
+        code: failure.code.to_u32(), message: failure.message.clone(), metadata: metadata_to_pb(failure.metadata),
+    }
+}
+
+/// A code that doesn't fit 16 bits is as good as any: 500.
+priv fn failure_from_pb(failure: restate.pb.recovery.Failure) -> restate.TerminalFailure {
+    restate.TerminalFailure {
+        code: if failure.code > 65535 { restate.INTERNAL } else { failure.code.to_u16() },
+        message: failure.message.clone(),
+        metadata: failure.metadata.map { m => restate.Metadata { key: m.key.clone(), value: m.value.clone() } },
+    }
+}

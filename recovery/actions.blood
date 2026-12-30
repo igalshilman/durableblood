@@ -1,0 +1,308 @@
+/// What the handler does. Every action is written at once, or kept in the open atomic group.
+namespace restate.recovery;
+
+priv fn action_name(options: ActionOptions) -> str { options.name.clone() }
+
+priv fn record_of(options: ActionOptions) -> restate.pb.recovery.RecordLevel {
+    match options.record {
+        .Default => .RecordDefault,
+        .Nothing => .RecordNone,
+        .Summary => .RecordSummary,
+        .Full => .RecordFull,
+    }
+}
+
+/// The parent span an action names, 0 for none.
+priv fn parent_of(attempt: Attempt, span: Option<SpanId>) -> u32 fails { Fault } {
+    let .Some(parent) = span else { return 0 }
+    if !attempt.spans.is_started(parent.raw) { fail .UnknownSpan(parent) }
+    parent.raw
+}
+
+/// The attempt, for an action an atomic group can hold.
+priv fn writing(move phase: Phase, event: str) -> Attempt fails { Fault } {
+    match move phase { .Running(attempt) => attempt, other => fail unexpected(other, event) }
+}
+
+/// The attempt, for an action no group can hold.
+priv fn outside_group(move phase: Phase, event: str) -> Attempt fails { Fault } {
+    match move phase {
+        .Running(attempt) if attempt.group is .None => attempt,
+        other => fail unexpected(other, event),
+    }
+}
+
+priv fn check_has_object(cx: Context, state_scope: StateScope) fails { Fault } {
+    if state_scope.is_object() && cx.started()?.input.key.is_empty() { fail .ObjectStateWithoutKey }
+}
+
+/// A result id with its handle. A group awaits its results only once it is sent.
+priv fn new_result(mut cx: Context, mut attempt: Attempt, expected: Expected) -> Awaited fails { Fault } {
+    let awaited = Awaited { result_id: cx.ids.new_result()?, handle: attempt.results.new_handle()?, expected }
+    match std.mem.take(mut attempt.group) {
+        .Some(open) => {
+            let group: OpenGroup = open
+            group.awaited.push(awaited)
+            attempt.group = .Some(group)
+        },
+        .None => attempt.results.expect(awaited),
+    }
+    awaited
+}
+
+/// The same for a result the caller may not want.
+priv fn new_optional_result(mut cx: Context, mut attempt: Attempt, wanted: bool, expected: Expected) -> Option<Awaited> fails { Fault } {
+    if wanted { .Some(new_result(mut cx, mut attempt, expected)?) } else { .None }
+}
+
+/// The id on the wire, 0 for none.
+priv fn id_of(awaited: Option<Awaited>) -> u32 { match awaited { .Some(a) => a.result_id, .None => 0 } }
+
+priv fn handle_of(awaited: Option<Awaited>) -> Option<restate.NotificationHandle> {
+    match awaited { .Some(a) => .Some(a.handle), .None => .None }
+}
+
+/// The handle of a result that was wanted, and so is there.
+priv fn wanted(handle: Option<restate.NotificationHandle>) -> restate.NotificationHandle requires handle.is_some() {
+    handle ?? restate.CANCEL_HANDLE
+}
+
+/// Writes the action, or keeps it in the open group.
+priv fn perform<M: Message + Groupable>(mut attempt: Attempt, move action: M) needs { restate.Wire } {
+    match std.mem.take(mut attempt.group) {
+        .Some(open) => {
+            let group: OpenGroup = open
+            group.actions.push(restate.pb.recovery.AtomicGroupActionMessage_Action { action: .Some(Groupable.into_group(action)) })
+            attempt.group = .Some(group)
+        },
+        .None => send(action),
+    }
+}
+
+priv fn send<M: Message>(message: M) needs { restate.Wire } { restate.Wire.send(frame(message).view_of()) }
+
+/// Follows a change of the state: now, or once the group is sent.
+priv fn follow(cx: Context, mut attempt: Attempt, move op: StateOp) {
+    match std.mem.take(mut attempt.group) {
+        .Some(open) => {
+            let group: OpenGroup = open
+            group.state_ops.push(op)
+            attempt.group = .Some(group)
+        },
+        .None => attempt.state.apply(op, cx.options.keep_written_values_up_to),
+    }
+}
+
+// --- State
+
+priv fn get(mut cx: Context, move phase: Phase, state_scope: StateScope, key: str, options: ActionOptions) -> (Phase, restate.NotificationHandle) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = outside_group(move phase, "CmdStateGet")?
+    check_has_object(cx, state_scope)?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let handle: restate.NotificationHandle = match attempt.state.get(state_scope, key) {
+        .Value(value) => attempt.results.resolved(.Success(value))?,
+        .Absent => attempt.results.resolved(.Void)?,
+        .Unknown => {
+            let result: Awaited = new_result(mut cx, mut attempt, .ValueOrVoid)?
+            send(restate.pb.recovery.GetStateActionMessage {
+                r#scope: scope_to_pb(state_scope), key: bytes_of(key), result_id: result.result_id,
+                name: action_name(options), parent_span_id, record: record_of(options),
+            })
+            result.handle
+        },
+    }
+    (.Running(attempt), handle)
+}
+
+priv fn get_keys(mut cx: Context, move phase: Phase, state_scope: StateScope, options: ActionOptions) -> (Phase, restate.NotificationHandle) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = outside_group(move phase, "CmdStateGetKeys")?
+    check_has_object(cx, state_scope)?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let handle: restate.NotificationHandle = match attempt.state.keys(state_scope) {
+        .Some(keys) => attempt.results.resolved(.StateKeys(keys))?,
+        .None => {
+            let result: Awaited = new_result(mut cx, mut attempt, .StateKeys)?
+            send(restate.pb.recovery.GetStateKeysActionMessage {
+                r#scope: scope_to_pb(state_scope), result_id: result.result_id,
+                name: action_name(options), parent_span_id, record: record_of(options),
+            })
+            result.handle
+        },
+    }
+    (.Running(attempt), handle)
+}
+
+priv fn set(mut cx: Context, move phase: Phase, state_scope: StateScope, key: str, value: Vec<u8>, options: ActionOptions, want_result: bool) -> (Phase, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdStateSet")?
+    check_has_object(cx, state_scope)?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .Void)?
+    follow(cx, mut attempt, .Set { r#scope: state_scope, key: key.clone(), value: value.clone() })
+    perform(mut attempt, restate.pb.recovery.SetStateActionMessage {
+        r#scope: scope_to_pb(state_scope), key: bytes_of(key), value: .Some(restate.pb.recovery.Value { content: value.clone() }),
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), handle_of(result))
+}
+
+priv fn clear(mut cx: Context, move phase: Phase, state_scope: StateScope, key: str, options: ActionOptions, want_result: bool) -> (Phase, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdStateClear")?
+    check_has_object(cx, state_scope)?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .Void)?
+    follow(cx, mut attempt, .Clear { r#scope: state_scope, key: key.clone() })
+    perform(mut attempt, restate.pb.recovery.ClearStateActionMessage {
+        r#scope: scope_to_pb(state_scope), key: bytes_of(key),
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), handle_of(result))
+}
+
+priv fn clear_all(mut cx: Context, move phase: Phase, state_scope: StateScope, options: ActionOptions, want_result: bool) -> (Phase, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdStateClearAll")?
+    check_has_object(cx, state_scope)?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .Void)?
+    follow(cx, mut attempt, .ClearAll { r#scope: state_scope })
+    perform(mut attempt, restate.pb.recovery.ClearAllStateActionMessage {
+        r#scope: scope_to_pb(state_scope),
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), handle_of(result))
+}
+
+// --- Invocations
+
+/// A call whose own result may not be wanted. That of the invocation id always comes, and first.
+@derive(Copy)
+priv struct CallResults { priv invocation_id: Awaited, priv result: Option<Awaited> }
+
+priv fn make_call(mut cx: Context, move phase: Phase, target: restate.Target, input: Vec<u8>, invoke_at: Option<restate.Duration>, options: ActionOptions, want_result: bool) -> (Phase, CallResults) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdCall")?
+    let invoke_time: u64 = match invoke_at {
+        .Some(at) => at.to_millis() ?? fail .InvokeTimeOutOfBounds,
+        .None => 0,
+    }
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let invocation_id: Awaited = new_result(mut cx, mut attempt, .InvocationId)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .ValueOrFailure)?
+    perform(mut attempt, restate.pb.recovery.CallActionMessage {
+        service_name: target.service_name.clone(), handler_name: target.handler_name.clone(), key: target.key.clone() ?? "",
+        parameter: .Some(restate.pb.recovery.Value { content: input.clone() }),
+        headers: target.headers.map { h => restate.pb.recovery.Header { key: h.key.clone(), value: h.value.clone() } },
+        idempotency_key: target.idempotency_key.clone(), r#scope: target.r#scope.clone(), limit_key: target.limit_key.clone(),
+        invoke_time, invocation_id_result_id: invocation_id.result_id,
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), CallResults { invocation_id, result })
+}
+
+priv fn attach(mut cx: Context, move phase: Phase, target: restate.AttachTarget, options: ActionOptions) -> (Phase, restate.NotificationHandle) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = outside_group(move phase, "CmdAttachInvocation")?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Awaited = new_result(mut cx, mut attempt, .ValueOrFailure)?
+    send(restate.pb.recovery.AttachInvocationActionMessage {
+        target: .Some(match target {
+            .InvocationId(id) => .InvocationId(id.clone()),
+            .Workflow { name, key, r#scope: s } => .WorkflowTarget(restate.pb.recovery.WorkflowTarget {
+                workflow_name: name.clone(), workflow_key: key.clone(), r#scope: s.clone(),
+            }),
+            .IdempotentRequest { service_name, service_key, handler_name, idempotency_key, r#scope: s } =>
+                .IdempotentRequestTarget(restate.pb.recovery.IdempotentRequestTarget {
+                    service_name: service_name.clone(), service_key: service_key.clone(), handler_name: handler_name.clone(),
+                    idempotency_key: idempotency_key.clone(), r#scope: s.clone(),
+                }),
+        }),
+        result_id: result.result_id, name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), result.handle)
+}
+
+priv fn cancel(mut cx: Context, move phase: Phase, invocation_id: str, options: ActionOptions, want_result: bool) -> (Phase, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdCancelInvocation")?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .Void)?
+    perform(mut attempt, restate.pb.recovery.CancelInvocationActionMessage {
+        invocation_id: invocation_id.clone(),
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), handle_of(result))
+}
+
+// --- Signals
+
+priv fn read_signal(mut cx: Context, move phase: Phase, signal_name: str, signal_index: u32, options: ActionOptions) -> (Phase, restate.NotificationHandle) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = outside_group(move phase, "CmdSignalRead")?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Awaited = new_result(mut cx, mut attempt, .VoidValueOrFailure)?
+    send(restate.pb.recovery.ReadSignalActionMessage {
+        signal_name: signal_name.clone(), signal_index,
+        result_id: result.result_id, name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), result.handle)
+}
+
+priv fn send_signal(mut cx: Context, move phase: Phase, target_invocation_id: str, signal_name: str, value: Option<restate.NonEmptyValue>, options: ActionOptions, want_result: bool) -> (Phase, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "CmdSignalSend")?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Option<Awaited> = new_optional_result(mut cx, mut attempt, want_result, .Void)?
+    perform(mut attempt, restate.pb.recovery.SendSignalActionMessage {
+        target_invocation_id: target_invocation_id.clone(), signal_name: signal_name.clone(),
+        result: .Some(match value {
+            .None => .Void(restate.pb.recovery.Void {}),
+            .Some(.Success(bytes)) => .Value(restate.pb.recovery.Value { content: bytes.clone() }),
+            .Some(.Failure(failure)) => .Failure(failure_to_pb(failure)),
+        }),
+        result_id: id_of(result), name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), handle_of(result))
+}
+
+// --- Flush, spans, heartbeats
+
+priv fn send_flush(mut cx: Context, move phase: Phase, options: ActionOptions) -> (Phase, restate.NotificationHandle) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = outside_group(move phase, "CmdFlush")?
+    let parent_span_id: u32 = parent_of(attempt, options.parent_span)?
+    let result: Awaited = new_result(mut cx, mut attempt, .Void)?
+    send(restate.pb.recovery.FlushActionMessage {
+        result_id: result.result_id, name: action_name(options), parent_span_id, record: record_of(options),
+    })
+    (.Running(attempt), result.handle)
+}
+
+/// A span is never part of a group: it is written at once, before the group that is open, and stays
+/// if that is dropped.
+priv fn start_span(mut cx: Context, move phase: Phase, name: str, parent: Option<SpanId>) -> (Phase, SpanId) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "SpanStart")?
+    let parent_span_id: u32 = parent_of(attempt, parent)?
+    let id: u32 = cx.ids.new_span()?
+    attempt.spans.start(id)
+    send(restate.pb.recovery.SpanStartActionMessage { span_id: id, name: name.clone(), parent_span_id })
+    (.Running(attempt), SpanId { raw: id })
+}
+
+priv fn end_span(move phase: Phase, span: SpanId, result: Option<restate.NonEmptyValue>) -> (Phase, ()) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "SpanEnd")?
+    attempt.spans.end(span.raw)?
+    send(restate.pb.recovery.SpanEndActionMessage {
+        span_id: span.raw,
+        result: .Some(match result {
+            .None => .Void(restate.pb.recovery.Void {}),
+            .Some(.Success(bytes)) => .Value(restate.pb.recovery.Value { content: bytes.clone() }),
+            .Some(.Failure(failure)) => .Failure(failure_to_pb(failure)),
+        }),
+    })
+    (.Running(attempt), ())
+}
+
+/// Not an action: it goes around an open group.
+priv fn beat(move phase: Phase) -> (Phase, ()) needs { restate.Wire } fails { Fault } {
+    let attempt: Attempt = writing(move phase, "Heartbeat")?
+    send(restate.pb.recovery.HeartbeatMessage {})
+    (.Running(attempt), ())
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}

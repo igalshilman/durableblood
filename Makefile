@@ -12,6 +12,8 @@ SHARED_CORE_COMMIT := 6037dc30cc2aa3c581b28cd84cab153a8da124aa
 
 # Mutants tested at the same time. Each uses more than one core.
 JOBS ?= 2
+# Which part of the mutants, of how many.
+SHARD ?= 1/1
 # Of the random scripts for `make differential`.
 SEED ?= $(shell date +%s)
 SCRIPTS ?= 2000
@@ -41,21 +43,24 @@ test: build
 
 # Plants bugs in the VM, one at a time: the tests have to catch each.
 mutants: build
-	python3 mutants/run.py --jobs $(JOBS)
+	python3 mutants/run.py --jobs $(JOBS) --shard $(SHARD)
 
 # New random attempts, with what the Rust VM does in them. The same SEED gives the same attempts.
 # The package is copied to a temporary directory, which stays there.
 differential: deps shared-core
 	@copy=$$(mktemp -d); echo "SEED=$(SEED) SCRIPTS=$(SCRIPTS) in $$copy"; \
 	tar -c --exclude=./.git --exclude=./.blood --exclude=./differential . | tar -x -C "$$copy"; \
-	cargo run --release --locked --manifest-path differential/Cargo.toml -- $(SEED) $(SCRIPTS) \
-		> "$$copy/tests/differential.corpus"; \
-	cd "$$copy"; blood test 'restate.answers and writes what the Rust VM does' --timeout 120
+	generate="cargo run --release --locked --manifest-path differential/Cargo.toml"; \
+	$$generate --bin differential -- $(SEED) $(SCRIPTS) > "$$copy/tests/differential.corpus"; \
+	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > "$$copy/recovery/differential.corpus"; \
+	cd "$$copy"; \
+	blood test 'restate.answers and writes what the Rust VM does' --timeout 120; \
+	blood test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
 
-# Whether tests/rust_tests.corpus is still what the Rust crate's own tests do.
+# Whether the two rust_tests.corpus are still what the Rust crate's own tests do.
 recorded: shared-core
 	differential/recorder/record.sh $(SHARED_CORE) $(SHARED_CORE_COMMIT)
-	git diff --exit-code --stat -- tests/rust_tests.corpus
+	git diff --exit-code -- tests/rust_tests.corpus recovery/rust_tests.corpus
 
 shared-core:
 	@if [ ! -e $(SHARED_CORE) ]; then \

@@ -18,6 +18,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
 | `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
 | `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
+| `recovery/` | the explicit recovery VM, for handlers without a journal; `recovery/recovery_vm.blood` is the API |
 | `pb/` | generated from the protocol's schemas by `generate.sh` |
 | `models/` | proofs over everything small: combinators, the lifecycle, framing, state |
 | `sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
@@ -30,9 +31,9 @@ The behavior is Rust's; the design leans on what Blood can prove:
     make verify       # type check, lint, all tests: before every push
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
-`tests/differential_tests.blood` repeats random attempts recorded from the Rust VM, and compares every
-answer and every byte. It does the same with every call that the Rust crate's own tests make of the VM
-on protocol V9. `make differential` tries new random attempts, `make recorded` records the Rust tests
+`tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
+from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
+Rust crate's own tests make of them, for the invocation VM on protocol V9. `make differential` tries new random attempts, `make recorded` records the Rust tests
 again; both clone sdk-shared-core next to this repository if it isn't there.
 
 ## Where it differs from Rust
@@ -42,7 +43,8 @@ again; both clone sdk-shared-core next to this repository if it isn't there.
   whole state (`EagerState::get_keys`), which looks like a bug there. The generator avoids the case.
 - A second start message is an error; Rust starts over.
 - Proposing the result of an unknown run is an error; Rust panics.
+- Of several ephemeral results that are ready, `do_await` gives the first; in Rust the order is random.
 - `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
 
-Not ported yet: `explicit_recovery`. Left out: `sql`, `state`, `tunnel`, `cloud_keys`,
+Left out: `sql`, `state`, `tunnel`, `cloud_keys`,
 `request_identity`, `tracing_pretty`, and the logs.
