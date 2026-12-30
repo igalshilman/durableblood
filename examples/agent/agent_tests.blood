@@ -87,7 +87,9 @@ priv fn is_wanted(end: durable.Ending<str>) -> bool {
 
 test "whatever the model says, a person decides" {
     provide { Test } {
-        durable.check(Chat.say_handler.of("chat"), "clean up", durable.Start { bounds: durable.Bounds { cancellations: 1, failures: 0, lost_answers: 0 } }) { mut stories =>
+        // After an hour it was a no.
+        let start = durable.Start { bounds: durable.Bounds { cancellations: 1, failures: 0, lost_answers: 0 }, too_late: ["approval"] }
+        durable.check(Chat.say_handler.of("chat"), "clean up", start) { mut stories =>
             stories.expect_follows(Chat.say_handler, turns())
             stories.expect_always("the chat is kept just when there is an answer") { end => if end.state(HISTORY.of("chat")) is .Some(chat) { is_whole(end, chat) } else { end.outcome is .Failed(_) } }
             stories.expect_always("what is asked and done is what the model wanted") { end => is_wanted(end) }

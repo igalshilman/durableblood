@@ -54,7 +54,7 @@ TEST = re.compile(r"\w+\.(.*) \(depth \d+, .*\) \w+$")
 FAILED = re.compile(r"  (fail|timeout) cases=\d+: (.*)")
 # What `std.test.fail_msg` says besides its message.
 ASSERTED = re.compile(r"blood failure: assert failed in std\.test\.fail_msg\S* \(.*?\)")
-MESSAGE = re.compile(r'^"(.*?)" != ""$', re.S | re.M)
+MESSAGE = re.compile(r'^"(.*?)"(?:… \(len \d+\))? != ""$(?:\nfirst diff at .*$)?', re.S | re.M)
 
 def told(said):
     """What matters in what `blood test` says: for each test that failed its name, and why."""

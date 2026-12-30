@@ -16,6 +16,10 @@ priv struct Entry {
     priv is_cancelled: bool = false,
     /// It didn't happen, and the handler believes that it did: see `check`.
     priv is_left_out: bool = false,
+    /// What the handler waited for instead when the result came, if so.
+    priv came_while: str = "",
+    /// The handler was told that the result is there.
+    priv was_heard: bool = false,
 }
 
 /// An invocation: who is called, and how far it is.
@@ -127,11 +131,12 @@ fn Story.fingerprint(story: Story) -> str {
         out.push(match status { .Coming => "c", .Later => "l", .Queued => "q", .Waits(slots) => "w$slots", .Over(.Ok(text)) => "o${text.len()}:$text", .Over(.Err(why)) => "f${why.code} ${why.message.len()}:${why.message}" })
         out.push(" $is_cancel_coming $settled ${entries.len()}")
         for entry in entries {
-            let Entry { command, result, under_way, tries, was_waited_for, is_cancelled, is_left_out } = entry
+            let Entry { command, result, under_way, tries, was_waited_for, is_cancelled, is_left_out, came_while, was_heard } = entry
             print_text("$command", mut out)
             print_result(result, mut out)
             print_result(under_way, mut out)
-            out.push(" $tries $was_waited_for $is_cancelled $is_left_out")
+            out.push(" $tries $was_waited_for $is_cancelled $is_left_out $was_heard")
+            print_text(came_while, mut out)
         }
         for one in performed { print_text(one.action, mut out); print_text(one.input, mut out) }
     }
@@ -284,7 +289,10 @@ priv fn Attempt.first(mut a: Attempt, slots: Vec<Slot>) -> u64 fails { Stop } {
             fail .Failed(CANCELLED.clone())
         }
         for i in 0..slots.len() {
-            if a.has_seen(slots[i]) && !a.taken.contains(slots[i]) { return i }
+            if a.has_seen(slots[i]) && !a.taken.contains(slots[i]) {
+                a.story.calls[a.call].entries[slots[i].raw.to_u64()].was_heard = true
+                return i
+            }
         }
         if a.seen == a.story.calls[a.call].settled.len() { break }
         a.seen += 1

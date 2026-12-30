@@ -15,7 +15,8 @@ invoice.it is paid (depth 0, Direct) native
 sdk/laws.blood:212:   handler: charge(5)
 sdk/laws.blood:212:   => fails: no
 blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
-"not always: it is paid" != ""
+"not always: it is \\"paid"… (len 1631) != ""
+first diff at byte 0 (line 1, col 1)
 
   rerun: blood test 'invoice.it is paid' --engine native
 invoice.one is one (depth 0, Direct) native

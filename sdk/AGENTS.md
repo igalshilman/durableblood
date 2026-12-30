@@ -28,6 +28,8 @@ Both are functions with a `@derive`, and the compiler makes the rest from their 
    - `no law would notice: Shop/checkout leaves out: refund`: say what the refund is for, with a rule or a law;
    - `no law would notice: Shop/checkout gets it wrong: charge.cents (such as 1501 instead of 1500)`: the same for what
      it says. When that may really be anything, such as the wording of a mail, name it: `whatever: ["send.text"]`;
+   - `nobody hears leave when it comes while charge`: somebody answers while the handler does something else, and it never
+     looks at that again. Listen once more, or declare it, with a comment that says why: `too_late: ["leave while charge"]`;
    - rules that are never used, functions that no bundle has, and names that are taken twice.
 5. **The bodies of the actions**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP.
 6. **`make fast`**, for everything here. `blood run invoice.main` serves it at `PORT`, or 9080; then
@@ -106,7 +108,7 @@ test "who pays has it, and who doesn't has the money" {
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **Blood moves values into lists, structs and enums**: `[order.clone()]`, `.Some(id.clone())`.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
-  tells whether it is there already. Give every awakeable a test with `early: 1`, together with what may go wrong meanwhile.
+  tells whether it is there already.
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Let invocations end on the old deployment.
 
@@ -188,13 +190,14 @@ Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `d
 ## What a test explores
 
 `durable.check(HANDLER, input, start) { mut stories => .. }` goes through all stories, and then again with each step left
-out and each value changed. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
+out and each value changed, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
 
 | `durable.Start` | |
 | --- | --- |
 | `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, or `returns` |
+| `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |
 | `bounds: durable.Bounds { cancellations: 1 }` | off unless you say so: do it for whatever has something to undo |
 | `bounds: durable.Bounds { early: 1 }` | also off: an answer or a deadline is there while the handler waits for something else. Use laws there: a protocol takes an answer for heard when it is there |
 | `lost_answers`, `failures` | 1 unless you say so. "Too many stories", or seconds: make the input smaller, or check twice, with other bounds at 0 |

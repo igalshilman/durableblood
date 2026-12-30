@@ -76,7 +76,9 @@ priv fn words() -> durable.Protocol<Word> {
 
 test "the money ends in one place, whoever says what" {
     provide { Test } {
-        durable.check(Escrow.run_handler, an_order(), durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+        // The buyer has the money back, or the time to dispute is over.
+        let start = durable.Start { bounds: durable.Bounds { cancellations: 1 }, too_late: ["shipped while refund", "verdict while pay_out", "verdict while refund"] }
+        durable.check(Escrow.run_handler, an_order(), start) { mut stories =>
             stories.expect_follows(Escrow.run_handler, money())
             stories.expect_follows(Escrow.run_handler, words())
             stories.expect_always("whoever is asked knows the order") { end => [ask_seller_action, ask_buyer_action, ask_arbiter_action].all { ask => end.asked(ask).all { question => question.order == an_order() } } }

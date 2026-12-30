@@ -1,0 +1,78 @@
+/// Answers of people that come at a bad time.
+namespace durable;
+
+priv const LEAVING: Awakeable<Nothing> = Awakeable { name: "leaving" }
+
+@derive(Act)
+priv fn Guest.greet(leave_with: str, _once: str) {}
+@derive(Act)
+priv fn Guest.clean(_once: str) {}
+@derive(Act)
+priv fn Guest.pack(_once: str) {}
+
+@derive(std.Json, Copy, Eq, Show)
+priv enum Care { None, LooksOnce, Listens, CleansWithADeadline, Packs }
+
+/// Whoever leaves in the first 10 ms does. What counts after that depends on the care.
+@derive(Service)
+priv fn Guest.stay(care: Care) -> str needs { Journal } fails { Stop } {
+    let leaving: Ticket<Nothing> = LEAVING.create()?
+    Guest.greet.run(leaving.id)?
+    if first([leaving.future.slot(), timer(10)?])? == 0 { return "left" }
+    let cleaned: Future<Nothing> = Guest.clean.start()?
+    if care == .CleansWithADeadline {
+        let _ = first([cleaned.slot(), timer(5)?])?
+        return "stayed"
+    }
+    let _ = cleaned.wait()?
+    let is_out: bool = match care {
+        .LooksOnce | .Packs => first([leaving.future.slot(), timer(0)?])? == 0,
+        .Listens => first([leaving.future.slot(), timer(20)?])? == 0,
+        _ => false,
+    }
+    // The world of the test has no answer to that.
+    if is_out && care == .Packs { Guest.pack.run()? }
+    if is_out { "left" } else { "stayed" }
+}
+
+priv layer Guest.World: Actions {
+    fn perform(mut call: Performing) fails { Trouble } { call.any(Guest.greet_action); call.any(Guest.clean_action); call.any_answer(LEAVING) }
+}
+
+priv fn unheard(care: Care, too_late: Vec<str> = []) -> Vec<str> {
+    provide { Journal.Model, Nobody.Serves, Guest.stay.Serves, Guest.World } { unheard_answers(Guest.stay_handler, care, Start { too_late: too_late.clone() }) }
+}
+
+test "an answer that nobody looks at again is told, with a story" {
+    let told: Vec<str> = unheard(.None)
+    assert told.len() == 1
+    assert told[0].starts_with("nobody hears leaving when it comes while Guest.clean. Look for it once more, or say that it is right: `too_late: [\"leaving while Guest.clean\"]`\n")
+    assert told[0].contains("handler: Guest.clean(null)\n  world: awakeable leaving inv/0 is completed with null\n  world: Guest.clean gives null\n  => returns stayed")
+}
+
+test "one that is heard later isn't" {
+    assert unheard(.LooksOnce).is_empty() && unheard(.Listens).is_empty()
+}
+
+test "what goes wrong only then is told" {
+    let told: Vec<str> = unheard(.Packs)
+    assert told.len() == 1 && told[0].starts_with("when an answer comes early it goes wrong:\n") && told[0].contains("needs an answer to Guest.pack")
+}
+
+test "all that the handler waits for is named" {
+    assert unheard(.CleansWithADeadline)[0].starts_with("nobody hears leaving when it comes while Guest.clean and a timer of 5 ms. ")
+}
+
+test "what is too late anyway isn't told, and has to be there" {
+    assert unheard(.None, ["leaving while Guest.clean"]).is_empty() && unheard(.None, ["leaving"]).is_empty()
+    assert unheard(.LooksOnce, ["leaving"]) == ["`too_late` has leaving, and that is heard, or never comes"]
+    let told: Vec<str> = unheard(.None, ["leaving while Guest.greet"])
+    assert told.len() == 2 && told[0] == "`too_late` has leaving while Guest.greet, and that is heard, or never comes"
+}
+
+test "a check looks for them, whatever else can go wrong" {
+    provide { Journal.Model, Nobody.Serves, Guest.stay.Serves, Guest.World } {
+        let told: Vec<str> = missed(Guest.stay_handler, .None, Start { bounds: SMOOTH }, { mut stories => stories.expect_always("any") { _ => true } })
+        assert told.any({ line => line.starts_with("nobody hears leaving when it comes while Guest.clean. ") })
+    }
+}

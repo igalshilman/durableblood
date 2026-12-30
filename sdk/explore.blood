@@ -34,6 +34,8 @@ pub struct Start {
     pub bounds: Bounds = Bounds {},
     /// For `check`: what the handlers say that may be anything, such as the wording of a mail: `["send.text"]`.
     pub whatever: Vec<str> = [],
+    /// For `check`: answers of people that nobody has to hear any more: `["verdict while pay_out"]`.
+    pub too_late: Vec<str> = [],
 }
 
 /// A value of one object, for a test: `COUNT.of("book")`.
@@ -398,7 +400,10 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
         }
         for later in come {
             let later: Story = later.clone()
-            if is_early { later.spent.early += 1 }
+            if is_early {
+                later.spent.early += 1
+                later.calls[at].entries[i].came_while = std.text.join([step for slot in slots if ran.entries[slot.raw.to_u64()].command.as_step() is .Some(step)], " and ")
+            }
             next.push(later)
         }
     }

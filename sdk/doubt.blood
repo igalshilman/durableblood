@@ -18,8 +18,9 @@ struct Omission {
 /// Goes through all stories, as `explore` does, and checks the laws. Then does it again without each of
 /// the actions, calls, sends, writes and timers that there are, one at a time, and with something else for each number,
 /// text and choice in them. The laws have to break: be it an `expect_sometimes`. What may be anything is in
-/// `whatever` of the start. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
-pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
+/// `whatever` of the start. And it looks for answers of people that come at a bad time, and that nobody hears: when that
+/// is right, they are in `too_late`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
+pub fn durable.check<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
     let stories: Stories<Out> = every_story(handler, input, start, .None)
     laws(mut stories)
     let told: Vec<str> = missed(handler, input, start, laws)
@@ -29,12 +30,46 @@ pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inp
 }
 
 /// What the laws miss, and what isn't there to be missed.
-priv fn missed<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Model } {
+priv fn missed<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Model } {
     let told: Vec<str> = []
     for name in unnoticed_omissions(handler, input, start, laws) { told.push("no law would notice: $name") }
     for line in unnoticed_slips(handler, input, start, laws) { told.push("no law would notice: $line") }
     for part in every_story(handler, input, start, .None).unsaid(start.whatever) { told.push("`whatever` has $part, and nobody says that") }
+    for line in unheard_answers(handler, input, start) { told.push(line.clone()) }
     told
+}
+
+/// An answer of a person that comes while the handler waits for something else, and that it never looks at.
+priv struct Unheard { priv name: str, priv during: str, priv story: str }
+
+/// `verdict` is any time that it isn't heard, `verdict while pay_out` one of them.
+priv fn Unheard.is_in(one: Unheard, too_late: str) -> bool { too_late == one.name || too_late == "${one.name} while ${one.during}" }
+
+/// The answers that nobody hears, and that aren't in `too_late`: for each the first story, in which nothing else goes wrong.
+priv fn unheard_answers<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start) -> Vec<str> needs { Handlers, Actions, Model } {
+    let found: Vec<Unheard> = []
+    let lines: Vec<str> = []
+    let calm = Start { state: start.state.clone(), beside: start.beside.clone(), bounds: Bounds { lost_answers: 0, failures: 0, cancellations: 0, early: 1 } }
+    for ending in every_story(handler, input, calm, .None).endings {
+        if ending.outcome is .Wrong(_) && lines.is_empty() { lines.push("when an answer comes early it goes wrong:\n${ending.story()}") }
+        for call in ending.story.calls {
+            for entry in call.entries {
+                let .Awakeable(name) = entry.command else { continue }
+                if entry.came_while.is_empty() || entry.was_heard { continue }
+                let during: str = entry.came_while.clone()
+                if !found.any({ one => one.name == name && one.during == during }) { found.push(Unheard { name: name.clone(), during, story: ending.story() }) }
+            }
+        }
+    }
+    for what in start.too_late { if !found.any({ one => one.is_in(what) }) { lines.push("`too_late` has $what, and that is heard, or never comes") } }
+    let left: Vec<Unheard> = found.filter { one => !start.too_late.any({ what => one.is_in(what) }) }
+    for i in 0..left.len() {
+        let name: str = left[i].name.clone()
+        if left[..i].any({ other => other.name == name }) { continue }
+        let all: Vec<str> = [other.during.clone() for other in left if other.name == name]
+        lines.push("nobody hears $name when it comes while ${std.text.join(all, ", or ")}. Look for it once more, or say that it is right: `too_late: [\"$name while ${left[i].during}\"]`\n${left[i].story}")
+    }
+    lines
 }
 
 /// The steps that could be left out, and the laws would hold.
@@ -116,7 +151,7 @@ priv fn Stories.omissions<Out>(stories: Stories<Out>) -> Vec<Omission> {
 }
 
 /// What does something, and what it is called whoever it is done to.
-priv fn Command.as_step(command: Command) -> Option<str> {
+fn Command.as_step(command: Command) -> Option<str> {
     match command {
         .Run { action, .. } => .Some(action.clone()),
         .Call { target, .. } => .Some("call ${target.name()}"),
