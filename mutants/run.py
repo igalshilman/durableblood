@@ -225,12 +225,15 @@ def run(original, mutant):
         if refusal:
             out = subprocess.run(["blood", "check"], cwd=copy, capture_output=True, text=True)
             return name, "caught by the compiler" if refusal[0] in out.stdout + out.stderr else "SURVIVED", []
+        if path.startswith("examples/"):
+            linted = subprocess.run([sys.executable, "sdk/service.py", "lint"], cwd=copy, capture_output=True, text=True)
+            if linted.returncode: return name, "caught by make lint", linted.stdout.splitlines()
         for targets in targets_of(copy, path):
             out = subprocess.run(["blood", "test", *targets, "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
             text = out.stdout + out.stderr
             if not ALL and "failed=0" not in text: break
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
-    found = re.findall(r"^(?:restate|durable|shop|transfer|signup|lock|agent)\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
+    found = re.findall(r"^\w+\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
     caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
     if "failed=0" in text: return name, "SURVIVED", []
     # On a busy machine every test may take too long.
@@ -254,7 +257,7 @@ def main():
     # The package as it is now, whatever happens to it in the meantime.
     with tempfile.TemporaryDirectory(prefix="mutants-") as parent, concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         original = os.path.join(parent, "package")
-        shutil.copytree(ROOT, original, ignore=shutil.ignore_patterns(".git", "differential", "mutants"))
+        shutil.copytree(ROOT, original, ignore=shutil.ignore_patterns(".git", "differential", "mutants", "store-*"))
         # A test that fails anyway catches every mutant.
         name, verdict, _ = run(original, ("the package as it is", "package.blood", "", None))
         if verdict != "SURVIVED": sys.exit(f"{name}: {verdict}")

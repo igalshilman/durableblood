@@ -4,7 +4,7 @@
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks. What they write stays in a temporary directory.
 """
-import base64, collections, concurrent.futures, json, os, re, signal, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import base64, collections, concurrent.futures, http.server, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = int(sys.argv[3])
@@ -25,7 +25,36 @@ def start(name, *command, **env):
     running.append(subprocess.Popen(command, stdout=log, stderr=log, cwd=work, env={**os.environ, **env}))
     return running[-1]
 
-def start_example(name): return start(name, os.path.join(examples, name), PORT=str(PORTS[name]))
+def start_example(name): return start(name, os.path.join(examples, name), PORT=str(PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}")
+
+class Bank(http.server.BaseHTTPRequestHandler):
+    """Does what it is asked once for each key. It is down when somebody asks for the first time, and the answer to
+    whoever has order `lost` gets lost once it is done."""
+    asked, done, lock = collections.Counter(), {}, threading.Lock()
+
+    def do_POST(self):
+        key, what = self.headers["idempotency-key"], json.loads(self.rfile.read(int(self.headers["content-length"])))
+        with self.lock:
+            self.asked[key] += 1
+            if self.path == "/charges" and what["item"] == "nothing": return self.answer(402, "no money")
+            if self.asked[key] == 1 and what != "3": return self.answer(503, "down")
+            is_lost = key not in self.done and self.path == "/charges" and what["id"] == "lost"
+            self.done.setdefault(key, (self.path, what))
+        if is_lost: return self.close_connection
+        self.answer(200, f"payment-{what['id']}" if self.path == "/charges" else None)
+
+    def answer(self, status, says):
+        body = json.dumps(says).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_): pass
+
+def charged(id): return [what["cents"] for path, what in Bank.done.values() if path == "/charges" and what["id"] == id]
+def refunded(id): return [what for path, what in Bank.done.values() if path == "/refunds" and what == id]
 
 def log_of(name): return open(os.path.join(work, name + ".log")).read()
 
@@ -84,7 +113,10 @@ def shop(process):
     call("Stock/nothing/add", 1)
     expect("a charge is refused", call("Shop/checkout", order("3", "nothing"))[0], 402)
     eventually("what was reserved is given back", lambda: call("Stock/nothing/left") == (200, 1))
-    expect("and the money, once", log_of("shop").count("refund 3\n"), 1)
+    expect("and the money, once", refunded("3"), ["3"])
+    call("Stock/lost/add", 1)
+    expect("the answer of the bank gets lost", call("Shop/checkout", order("lost", "lost")), (200, "payment-lost"))
+    expect("and it is paid once", (charged("lost"), refunded("lost")), ([1500], []))
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")
@@ -94,7 +126,7 @@ def shop(process):
     time.sleep(0.5)
     start_example("shop")
     expect("the shop dies, and the order goes on where it was", outcome(invocation), (200, "payment-4"))
-    expect("nothing is done twice", (log_of("shop").count("approve 4?"), log_of("shop").count(" for 4,")), (1, 1))
+    expect("nothing is done twice", (log_of("shop").count("approve 4?"), charged("4")), (1, [200_000]))
 
     invocation = waits(send("Shop/checkout", order("5", cents=200_000)))
     resolve(id_in_log("shop", r"approve 5\? (\S+)"), False)
@@ -103,7 +135,7 @@ def shop(process):
     invocation = waits(send("Shop/checkout", order("6", cents=200_000)))
     cancel(invocation)
     expect("cancelled", outcome(invocation)[0], 409)
-    expect("and never charged", " for 6," in log_of("shop"), False)
+    expect("and never charged", charged("6"), [])
 
     results = at_once(*(("Shop/checkout", order(str(n))) for n in range(10, 15)))
     expect("five want the last one", sorted(status for status, _ in results), [200, 410, 410, 410, 410])
@@ -174,6 +206,8 @@ def escrow(_):
     expect("money moves once", [moved(f"e{n}") for n in range(1, 7)], [["capture"], ["capture", "refund"], ["capture", "pay"], ["capture", "refund"], ["capture", "pay", "refund"], ["capture", "refund"]])
 
 def main():
+    bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
+    threading.Thread(target=bank.serve_forever, daemon=True).start()
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
           # 1.8 speaks V7 at most without it.

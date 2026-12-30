@@ -32,6 +32,8 @@ pub struct Start {
     /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
     pub beside: Vec<Beside> = [],
     pub bounds: Bounds = Bounds {},
+    /// For `check`: what the handlers say that may be anything, such as the wording of a mail: `["send.text"]`.
+    pub whatever: Vec<str> = [],
 }
 
 /// A value of one object, for a test: `COUNT.of("book")`.
@@ -78,6 +80,8 @@ pub struct Stories<Out> {
     /// Whether nobody is to be told of a broken law, only `is_broken`: see `check`.
     priv is_doubted: bool = false,
     priv is_broken: bool = false,
+    /// Whether there are more: what isn't in these may be in one of the others.
+    priv is_partial: bool = false,
 }
 
 /// More than this need a smaller input to be tested with, or lower bounds.
@@ -92,8 +96,9 @@ pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In
     every_story(handler, input, start, .None)
 }
 
-priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, omission: Option<Omission>) -> Stories<Out> needs { Handlers, Actions, Model } {
-    let first = Story { omission: omission.clone() }
+/// `enough`: so many endings will do, and then the stories are only some of them.
+priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX) -> Stories<Out> needs { Handlers, Actions, Model } {
+    let first = Story { doubt: doubt.clone() }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
     first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
     for i in 0..start.beside.len() {
@@ -101,12 +106,19 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
         first.add(Call { id: "$EXPLORED${i + 2}", who: "handler ${i + 2}", target: one.target.clone(), input: one.input.clone() })
     }
     let handlers: Vec<Served> = served()
+    for i in 0..handlers.len() {
+        let Served { service, name, .. } = handlers[i].clone()
+        if handlers[..i].any({ other => other.service == service && other.name == name }) {
+            let outcome: Outcome<Out> = .Wrong("has two call.on for $service/$name: do two handlers go by that name?")
+            return Stories<Out> { endings: [Ending<Out> { outcome, story: first }], moments: [] }
+        }
+    }
     let endings: Vec<Ending<Out>> = []
     // The moments are gone through in the order they are found, so the first way to one is a short one.
     let moments: Vec<Story> = [first]
     let known: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let at: u64 = 0
-    while at < moments.len() {
+    while at < moments.len() && endings.len() < enough {
         let story: Story = moments[at].clone()
         at += 1
         if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story }); continue }
@@ -129,7 +141,7 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             },
         }
     }
-    Stories<Out> { endings, moments }
+    Stories<Out> { is_partial: at < moments.len() && endings.len() >= enough, endings, moments }
 }
 
 /// Of the handler or of the test.
@@ -169,7 +181,7 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
     let target: Target = story.calls[at].target.clone()
     let .Some(one) = handlers.find_index({ h => h.service == target.service && h.name == target.handler }) else { fail Mistake { why: "isn't served: `Handlers` has no call.on for $target" } }
     let known: u64 = story.calls[at].entries.len()
-    let call = Serving { target, input: story.calls[at].input.clone() }
+    let call = Serving { target: target.clone(), input: story.calls[at].input.clone() }
     Model.enter(story, at, handlers[one].kind)
     let served = try Handlers.serve(mut call)
     let attempt: Attempt = Model.leave()
@@ -177,7 +189,10 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
     match attempt.stopped {
         .Wrong(why) => fail Mistake { why: why.clone() },
         .Waits(slots) => story.calls[at].status = .Waits(slots.clone()),
-        .Runs => story.end(at, result_of_handler(served, call, story.calls[at])?),
+        .Runs => {
+            let result: Result<str, Failure> = result_of_handler(served, call, story.calls[at])?
+            story.end(at, if result is .Ok(text) && id == EXPLORED { .Ok(retold(text, RESULT) { path, json => story.said(target, path, json) }) } else { result })
+        },
     }
     for i in known..attempt.story.calls[at].entries.len() { story.place(id, i, handlers) }
 }
@@ -427,6 +442,7 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
     }
     let call = Performing { name: action.clone(), input: input.clone(), once: "${story.calls[at].id}/$i" }
     let tried = try Actions.perform(mut call)
+    if call.is_there_twice { fail Mistake { why: "finds two answers to $action: do two actions go by that name?" } }
     let done: Story = story.clone()
     done.calls[at].entries[i].tries += 1
     done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })

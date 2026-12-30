@@ -1,12 +1,15 @@
 /// However things go, there is as much money after it as before.
 namespace transfer;
 
-priv layer World(is_honest: bool): durable.Actions {
+priv layer World: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(SCREEN); call.any(TELL) } }
+
+priv layer Fraud: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(SCREEN) { _, _ => if !is_honest { fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }; durable.Nothing {} }?
-        call.any(TELL)
+        call.on(SCREEN) { _, _ => fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }?
     }
 }
+
+priv bundle Test = { durable.Journal.Model, Transfer.Handlers, World }
 
 priv const ANN: durable.Kept<u64> = MONEY.of("ann")
 priv const BOB: durable.Kept<u64> = MONEY.of("bob")
@@ -37,20 +40,20 @@ priv fn money_moves(from: str, to: str) -> durable.Protocol<Money> {
 }
 
 test "money is never lost or made" {
-    provide { durable.Journal.Model, Transfer.Handlers, World(true) } {
+    provide { Test } {
         durable.check(TRANSFER, order("ann", "bob", 30), rich()) { mut stories =>
             stories.expect_follows(TRANSFER, money_moves("ann", "bob"))
             stories.expect_always("as much as before") { end => total(end) == 200 }
             stories.expect_always("it moves just when the transfer says so") { end => (end.outcome is .Returned(_)) == (end.state(BOB) == .Some(130)) }
-            stories.expect_always("both are told of it") { end => !(end.outcome is .Returned(_)) || end.performed(TELL).any({ receipt => receipt.account == "ann" }) && end.performed(TELL).any({ receipt => receipt.account == "bob" }) }
-            stories.expect_always("it is screened") { end => end.outcome is .Failed(_) || !end.performed(SCREEN).is_empty() }
+            stories.expect_always("both are told of it") { end => end.outcome is .Failed(_) || end.asked(TELL) == [Receipt { account: "ann", text: "sent 30 to bob" }, Receipt { account: "bob", text: "got 30 from ann" }] }
+            stories.expect_always("it is screened") { end => end.asked(SCREEN) == [order("ann", "bob", 30)] }
             stories.expect_sometimes("the screening is slow") { end => end.outcome is .Failed(why) && why.code == 504 }
         }
     }
 }
 
 test "two at once, in both directions" {
-    provide { durable.Journal.Model, Transfer.Handlers, World(true) } {
+    provide { Test } {
         let stories = durable.explore(TRANSFER, order("ann", "bob", 80), durable.Start {
             state: [ANN.holding(100), BOB.holding(100)], beside: [TRANSFER.with(order("bob", "ann", 150))], bounds: durable.Bounds { lost_answers: 0, failures: 0 },
         })
@@ -62,7 +65,7 @@ test "two at once, in both directions" {
 }
 
 test "an account that isn't there" {
-    provide { durable.Journal.Model, Transfer.Handlers, World(true) } {
+    provide { Test } {
         let to_nobody = durable.explore(TRANSFER, order("ann", "nobody", 30), rich())
         to_nobody.expect_always("Ann has her money, and nobody has none") { end => end.state(ANN) == .Some(100) && end.state(MONEY.of("nobody")).is_none() }
         to_nobody.expect_sometimes("for that reason") { end => end.outcome is .Failed(why) && why.code == 404 }
@@ -72,7 +75,7 @@ test "an account that isn't there" {
 }
 
 test "what looks like fraud stops there" {
-    provide { durable.Journal.Model, Transfer.Handlers, World(false) } {
+    provide { durable.Journal.Model, Transfer.Handlers, Fraud } {
         let stories = durable.explore(TRANSFER, order("ann", "bob", 30), rich())
         stories.expect_always("nothing is touched") { end => end.called(WITHDRAW).is_empty() && end.outcome is .Failed(_) }
     }

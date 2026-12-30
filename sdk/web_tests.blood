@@ -1,0 +1,27 @@
+/// Actions over HTTP, against a server that isn't there.
+namespace durable;
+
+test "a request says what, and that it is the same as before" {
+    let asked = try request_of("http://bank/charges", "five", "inv/1")
+    let .Ok(request) = move asked else { assert false; return }
+    assert request.method == .Post && request.url == "http://bank/charges"
+    assert request.headers.get("idempotency-key") == .Some("inv/1") && request.body.default_content_type() == .Some("application/json")
+}
+
+test "who says no means it, and who can't tell is asked again" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/ok", 201, "\"paid\"")
+        assert (try post<u64, str>("http://bank/ok", 5, "once")) == .Ok("paid")
+        for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .None), (500, .None), (503, .None)] {
+            http.ClientStubCtrl.on_post("/$status", status, "no")
+            let found = try post<u64, str>("http://bank/$status", 5, "once")
+            assert if found is .Err(.ForGood(why)) { code == .Some(why.code) && why.message == "http://bank/$status says $status: no" } else { found is .Err(.Retry(_)) && code.is_none() }
+        }
+        http.ClientStubCtrl.on_post("/garbage", 200, "<html>")
+        assert (try post<u64, str>("http://bank/garbage", 5, "once")) is .Err(.Retry(_))
+        http.ClientStubCtrl.on_error(.Post, .Exact { path: "/slow" }, .Timeout { phase: .Header })
+        assert (try post<u64, str>("http://bank/slow", 5, "once")) is .Err(.Retry(_))
+        // Nothing that a header can have.
+        assert (try post<u64, str>("http://bank/ok", 5, "a\nb")) is .Err(.ForGood(_))
+    }
+}

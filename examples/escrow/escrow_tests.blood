@@ -22,6 +22,8 @@ priv const INSPECT_MS: u64 = 3_000
 priv fn an_order() -> Order { Order { id: "1", buyer: "ann", seller: "bob", cents: 1_500, ship_ms: SHIP_MS, inspect_ms: INSPECT_MS } }
 priv fn all_of_it() -> Transfer { Transfer { order: an_order(), payment: "payment-1" } }
 
+priv bundle Test = { durable.Journal.Model, Escrow.Handlers, World }
+
 /// Where the buyer's money is.
 @derive(Copy, Eq, Show)
 priv enum Money { WithBuyer, Asked, Held, Leaving, WithSeller, Back }
@@ -73,10 +75,11 @@ priv fn words() -> durable.Protocol<Word> {
 }
 
 test "the money ends in one place, whoever says what" {
-    provide { durable.Journal.Model, Escrow.Handlers, World } {
+    provide { Test } {
         durable.check(ESCROW, an_order(), durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
             stories.expect_follows(ESCROW, money())
             stories.expect_follows(ESCROW, words())
+            stories.expect_always("whoever is asked knows the order") { end => [ASK_SELLER, ASK_BUYER, ASK_ARBITER].all { ask => end.asked(ask).all { question => question.order == an_order() } } }
         }
     }
 }
@@ -130,7 +133,7 @@ test "an answer that is a failure doesn't keep the money" {
 }
 
 test "the real escrow has all the actions, and says no" {
-    let stories: durable.Stories<Ended> = provide { durable.Journal.Model, Escrow.Handlers, World } { durable.explore(ESCROW, an_order()) }
+    let stories: durable.Stories<Ended> = provide { Test } { durable.explore(ESCROW, an_order()) }
     provide { std.sys.Stdio.Capture, Escrow.Actions } {
         stories.expect_performed_by_actions()
         assert CAPTURE.perform(Order { buyer: "broke", ..an_order() })? == .Declined

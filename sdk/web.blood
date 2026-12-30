@@ -1,0 +1,35 @@
+/// Actions that ask a server over HTTP.
+namespace durable;
+
+/// Plain `http://` is fine, and so are addresses in your own network. The real network goes before your `Actions`, that
+/// have `needs { http.Client }`:
+///
+///     provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { .. }
+pub const ANY_SERVER: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+/// How long a server has: whoever else wants something waits as well.
+priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 5_000, headers_ms: 20_000, total_ms: 20_000, idle_ms: 20_000 }
+
+/// Posts it as JSON, and gives back the JSON of the answer. `once` goes along as `idempotency-key`, for the server
+/// to do it once however often it is asked. When it says that the request is wrong (4xx) it fails for good, with that
+/// as the code; when it is busy, broken or away it is worth another try.
+pub fn post<In: std.Json, Out: std.Json>(url: str, input: In, once: str) -> Out needs { http.Client } fails { Trouble } {
+    let request: http.ClientRequest = request_of(url, input, once) catch { why => fail .ForGood(Failure { message: "$why" }) }
+    let response: http.ClientResponse = http.Client.execute(request) catch { why => fail .Retry(why.describe()) }
+    if response.status < 200 || response.status >= 300 { fail trouble_of(url, response.status, response.bytes()) }
+    response.json<Out>() catch { why => fail .Retry(why.describe()) }
+}
+
+priv fn request_of<In: std.Json>(url: str, input: In, once: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.post(url).with_json(input).with_timeout(TIMEOUT).with_header("idempotency-key", once)?
+}
+
+priv fn trouble_of(url: str, status: u16, says: [u8]) -> Trouble {
+    let message: str = "$url says $status: ${std.text.from_utf8_lossy(says[..std.num.min(says.len(), 200)])}"
+    match status {
+        // Timeout, already at it, too early, too many.
+        408 | 409 | 425 | 429 => .Retry(message),
+        _ if status >= 400 && status < 500 => .ForGood(Failure { message, code: status }),
+        _ => .Retry(message),
+    }
+}

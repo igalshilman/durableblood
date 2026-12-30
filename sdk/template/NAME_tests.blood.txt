@@ -1,0 +1,20 @@
+/// What has to hold, however things go.
+namespace NAME;
+
+/// What the world may answer.
+priv layer World: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.any(GREET)
+    }
+}
+
+priv bundle Test = { durable.Journal.Model, TITLE.Handlers, World }
+
+test "what it is for" {
+    provide { Test } {
+        durable.check(RUN, "ann") { mut stories =>
+            // Too little: `make try` tells what no law would notice.
+            stories.expect_always("say here what has to hold") { _ => true }
+        }
+    }
+}

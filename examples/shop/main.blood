@@ -2,18 +2,15 @@
 namespace shop;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+    let bank: str = std.sys.Env.var("BANK") ?? "http://localhost:9090"
+    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions(bank), durable.Live, Shop.Handlers } { durable.serve()? }
 }
 
-/// The world, in small: a real shop would call its bank here, and give it the key `once`.
-pub layer Shop.Actions: durable.Actions needs { std.sys.Stdio } {
+/// The bank does what it is asked once for each key `once`, and says 402 when somebody can't pay.
+pub layer Shop.Actions(bank: str): durable.Actions needs { std.sys.Stdio, http.Client } {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(CHARGE) { order, once =>
-            if order.item == "nothing" { fail .ForGood(durable.Failure { message: "no money", code: 402 }) }
-            std.sys.Stdio.eprintln("charge ${order.cents} for ${order.id}, once: $once")
-            "payment-${order.id}"
-        }?
-        call.on(REFUND) { order, _ => std.sys.Stdio.eprintln("refund $order"); durable.Nothing {} }
+        call.on(CHARGE) { order, once => durable.post<Order, str>("$bank/charges", order, once)? }?
+        call.on(REFUND) { order, once => durable.post<str, durable.Nothing>("$bank/refunds", order, once)? }?
         call.on(ASK) { question, _ => std.sys.Stdio.eprintln("approve ${question.order.id}? ${question.approval}"); durable.Nothing {} }
     }
 }

@@ -1,0 +1,140 @@
+/// What handlers say, taken apart and changed.
+namespace durable;
+
+@derive(std.Json, Copy, Eq, Show)
+priv enum Size { Small, Large }
+@derive(std.Json, Eq, Show)
+priv struct Item { priv name: str, priv size: Size, priv is_gift: bool }
+@derive(std.Json, Eq, Show)
+priv struct Parcel { priv to: str, priv items: Vec<Item>, priv cents: u64, priv note: Option<str> }
+
+priv const SEND: Action<Parcel, Nothing> = Action { name: "send" }
+priv const PRINT: Handler<str, Nothing> = Handler { service: "Office", name: "print" }
+priv const STAMP: Handler<u64, u64> = Handler { service: "Desk", name: "stamp", kind: .Exclusive }
+priv const COUNT: State<u64> = State { service: "Desk", name: "count" }
+
+priv fn parcel() -> Parcel {
+    // Quotes, brackets and commas in a text are none of the list.
+    Parcel { to: "ann \"[a, b\\", items: [Item { name: "pen", size: .Small, is_gift: true }, Item { name: "ink", size: .Large, is_gift: false }], cents: 5, note: .None }
+}
+
+/// Every part of it, as `path = json`.
+priv fn told(json: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let _ = retold(json, "it") { path, part => found.push("$path = $part"); part.clone() }
+    found
+}
+
+test "a value comes apart, and together again" {
+    let json: str = std.json.encode(parcel())
+    assert retold(json, "it", { _, part => part.clone() }) == json
+    for whole in ["{}", "[]", "5", "null", "\"\"", "[[],[1,[2]],{}]", "{\"a\":[]}"] { assert retold(whole, "it", { _, part => part.clone() }) == whole }
+    let parts: Vec<str> = told(json)
+    assert parts[0] == "it.to = ${std.json.encode(parcel().to)}"
+    assert parts[1].starts_with("it.items = [")
+    assert parts[2..] == ["it.items[].name = \"pen\"", "it.items[].size = \"Small\"", "it.items[].is_gift = true", "it.items[].name = \"ink\"", "it.items[].size = \"Large\"", "it.items[].is_gift = false", "it.cents = 5", "it.note = null"]
+    assert told("7") == ["it = 7"]
+}
+
+priv fn a_slip(path: str, json: str, others: Vec<str> = []) -> Slip {
+    let said = Said { who: "Office/run", path: path.clone(), json: json.clone() }
+    // Of somebody else, and somewhere else: no example for it.
+    let all: Vec<Said> = [Said { who: "Office/other", path: path.clone(), json: "\"theirs\"" }, Said { who: "Office/run", path: "else", json: "\"elsewhere\"" }, said.clone()]
+    for other in others { all.push(Said { who: "Office/run", path: path.clone(), json: other.clone() }) }
+    said.slip(all)
+}
+
+priv fn slipped(slip: Slip) -> Parcel fails { std.json.Bad } {
+    std.json.decode<Parcel>(retold(std.json.encode(parcel()), "send") { path, json => slip.applied("Office/run", path, json) })?
+}
+
+test "one part is changed, and the rest is as it was" {
+    assert slipped(a_slip("send.cents", "5"))? == Parcel { cents: 6, ..parcel() }
+    assert slipped(a_slip("send.cents", "4"))? == parcel()
+    assert slipped(a_slip("send.items[].is_gift", "false"))?.items.all { item => item.is_gift }
+    assert slipped(a_slip("send.items[].name", "\"pen\""))?.items[0].name == "something else"
+    // For a choice it takes one of those there are.
+    assert slipped(a_slip("send.items[].size", "\"Small\"", ["\"Large\""]))?.items.all { item => item.size == .Large }
+    assert slipped(a_slip("send.items", "[]"))? == Parcel { items: parcel().items.slice(0, 1), ..parcel() }
+    let theirs = Slip { said: Said { who: "Office/other", path: "send.cents", json: "5" }, instead: "6" }
+    assert slipped(theirs)? == parcel()
+    assert a_slip("send.cents", "${std.u64.MAX}").instead == "${std.u64.MAX - 1}" && a_slip("send.cents", "-5").instead == "0" && a_slip("send.is", "true").instead == "false"
+    assert a_slip("send.items", "[]").applied("Office/run", "send.items", "[]") == "[]"
+}
+
+/// Two that go by the same name.
+priv const FIRST: Action<u64, u64> = Action { name: "add" }
+priv const SECOND: Action<u64, u64> = Action { name: "add" }
+priv const ONE: Handler<u64, u64> = Handler { service: "Twice", name: "one" }
+priv const ONE_AGAIN: Handler<u64, u64> = Handler { service: "Twice", name: "one" }
+priv layer Twice.Handlers(is_served_twice: bool): Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(ONE) { n => FIRST.run(n)? }?
+        if is_served_twice { call.on(ONE_AGAIN) { n => n } }
+    }
+}
+priv layer Twice.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(FIRST); call.on(SECOND) { n, _ => n } } }
+
+test "a name is for one" {
+    provide { Journal.Model, Twice.Handlers(true), Twice.World } {
+        assert (explore(ONE, 1).counterexample({ _ => true }) ?? "").ends_with("WRONG: has two call.on for Twice/one: do two handlers go by that name?")
+    }
+    provide { Journal.Model, Twice.Handlers(false), Twice.World } {
+        assert (explore(ONE, 1).counterexample({ _ => true }) ?? "").ends_with("WRONG: finds two answers to add: do two actions go by that name?")
+    }
+}
+
+/// Prints, stamps, counts, sends: every way to say something.
+priv const RUN: Handler<u64, str> = Handler { service: "Office", name: "run" }
+priv layer Office.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(RUN) { n =>
+            let _ = STAMP.of("a").call(n)?
+            PRINT.send("page", 500)?
+            let _ = SEND.run(Parcel { cents: n, ..parcel() })?
+            "done"
+        }?
+        call.on(STAMP) { n => COUNT.set((COUNT.get()? ?? 0) + n)?; 77 }?
+        call.on(PRINT) { _ => Nothing {} }
+    }
+}
+priv layer Office.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(SEND) } }
+
+test "all that is said is looked at, but for what may be anything" {
+    provide { Journal.Model, Office.Handlers, Office.World } {
+        let bounds = Bounds { failures: 0, lost_answers: 0 }
+        let wrong: Vec<str> = unnoticed_slips(RUN, 5, Start { bounds }, { mut stories => stories.expect_always("fine") { _ => true } })
+        assert std.text.join(wrong, "\n") == std.text.join([
+            "Office/run gets it wrong: Desk/stamp.of, Desk/stamp (such as \"something else\" instead of \"a\")",
+            "Office/run gets it wrong: Office/print, Office/print.delay_ms (such as \"something else\" instead of \"page\")",
+            "Office/run gets it wrong: send.to, send.items, send.items[].name, send.items[].size, send.items[].is_gift, send.cents (such as \"something else\" instead of \"ann \\\"[a, b\\\\\")",
+            "Office/run gets it wrong: returns (such as \"something else\" instead of \"done\")",
+            // That it returns 77 is its own business.
+            "Desk/stamp gets it wrong: count (such as 6 instead of 5)",
+        ], "\n")
+        let whatever: Vec<str> = ["send.items", "send.to", "Office/print", "returns", "Desk/stamp.of"]
+        assert unnoticed_slips(RUN, 5, Start { whatever: whatever.clone(), bounds }, { mut stories =>
+            stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) }
+        }) == ["Office/run gets it wrong: send.cents (such as 6 instead of 5)"]
+        // A whole step, and not one that starts the same.
+        assert Said { who: "", path: "send.to", json: "" }.is_part_of("send") && !Said { who: "", path: "sender", json: "" }.is_part_of("send")
+        assert explore(RUN, 5, Start { bounds }).unsaid(whatever).is_empty() && explore(RUN, 5, Start { bounds }).unsaid(["send.too", "send"]) == ["send.too"]
+        assert missed(RUN, 5, Start { whatever: ["send", "sand", "returns", "Office/print", "Desk/stamp"], bounds }, { mut stories =>
+            stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) && !end.performed(SEND).is_empty() }
+        }) == ["no law would notice: Office/run leaves out: send Office/print", "`whatever` has sand, and nobody says that"]
+        durable.check(RUN, 5, Start { whatever: ["Office/print", "send.items", "send.to", "send.cents"], bounds }) { mut stories =>
+            stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) && end.outcome == .Returned("done") }
+            stories.expect_always("sent and printed") { end => end.gave(SEND) == [Nothing {}] && !end.called(PRINT).is_empty() }
+        }
+    }
+}
+
+test "a few stories don't tell what never happens" {
+    provide { Journal.Model, Office.Handlers, Office.World } {
+        let few: Stories<str> = every_story(RUN, 5, Start {}, .None, 1)
+        assert few.is_partial && few.endings.len() == 1
+        few.expect_sometimes("nobody knows") { _ => false }
+        let all: Stories<str> = every_story(RUN, 5, Start {}, .None, 1_000)
+        assert !all.is_partial && all.endings.len() > 1
+    }
+}

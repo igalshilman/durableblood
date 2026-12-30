@@ -63,6 +63,21 @@ pub fn Ending.performed<Out, In: std.Json, R>(ending: Ending<Out>, action: Actio
 /// often it is tried, and whatever became of it.
 pub fn Ending.asked<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> { ending.asked_if(action, { _ => true }) }
 
+/// What came back from the action when it didn't fail, in order for each invocation.
+pub fn Ending.gave<Out, In, R: std.Json>(ending: Ending<Out>, action: Action<In, R>) -> Vec<R> {
+    let found: Vec<R> = []
+    for call in ending.story.calls {
+        for entry in call.entries {
+            if !(entry.command is .Run { action: name, .. } && name == action.name) || entry.is_left_out { continue }
+            if entry.result is .Some(.Ok(.Some(text))) {
+                let decoded = try std.json.decode<R>(text)
+                if move decoded is .Ok(value) { found.push(value) }
+            }
+        }
+    }
+    found
+}
+
 /// The inputs of those that failed for good.
 pub fn Ending.failed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> { ending.asked_if(action, { entry => entry.result is .Some(.Err(_)) }) }
 
@@ -106,6 +121,7 @@ pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler
     let found: Vec<In> = []
     for call in ending.story.calls {
         for entry in call.entries {
+            if entry.is_left_out { continue }
             let (target, input): (Target, str) = match entry.command {
                 .Call { target, input } => (target.clone(), input.clone()),
                 .Send { target, input, .. } => (target.clone(), input.clone()),
@@ -213,5 +229,5 @@ pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Endi
 
 /// Checks that things can go so at all: a law about what never happens proves nothing.
 pub fn Stories.expect_sometimes<Out>(mut stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
-    if !stories.endings.any({ ending => holds(ending) }) { stories.fail("in none of ${stories.endings.len()} stories: $what") }
+    if !stories.is_partial && !stories.endings.any({ ending => holds(ending) }) { stories.fail("in none of ${stories.endings.len()} stories: $what") }
 }

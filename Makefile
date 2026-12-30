@@ -27,9 +27,16 @@ RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 FAST = $(filter-out sim/,$(sort $(dir $(wildcard */*_tests.blood)))) examples/
 SIMULATED = $(wildcard core/*.blood wire/*.blood log/*.blood inbox/*.blood vm/*.blood pb/*.blood sim/*.blood) package.blood package.lock workspace.blood
 
-EXAMPLES = shop transfer signup lock agent escrow
+EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
+.PHONY: new try fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
+
+# For who writes a service: `make new NAME=invoice` makes one, and `make try NAME=invoice` tells what is wrong with it.
+new:
+	@python3 sdk/service.py new $(NAME)
+
+try:
+	@python3 sdk/service.py try $(NAME)
 
 fast: lint test
 
@@ -55,9 +62,12 @@ build: deps
 lint: build
 	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(wildcard core/*.blood log/*.blood inbox/*.blood wire/*.blood vm/*.blood recovery/*.blood)); then echo "the VMs touch the world"; exit 1; fi
-	@out=$$(blood lint 2>&1) || { echo "$$out"; exit 1; }; \
-	found=$$(grep -E '^(restate|durable|shop|transfer|signup|lock|agent|escrow)\.|^[a-z]+/|^error' <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
-	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; echo "ok: lint"
+	@python3 sdk/service.py lint
+	@out=$$(blood lint 2>&1) || failed=yes; \
+	names=$$(echo restate durable $(EXAMPLES) | tr ' ' '|'); \
+	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
+	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
+	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
 
 test: build
 	blood test $(FAST) --timeout 60

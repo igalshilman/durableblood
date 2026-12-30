@@ -1,0 +1,20 @@
+/// What it is for, in a sentence.
+namespace NAME;
+
+// --- What there is
+
+pub const RUN: durable.Handler<str, durable.Nothing> = durable.Handler { service: "TITLE", name: "run" }
+
+pub const GREET: durable.Action<str, durable.Nothing> = durable.Action { name: "greet" }
+
+// --- What the handlers decide
+
+priv fn run(who: str) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    GREET.run(who)?
+}
+
+pub layer TITLE.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } {
+        call.on(RUN) { who => run(who)? }?
+    }
+}

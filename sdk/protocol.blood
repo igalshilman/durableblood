@@ -108,7 +108,7 @@ pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: St
     match stories.deviation(handler, protocol) {
         .None => {},
         .Broken(story) => stories.show_broken("${handler.service}/${handler.name} follows its protocol", story),
-        .Unused(rules) => {
+        .Unused(rules) => if !stories.is_partial {
             // The failure itself is cut when it is long.
             if !stories.is_doubted { for rule in rules { let _ = dbg("never used: $rule") } }
             stories.fail("in none of ${stories.endings.len()} stories: ${std.text.join(rules, ", or ")}")

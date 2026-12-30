@@ -61,8 +61,8 @@ struct Story {
     priv completed: Vec<Completed> = [],
     priv spent: Bounds = Bounds { lost_answers: 0, failures: 0, cancellations: 0 },
     priv told: Vec<Told> = [],
-    /// What a handler leaves out in all of it: see `check`.
-    priv omission: Option<Omission> = .None,
+    /// What a handler does wrong in all of it: see `check`.
+    priv doubt: Doubt = .None,
 }
 
 /// Something that happened: a line for people, empty if another says it, and for a protocol.
@@ -119,7 +119,7 @@ fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.
 /// them. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, early }, told: _, omission: _ } = story
+    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, early }, told: _, doubt: _ } = story
     out.push("$now $lost_answers $failures $cancellations $early")
     for call in calls {
         let Call { id, who: _, target, input, status, entries, settled, performed, is_cancel_coming } = call
@@ -220,12 +220,14 @@ priv fn Attempt.mistake_in(a: Attempt, command: Command) -> Option<str> {
     .None
 }
 
-priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop } {
+priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
+    let me: Target = a.story.calls[a.call].target.clone()
+    let command: Command = if a.story.doubt is .SaysWrong(_) { meant.rewritten { path, json => a.story.said(me, path, json) } } else { meant.clone() }
     if !(a.stopped is .Runs) { fail .Interrupted }
     if a.mistake_in(command) is .Some(why) { a.stopped = .Wrong(why.clone()); fail .Interrupted }
     let slot = Slot { raw: a.at.to_u32() }
-    let me: str = a.story.calls[a.call].id.clone()
-    let id: str = if command is .Awakeable { name } { awakeable_id(name, me, a.at) } else { "" }
+    let call: str = a.story.calls[a.call].id.clone()
+    let id: str = if command is .Awakeable { name } { awakeable_id(name, call, a.at) } else { "" }
     a.at += 1
     if a.at <= a.story.calls[a.call].entries.len() {
         let recorded: Command = a.story.calls[a.call].entries[a.at - 1].command.clone()
@@ -234,7 +236,7 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
     }
     let object: str = a.story.calls[a.call].target.object()
     let entry = Entry { command: command.clone() }
-    if a.story.omission is .Some(omission) && omission.is_of(a.story.calls[a.call].target, command) {
+    if a.story.doubt is .LeavesOut(omission) && omission.is_of(a.story.calls[a.call].target, command) {
         entry.is_left_out = true
         if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
         if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
@@ -247,7 +249,7 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
         .Get { key, .. } => entry.result = .Some(.Ok(a.story.state.get_cloned("$object $key"))),
         .Now => entry.result = .Some(.Ok(.Some("${a.story.now}"))),
         .Complete { id, result } => a.story.completed.push(Completed { id: id.clone(), results: [result.clone()] }),
-        .Sleep { ms } => a.story.timers.push(Timer { call: me.clone(), slot, due: a.story.now.saturating_add(ms) }),
+        .Sleep { ms } => a.story.timers.push(Timer { call: call.clone(), slot, due: a.story.now.saturating_add(ms) }),
         _ => {},
     }
     let line: str = "${a.story.calls[a.call].who}: $command"
@@ -261,6 +263,9 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
     a.story.calls[a.call].entries.push(entry)
     Issued { slot, id }
 }
+
+/// What the handler says there: what it means, unless it is to get that wrong.
+fn Story.said(story: Story, me: Target, path: str, json: str) -> str { if story.doubt is .SaysWrong(slip) { slip.applied(me.name(), path, json) } else { json.clone() } }
 
 fn awakeable_id(name: str, call: str, slot: u64) -> str { "awakeable $name $call/$slot" }
 

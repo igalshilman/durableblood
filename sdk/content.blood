@@ -1,0 +1,175 @@
+/// What handlers say, taken apart: the numbers, texts and choices in what they give to actions, to other
+/// handlers and to their state. `check` changes them one at a time, to see whether a law would notice.
+namespace durable;
+
+/// Something that is said: `charge.cents` is what the handler `who` says there, and `json` is what it said.
+@derive(Eq)
+struct Said {
+    /// Of the handler: `Shop/checkout`.
+    priv who: str,
+    priv path: str,
+    /// `[]` for a list with something in it, whatever that is: all of them are one.
+    priv json: str,
+}
+
+/// It says something else there, and otherwise what it did.
+@derive(Eq)
+struct Slip { priv said: Said, priv instead: str }
+
+/// For the result of the handler, among the names of actions, states and handlers.
+priv const RESULT: str = "returns"
+
+/// The value with something else for each part that `change` changes, which gets the path of the part and what it
+/// is. A list is a part, and so are those in it: then with the path `uses[]`.
+fn retold(json: str, path: str, change: (str, str) -> str) -> str {
+    if json.starts_with("{") {
+        let fields: Vec<str> = parts_of(json).map { field =>
+            let colon: u64 = end_of_text(std.bytes.of_str(field), 0)
+            let name: str = field[1..colon - 1].clone()
+            "${field[0..colon]}:${retold(field[colon + 1..].clone(), "$path.$name", change)}"
+        }
+        return "{${std.text.join(fields, ",")}}"
+    }
+    if json.starts_with("[") { return "[${std.text.join(parts_of(change(path, json)).map({ one => retold(one, "$path[]", change) }), ",")}]" }
+    change(path, json)
+}
+
+/// Of a list or an object, as the SDK writes it: without spaces.
+priv fn parts_of(json: str) -> Vec<str> {
+    let bytes: Vec<u8> = std.bytes.of_str(json)
+    let parts: Vec<str> = []
+    let depth: u64 = 0
+    let from: u64 = 1
+    let at: u64 = 1
+    while at + 1 < bytes.len() {
+        match bytes[at] {
+            '"' => { at = end_of_text(bytes, at); continue },
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ',' => if depth == 0 { parts.push(json[from..at].clone()); from = at + 1 },
+            _ => {},
+        }
+        at += 1
+    }
+    if from + 1 < bytes.len() { parts.push(json[from..bytes.len() - 1].clone()) }
+    parts
+}
+
+/// Behind the quote that ends the text that starts here.
+priv fn end_of_text(bytes: Vec<u8>, start: u64) -> u64 {
+    let at: u64 = start + 1
+    while bytes[at] != '"' { at += if bytes[at] == '\\' { 2 } else { 1 } }
+    at + 1
+}
+
+/// The same command with something else in it: `change` gets what each part is called, and what it is.
+fn Command.rewritten(command: Command, change: (str, str) -> str) -> Command {
+    match command {
+        .Run { action, input, retry } => .Run { action: action.clone(), input: retold(input, action, change), retry },
+        .Call { target, input } => .Call { target: target.rewritten(change), input: retold(input, target.name(), change) },
+        .Send { target, input, delay_ms } => .Send {
+            target: target.rewritten(change), input: retold(input, target.name(), change),
+            delay_ms: if delay_ms == 0 { 0 } else { changed(delay_ms, "${target.name()}.delay_ms", change) },
+        },
+        .Set { service, key, value } => .Set { service: service.clone(), key: key.clone(), value: retold(value, key, change) },
+        .Complete { id, result: .Ok(value) } => .Complete { id: id.clone(), result: .Ok(retold(value, "completes", change)) },
+        _ => command.clone(),
+    }
+}
+
+priv fn Target.rewritten(target: Target, change: (str, str) -> str) -> Target {
+    if target.key.is_empty() { return target.clone() }
+    Target { key: changed(target.key, "${target.name()}.of", change), ..target.clone() }
+}
+
+/// A slip gives a number for a number, and a text for a text.
+priv fn changed<T: std.Json + std.Clone>(value: T, path: str, change: (str, str) -> str) -> T {
+    let other = try std.json.decode<T>(change(path, std.json.encode(value)))
+    match move other { .Ok(one) => one, .Err(_) => value.clone() }
+}
+
+fn Target.name(target: Target) -> str { "${target.service}/${target.handler}" }
+
+/// What it says there when it slips.
+fn Slip.applied(slip: Slip, who: str, path: str, json: str) -> str {
+    if slip.said.who != who || slip.said.path != path { return json.clone() }
+    if slip.said.json == "[]" && json.starts_with("[") {
+        let all: Vec<str> = parts_of(json)
+        return if all.is_empty() { json.clone() } else { "[${std.text.join(all.slice(0, all.len() - 1), ",")}]" }
+    }
+    if json == slip.said.json { slip.instead.clone() } else { json.clone() }
+}
+
+/// All that the handlers say in the stories, once each. What the handlers return that are called isn't here: others
+/// may use what this one doesn't.
+fn Stories.all_said<Out>(stories: Stories<Out>) -> Vec<Said> {
+    let found: Vec<Said> = []
+    for ending in stories.endings {
+        for call in ending.story.calls {
+            let who: str = call.target.name()
+            for entry in call.entries {
+                let _ = entry.command.rewritten { path, json => note(mut found, who, path, json); json.clone() }
+            }
+            if call.id == EXPLORED && call.status is .Over(.Ok(text)) {
+                let _ = retold(text, RESULT) { path, json => note(mut found, who, path, json); json.clone() }
+            }
+        }
+    }
+    found
+}
+
+/// Those of the parts that nobody says.
+fn Stories.unsaid<Out>(stories: Stories<Out>, parts: Vec<str>) -> Vec<str> {
+    let said: Vec<Said> = stories.all_said()
+    let left: Vec<str> = []
+    for part in parts { if !said.any({ one => one.is_part_of(part) }) { left.push(part.clone()) } }
+    left
+}
+
+priv fn note(mut found: Vec<Said>, who: str, path: str, json: str) {
+    if json == "[]" || json == "null" { return }
+    let one = Said { who: who.clone(), path: path.clone(), json: if json.starts_with("[") { "[]" } else { json.clone() } }
+    if !found.contains(one) { found.push(one) }
+}
+
+/// What it could have said by mistake: a text that it says there at another time, as only that is sure to be one of
+/// those there are, and else any.
+fn Said.slip(said: Said, all: Vec<Said>) -> Slip {
+    let instead: str = match said.json {
+        "[]" => "",
+        "true" => "false",
+        "false" => "true",
+        _ => if said.json.starts_with("\"") {
+            let other: Option<u64> = all.find_index { one => one.who == said.who && one.path == said.path && one.json != said.json }
+            if other is .Some(i) { all[i].json.clone() } else { "\"something else\"" }
+        } else {
+            let number = try std.json.decode<u64>(said.json)
+            if number is .Ok(n) { "${if n == std.u64.MAX { n - 1 } else { n + 1 }}" } else { "0" }
+        },
+    }
+    Slip { said: said.clone(), instead }
+}
+
+/// For people, a line for each action, handler or state, with one example:
+/// `Shop/checkout gets it wrong: charge.id, charge.cents (such as 1501 instead of 1500)`.
+fn lines_of(slips: Vec<Slip>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let done: Vec<str> = []
+    for slip in slips {
+        let start: str = "${slip.said.who} gets it wrong: ${slip.said.subject()}"
+        if done.contains(start) { continue }
+        done.push(start)
+        let same: Vec<str> = [other.said.path.clone() for other in slips if other.said.who == slip.said.who && other.said.subject() == slip.said.subject()]
+        let example: str = if slip.said.json == "[]" { "the last one is missing" } else { "such as ${slip.instead} instead of ${slip.said.json}" }
+        lines.push("${slip.said.who} gets it wrong: ${std.text.join(same, ", ")} ($example)")
+    }
+    lines
+}
+
+/// The action, handler or state.
+priv fn Said.subject(said: Said) -> str { said.path.split("[")[0].split(".")[0].clone() }
+
+/// `send` is all that is said to the action, `send.text` a part of it.
+fn Said.is_part_of(said: Said, part: str) -> bool {
+    said.path == part || said.path.starts_with("$part.") || said.path.starts_with("$part[")
+}

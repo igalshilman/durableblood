@@ -49,6 +49,7 @@ pub struct Performing {
     /// Whether to tell only if there is one for it, and not to perform it.
     priv only_asks: bool = false,
     priv is_there: bool = false,
+    priv is_there_twice: bool = false,
     priv output: Option<Result<str, Failure>> = .None,
     /// In a test, what it may have been as well.
     priv others: Vec<str> = [],
@@ -59,7 +60,9 @@ pub struct Performing {
 /// answer can get lost, and the action is then tried though it worked: give the key to the other side,
 /// for it to act once.
 pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: Action<In, Out>, perform: (In, str) -> Out fails E) fails E {
-    if call.name != action.name || call.output.is_some() { return }
+    if call.name != action.name { return }
+    call.is_there_twice = call.is_there
+    if call.is_there { return }
     call.is_there = true
     if call.only_asks { return }
     let decoded = try std.json.decode<In>(call.input)

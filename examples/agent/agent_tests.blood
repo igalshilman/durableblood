@@ -32,7 +32,7 @@ test "nothing does harm without a yes" {
             stories.expect_always("a cancelled chat ends there") { end => !end.was_cancelled() || end.outcome == .Failed(durable.CANCELLED) }
             stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome == .Returned("done")) == end.state(HISTORY.of("chat")).is_some() }
             stories.expect_sometimes("it is deleted") { end => says != .Some(true) || end.performed(USE_TOOL).contains(DELETE) }
-            stories.expect_sometimes("it is done in the same way when a tool fails") { end => end.outcome == .Returned("done") && end.story().contains("use tool fails for good") }
+            stories.expect_sometimes("it is done in the same way when a tool fails") { end => end.outcome == .Returned("done") && !end.failed(USE_TOOL).is_empty() }
         }
     }
 }
@@ -46,6 +46,8 @@ priv layer Anything: durable.Actions {
         call.any_answer(APPROVAL)
     }
 }
+
+priv bundle Test = { durable.Journal.Model, Agent.Handlers, Anything }
 
 /// Who decides on the next tool.
 @derive(Copy, Eq, Show)
@@ -64,11 +66,31 @@ priv fn turns() -> durable.Protocol<Turn> {
         .may_fail(.Person)
 }
 
+priv fn said(chat: Vec<Message>, by: Role) -> Vec<str> { [one.text.clone() for one in chat if one.role == by] }
+
+/// The chat is what everybody said, in order, and each time the model gets all of it up to there.
+priv fn is_whole(end: durable.Ending<str>, chat: Vec<Message>) -> bool {
+    let replies: Vec<Reply> = end.gave(ASK_MODEL)
+    said(chat, .User) == ["clean up"] && said(chat, .Model) == replies.map { reply => reply.text.clone() } && end.outcome == .Returned(replies[replies.len() - 1].text.clone())
+        && said(chat, .Tool).filter({ text => !text.ends_with("a person said no") }) == end.gave(USE_TOOL)
+        && end.asked(ASK_MODEL).all { sent => !sent.is_empty() && sent[sent.len() - 1].role != .Model && sent == chat.slice(0, sent.len()) }
+}
+
+/// Whatever is asked for and done is what the model wanted, and each question has an id of its own to answer with.
+priv fn is_wanted(end: durable.Ending<str>) -> bool {
+    let wanted: Vec<Use> = []
+    for reply in end.gave(ASK_MODEL) { for one in reply.uses { wanted.push(one.clone()) } }
+    let ids: Set<str> = Set.new()
+    for question in end.asked(ASK_PERSON) { if !ids.insert(question.approval.clone()) { return false } }
+    end.asked(USE_TOOL).all({ one => wanted.contains(one) }) && end.asked(ASK_PERSON).all({ question => wanted.contains(question.what) })
+}
+
 test "whatever the model says, a person decides" {
-    provide { durable.Journal.Model, Agent.Handlers, Anything } {
+    provide { Test } {
         durable.check(SAY.of("chat"), "clean up", durable.Start { bounds: durable.Bounds { cancellations: 1, failures: 0, lost_answers: 0 } }) { mut stories =>
             stories.expect_follows(SAY, turns())
-            stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome is .Returned(_)) == end.state(HISTORY.of("chat")).is_some() }
+            stories.expect_always("the chat is kept just when there is an answer") { end => if end.state(HISTORY.of("chat")) is .Some(chat) { is_whole(end, chat) } else { end.outcome is .Failed(_) } }
+            stories.expect_always("what is asked and done is what the model wanted") { end => is_wanted(end) }
             stories.expect_sometimes("the model never comes to an end") { end => end.performed(ASK_MODEL).len() >= MOST_TURNS && end.outcome is .Failed(_) }
         }
     }

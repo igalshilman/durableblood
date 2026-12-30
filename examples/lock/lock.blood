@@ -40,7 +40,6 @@ priv fn job(name: str) -> durable.Nothing needs { durable.Journal } fails { dura
     let mine: durable.Ticket<durable.Nothing> = YOURS.create()?
     ACQUIRE.of("printer").send(mine.id)?
     let ended = try work(name, mine)
-    if ended is .Err(.Interrupted) { fail .Interrupted }
     RELEASE.of("printer").send(mine.id)?
     ended?
 }
@@ -48,7 +47,6 @@ priv fn job(name: str) -> durable.Nothing needs { durable.Journal } fails { dura
 priv fn work(name: str, mine: durable.Ticket<durable.Nothing>) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
     let _ = durable.first([mine.future.slot()])?
     let began = try BEGIN.run(name)
-    if began is .Err(.Interrupted) { fail .Interrupted }
     let _ = FINISH.run(name)?
     began?
 }

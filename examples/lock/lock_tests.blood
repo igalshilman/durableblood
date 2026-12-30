@@ -7,6 +7,8 @@ priv layer World: durable.Actions {
     }
 }
 
+priv bundle Test = { durable.Journal.Model, Lock.Handlers, World }
+
 /// How many are at it.
 priv fn at_work(now: durable.Ending<durable.Nothing>) -> u64 {
     let finished: Vec<str> = now.performed(FINISH)
@@ -33,10 +35,11 @@ priv fn job_with_lock() -> durable.Protocol<Lock.State> {
 }
 
 test "whoever has the lock gives it back" {
-    provide { durable.Journal.Model, Lock.Handlers, World } {
+    provide { Test } {
         durable.check(JOB, "a", durable.Start { beside: [JOB.with("b")], bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
             stories.expect_follows(JOB, job_with_lock())
-            stories.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
+            stories.expect_at_any_moment("one at a time, and first in the line") { now => at_work(now) <= if (now.state(LINE.of("printer")) ?? []).is_empty() { 0 } else { 1 } }
+            stories.expect_sometimes("each does its own job") { end => end.asked(BEGIN) == ["a", "b"] && end.asked(FINISH) == ["a", "b"] }
             stories.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
         }
     }
@@ -47,7 +50,7 @@ priv fn stories_of(others: Vec<str>, bounds: durable.Bounds) -> durable.Stories<
 }
 
 test "who doesn't give the id of an awakeable blocks nobody" {
-    provide { durable.Journal.Model, Lock.Handlers, World } {
+    provide { Test } {
         let stories: durable.Stories<durable.Nothing> = durable.explore(ACQUIRE.of("printer"), "somebody", durable.Start { beside: [JOB.with("a")] })
         stories.expect_always("refused") { end => end.outcome is .Failed(why) && why.code == 400 }
         stories.expect_always("the lock is free") { end => end.state(LINE.of("printer")).is_none() }
@@ -56,7 +59,7 @@ test "who doesn't give the id of an awakeable blocks nobody" {
 }
 
 test "one at a time, and everyone gets a turn" {
-    provide { durable.Journal.Model, Lock.Handlers, World } {
+    provide { Test } {
         // It takes a third one to see who is next when somebody in the middle or at the end gives up.
         let three = stories_of(["b", "c"], durable.Bounds { cancellations: 1, lost_answers: 0, failures: 0 })
         three.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }

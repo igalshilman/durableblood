@@ -12,17 +12,19 @@ priv layer World: durable.Actions {
     }
 }
 
+priv bundle Test = { durable.Journal.Model, Shop.Handlers, World }
+
 /// The money of one order.
 @derive(Copy, Eq, Show)
 priv enum Money { Untouched, Asked, Paid, Back }
 
-priv fn money() -> durable.Protocol<Money> {
+priv fn money(order: Order) -> durable.Protocol<Money> {
     durable.protocol<Money>(.Untouched)
-        .on(.Untouched, CHARGE.asked(), .Asked)
+        .on(.Untouched, CHARGE.asked(.Some(order.clone())), .Asked)
         .on(.Asked, CHARGE.gave(), .Paid)
         // Whatever became of the charge: when it is cancelled, nobody knows.
-        .on(.Asked, REFUND.asked(), .Back)
-        .may_return(.Paid)
+        .on(.Asked, REFUND.asked(.Some(order.id.clone())), .Back)
+        .on(.Paid, CHECKOUT.returned(.Some("payment-${order.id}")), .Paid)
         .may_fail(.Untouched)
         .may_fail(.Back)
 }
@@ -58,9 +60,9 @@ priv fn is_settled(end: durable.Ending<str>) -> bool {
 }
 
 test "money and goods change hands together, or not at all" {
-    provide { durable.Journal.Model, Shop.Handlers, World } {
+    provide { Test } {
         durable.check(CHECKOUT, book("1", 1_500), one_book()) { mut stories =>
-            stories.expect_follows(CHECKOUT, money())
+            stories.expect_follows(CHECKOUT, money(book("1", 1_500)))
             stories.expect_always("a book is sold, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
             stories.expect_sometimes("the charge is asked for twice") { end => end.performed(CHARGE).len() == 2 }
         }
@@ -68,10 +70,11 @@ test "money and goods change hands together, or not at all" {
 }
 
 test "a large order needs a yes" {
-    provide { durable.Journal.Model, Shop.Handlers, World } {
+    provide { Test } {
         durable.check(CHECKOUT, book("1", LARGE), one_book()) { mut stories =>
-            stories.expect_follows(CHECKOUT, money())
+            stories.expect_follows(CHECKOUT, money(book("1", LARGE)))
             stories.expect_follows(CHECKOUT, approval())
+            stories.expect_always("they are told what it is about") { end => end.asked(ASK).all { question => question.order == book("1", LARGE) } }
             stories.expect_always("a book is sold, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
             stories.expect_sometimes("no answer in a day") { end => end.outcome is .Failed(why) && why.code == 403 && end.time() >= 86_400_000 }
         }
@@ -79,7 +82,7 @@ test "a large order needs a yes" {
 }
 
 test "two want the last book" {
-    provide { durable.Journal.Model, Shop.Handlers, World } {
+    provide { Test } {
         let stories: durable.Stories<str> = durable.explore(CHECKOUT, book("1", 1_500), one_book([CHECKOUT.with(book("2", 1_500))]))
         stories.expect_always("it is sold once, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
         stories.expect_always("whoever paid gets it, or the money back") { end => is_settled(end) }
@@ -89,14 +92,14 @@ test "two want the last book" {
 }
 
 test "what is sold out costs nothing" {
-    provide { durable.Journal.Model, Shop.Handlers, World } {
+    provide { Test } {
         let stories = durable.explore(CHECKOUT, book("1", 1_500), durable.Start { bounds: durable.Bounds { cancellations: 1 } })
         stories.expect_always("nobody pays") { end => end.outcome is .Failed(_) && end.performed(CHARGE).is_empty() }
     }
 }
 
 test "the stock counts right" {
-    provide { durable.Journal.Model, Shop.Handlers, World } {
+    provide { Test } {
         for count in [0u64, 1, 7, std.u64.MAX] {
             let start = durable.Start { state: [BOOKS.holding(count)] }
             let taken = durable.explore(RESERVE.of("book"), durable.Nothing {}, start)
@@ -108,11 +111,22 @@ test "the stock counts right" {
     }
 }
 
-test "the real shop has all the actions, and refuses who doesn't pay" {
-    let stories: durable.Stories<str> = provide { durable.Journal.Model, Shop.Handlers, World } { durable.explore(CHECKOUT, book("1", LARGE), one_book()) }
-    provide { std.sys.Stdio.Capture, Shop.Actions } {
+test "the real shop has all the actions" {
+    let stories: durable.Stories<str> = provide { Test } { durable.explore(CHECKOUT, book("1", LARGE), one_book()) }
+    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), Shop.Actions("http://bank") } {
+        http.ClientStubCtrl.on_post("/charges", 200, "\"payment\"")
+        http.ClientStubCtrl.on_post("/refunds", 200, "null")
         stories.expect_performed_by_actions()
-        let refused = try CHARGE.perform(Order { id: "1", item: "nothing", cents: 5 })
-        assert refused is .Err(.ForGood(_))
+        assert (try CHARGE.perform(book("1", 5))) == .Ok("payment")
+    }
+}
+
+test "the real shop refuses who doesn't pay, and asks again when the bank is down" {
+    for (status, is_final) in [(402u16, true), (503, false)] {
+        provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), Shop.Actions("http://bank") } {
+            http.ClientStubCtrl.on_post("/charges", status, "")
+            let refused = try CHARGE.perform(book("1", 5))
+            assert if is_final { refused is .Err(.ForGood(_)) } else { refused is .Err(.Retry(_)) }
+        }
     }
 }

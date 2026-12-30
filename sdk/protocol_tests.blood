@@ -259,7 +259,7 @@ test "a step that no law would miss is told" {
         assert !unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always(law) { end => end.outcome is .Failed(_) || !end.performed(TAKE_MONEY).is_empty() } }).contains("Desk/sell leaves out: pay")
         // Of the laws that are broken anyway nothing can be told.
         assert unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always("never") { _ => false } }).is_empty()
-        durable.check(SELL, "", start) { mut stories =>
+        durable.check(SELL, "", Start { whatever: ["pay", "unpay"], ..start }) { mut stories =>
             stories.expect_follows(SELL, sale())
             stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
         }

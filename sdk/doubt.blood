@@ -1,6 +1,9 @@
 /// Whether the laws would notice a mistake. The handlers are explored again and again, each time with one
-/// of their steps left out: a test that still passes doesn't say what the step is for.
+/// of their steps left out, or with something else in it: a test that still passes doesn't say what that is for.
 namespace durable;
+
+/// What a handler does wrong, in all of a story.
+enum Doubt { None, LeavesOut(Omission), SaysWrong(Slip) }
 
 /// A step that a handler leaves out, and goes on as if it had done it.
 @derive(Eq)
@@ -13,15 +16,25 @@ struct Omission {
 }
 
 /// Goes through all stories, as `explore` does, and checks the laws. Then does it again without each of
-/// the actions, calls, sends, writes and timers that there are, one at a time, and the laws have to break: be it an
-/// `expect_sometimes`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
-pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
+/// the actions, calls, sends, writes and timers that there are, one at a time, and with something else for each number,
+/// text and choice in them. The laws have to break: be it an `expect_sometimes`. What may be anything is in
+/// `whatever` of the start. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
+pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
     let stories: Stories<Out> = every_story(handler, input, start, .None)
     laws(mut stories)
-    let unnoticed: Vec<str> = unnoticed_omissions(handler, input, start, laws)
-    if unnoticed.is_empty() { return }
-    for name in unnoticed { let _ = dbg("no law would notice: $name") }
-    std.test.fail_msg("no law would notice: ${std.text.join(unnoticed, ", or ")}")
+    let told: Vec<str> = missed(handler, input, start, laws)
+    if told.is_empty() { return }
+    for line in told { let _ = dbg(line.clone()) }
+    std.test.fail_msg(std.text.join(told, "\n"))
+}
+
+/// What the laws miss, and what isn't there to be missed.
+priv fn missed<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Model } {
+    let told: Vec<str> = []
+    for name in unnoticed_omissions(handler, input, start, laws) { told.push("no law would notice: $name") }
+    for line in unnoticed_slips(handler, input, start, laws) { told.push("no law would notice: $line") }
+    for part in every_story(handler, input, start, .None).unsaid(start.whatever) { told.push("`whatever` has $part, and nobody says that") }
+    told
 }
 
 /// The steps that could be left out, and the laws would hold.
@@ -35,13 +48,45 @@ priv fn unnoticed_omissions<In: std.Json, Out: std.Json>(handler: Handler<In, Ou
     for omission in omissions {
         let name: str = "${omission.who} leaves out: ${omission.step}"
         if noticed.contains(name) { continue }
-        let without: Stories<Out> = every_story(handler, input, start, .Some(omission.clone()))
-        if is_broken(mut without, laws) {
+        if is_noticed(handler, input, start, .LeavesOut(omission.clone()), laws) {
             noticed.push(name.clone())
             unnoticed = unnoticed.filter { other => other != name }
         } else if !unnoticed.contains(name) { unnoticed.push(name) }
     }
     unnoticed
+}
+
+/// What the handlers could say wrong, and the laws would hold. One for each part: more of the same is no news.
+priv fn unnoticed_slips<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Model } {
+    let stories: Stories<Out> = every_story(handler, input, start, .None)
+    let all: Vec<Said> = stories.all_said()
+    if is_broken(mut stories, laws) { return [] }
+    let unnoticed: Vec<Slip> = []
+    for i in 0..all.len() {
+        let said: Said = all[i].clone()
+        if [one.json.clone() for one in all[..i] if one.who == said.who && one.path == said.path].len() >= VALUES { continue }
+        if start.whatever.any({ part => said.is_part_of(part) }) || unnoticed.any({ slip => slip.said.who == said.who && slip.said.path == said.path }) { continue }
+        let slip: Slip = said.slip(all)
+        if !is_noticed(handler, input, start, .SaysWrong(slip.clone()), laws) { unnoticed.push(slip) }
+    }
+    lines_of(unnoticed)
+}
+
+/// So many of the values of a part get tried: ids are different in every story.
+priv const VALUES: u64 = 8
+
+/// Most mistakes show in one of the first stories, and going through all of them takes time.
+priv const A_FEW: u64 = 30
+priv const SOME: u64 = 300
+
+priv fn is_noticed<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, laws: (mut Stories<Out>) -> ()) -> bool needs { Handlers, Actions, Model } {
+    for enough in [A_FEW, SOME] {
+        let few: Stories<Out> = every_story(handler, input, start, doubt, enough)
+        if is_broken(mut few, laws) { return true }
+        if !few.is_partial { return false }
+    }
+    let all: Stories<Out> = every_story(handler, input, start, doubt)
+    is_broken(mut all, laws)
 }
 
 /// Whether one of the laws is, without telling anybody.
@@ -62,7 +107,7 @@ priv fn Stories.omissions<Out>(stories: Stories<Out>) -> Vec<Omission> {
                     .Run { .. } | .Call { .. } => if entry.result is .Some(.Ok(.Some(text))) { .Some(text.clone()) } else { continue },
                     _ => .None,
                 }
-                let one = Omission { who: "${call.target.service}/${call.target.handler}", step, answer }
+                let one = Omission { who: call.target.name(), step, answer }
                 if !found.contains(one) { found.push(one) }
             }
         }
@@ -74,8 +119,8 @@ priv fn Stories.omissions<Out>(stories: Stories<Out>) -> Vec<Omission> {
 priv fn Command.as_step(command: Command) -> Option<str> {
     match command {
         .Run { action, .. } => .Some(action.clone()),
-        .Call { target, .. } => .Some("call ${target.service}/${target.handler}"),
-        .Send { target, .. } => .Some("send ${target.service}/${target.handler}"),
+        .Call { target, .. } => .Some("call ${target.name()}"),
+        .Send { target, .. } => .Some("send ${target.name()}"),
         .Set { key, .. } => .Some("set $key"),
         .Clear { key, .. } => .Some("clear $key"),
         .Complete { .. } => .Some("complete an awakeable"),
@@ -86,5 +131,5 @@ priv fn Command.as_step(command: Command) -> Option<str> {
 }
 
 fn Omission.is_of(omission: Omission, target: Target, command: Command) -> bool {
-    omission.who == "${target.service}/${target.handler}" && command.as_step() == .Some(omission.step.clone())
+    omission.who == target.name() && command.as_step() == .Some(omission.step.clone())
 }
