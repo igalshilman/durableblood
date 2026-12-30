@@ -39,7 +39,7 @@ priv struct PendingResult { priv id: u32, priv handle: NotificationHandle }
 
 priv fn new_result(mut vm: CoreVm) -> PendingResult {
     let id: u32 = vm.journal.new_completion_id()
-    PendingResult { id, handle: vm.results.new_handle(.Completion(id)) }
+    PendingResult { id, handle: vm.inbox.results.new_handle(.Completion(id)) }
 }
 
 /// A read of the state is no command yet when it is refused: the error is about the next one.

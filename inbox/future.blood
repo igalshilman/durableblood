@@ -1,7 +1,7 @@
 /// Futures: trees of results the SDK awaits, and what it takes to resolve them.
 ///
 /// Resolving is a pure function of the tree and of what arrived when, in one pass over the tree.
-/// `models/future_tests.blood` compares it with what each combinator means, over every small tree.
+/// `inbox/future_tests.blood` compares it with what each combinator means, over every small tree.
 ///
 /// The VM reads results without consuming them, while the SDK consumes one as it takes it. Which
 /// result resolves which combinator is therefore the SDK's to decide, one step at a time, and

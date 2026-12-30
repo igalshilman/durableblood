@@ -33,7 +33,7 @@ pub fn CoreVm.phase(vm: CoreVm) -> Phase {
     if vm.is_closed { return .Closed }
     // A start message says that there is an input, at least.
     if vm.start.known_entries == 0 { return .WaitingStart }
-    if vm.journal.recorded.len() + vm.results.arrived < vm.start.known_entries.to_u64() { return .WaitingReplayEntries }
+    if vm.journal.recorded.len() + vm.inbox.results.arrived < vm.start.known_entries.to_u64() { return .WaitingReplayEntries }
     if vm.journal.is_replaying() { .Replaying } else { .Processing }
 }
 
@@ -50,6 +50,10 @@ priv fn settle<Out>(mut vm: CoreVm, move outcome: Result<Out, Error>) -> Out nee
             fail fail_attempt(mut vm, error)
         },
     }
+}
+
+priv fn settle_fault<Out>(mut vm: CoreVm, move outcome: Result<Out, Fault>) -> Out needs { Wire } fails { Error } {
+    match move outcome { .Ok(out) => out, .Err(fault) => fail fail_attempt(mut vm, Error.of(fault)) }
 }
 
 /// Nothing works in an attempt that failed: every call tells the first error again.

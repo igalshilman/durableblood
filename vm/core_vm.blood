@@ -8,19 +8,11 @@ namespace restate;
 pub struct CoreVm {
     priv options: VmOptions,
     priv decoder: Decoder<MessageType>,
-    priv input_closed: bool = false,
     /// What the runtime said of the invocation. Empty until it did.
     priv start: restate.pb.StartMessage = restate.pb.StartMessage {},
     priv journal: Journal = Journal {},
-    priv results: Results,
     priv state: EagerState = EagerState {},
-    /// By the id of their completion.
-    priv runs: std.BTreeMap<u32, Run> = std.BTreeMap.new(),
-    /// State read without recording it: `.None` until the runtime answers.
-    priv ephemeral: std.BTreeMap<EphemeralId, Option<Value>> = std.BTreeMap.new(),
-    priv last_ephemeral: u32 = 0,
-    /// The invocations to cancel along with this one, and their ids once known.
-    priv callees: std.BTreeMap<NotificationHandle, Option<str>> = std.BTreeMap.new(),
+    priv inbox: Inbox,
     /// Whether the output ended, with the invocation or suspended.
     priv is_closed: bool = false,
     priv failure: Option<Error> = .None,
@@ -33,7 +25,7 @@ pub const CONTENT_TYPE: str = "application/vnd.restate.invocation.v9"
 pub fn CoreVm.new(content_type: Option<str>, options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
     let .Some(offered) = content_type else { fail Error.of(.MissingContentType) }
     if offered != CONTENT_TYPE { fail Error.of(.OtherContentType(offered.clone())) }
-    CoreVm { options, decoder: Decoder.new<MessageType>(), results: Results.new(options.signal_delivery) }
+    CoreVm { options, decoder: Decoder.new<MessageType>(), inbox: Inbox.new(options) }
 }
 
 pub fn CoreVm.response_head(_vm: CoreVm) -> ResponseHead {
@@ -73,7 +65,7 @@ pub fn CoreVm.notify_input(mut vm: CoreVm, chunk: [u8]) -> bool needs { Wire } {
 
 /// The runtime sends nothing more. The VM then suspends instead of waiting for input.
 pub fn CoreVm.notify_input_closed(mut vm: CoreVm) needs { Wire } {
-    vm.input_closed = true
+    vm.inbox.is_closed = true
     if vm.phase() is .WaitingStart | .WaitingReplayEntries { let _ = fail_attempt(mut vm, Error.of(.InputClosedWhileWaitingEntries)) }
 }
 
@@ -95,27 +87,62 @@ pub fn CoreVm.is_ready_to_execute(vm: CoreVm) -> bool fails { Error } {
 
 /// Whether `take_notification` has a result for the handle.
 pub fn CoreVm.is_completed(vm: CoreVm, handle: NotificationHandle) -> bool {
-    handler_runs(vm) && vm.results.is_ready(handle) && !hides(vm, handle)
+    handler_runs(vm) && vm.inbox.is_ready(handle)
 }
 
 /// Takes the result of the handle, once; `.None` while there is none.
 pub fn CoreVm.take_notification(mut vm: CoreVm, handle: NotificationHandle) -> Option<Value> needs { Wire } fails { Error } {
     if !handler_runs(vm) { fail refuse(mut vm, "TakeNotification") }
-    if hides(vm, handle) { return .None }
-    let taken: Option<Value> = vm.results.take(handle)
-    if taken is .Some(value) {
-        let learned = try learn_id(mut vm, handle, value)
-        settle(mut vm, learned)?
-    }
-    taken
+    let taken = try vm.inbox.take(handle)
+    settle_fault(mut vm, taken)?
 }
 
 /// Tells what to do about the future the handler awaits. Fails with `SUSPENDED` when the
 /// invocation suspended instead.
 pub fn CoreVm.do_await(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
-    check_alive(vm)?
-    let response = try next_step(mut vm, future)
-    settle(mut vm, response)?
+    if !handler_runs(vm) { fail refuse(mut vm, "await") }
+    let decided = try vm.inbox.next_step(future, vm.phase() == .Replaying)
+    match settle_fault(mut vm, decided)? {
+        .GoOn => .AnyCompleted,
+        .Cancel { callees } => {
+            for id in callees { issue(mut vm, cancel_of(id))? }
+            .CancelSignalReceived
+        },
+        .Execute(run) => .ExecuteRun(run),
+        .TakeEphemeral(id) => .EphemeralNotificationReady(id),
+        .Wait { for_input, for_run, tell } => {
+            if tell is .Some(message) { send(vm, message) }
+            .WaitingExternalProgress { waiting_input: for_input, waiting_run_proposal: for_run }
+        },
+        .Suspend { awaiting_on } => {
+            close(mut vm, restate.pb.SuspensionMessage { awaiting_on: .Some(awaiting_on) })
+            fail Error.of(.Suspended)
+        },
+        .Stuck(remaining) => fail fail_attempt(mut vm, not_replayable(vm, remaining)),
+    }
+}
+
+/// The error of an await in replay that the journal doesn't complete: the code changed.
+///
+/// 1. replaying ends with the last recorded command, so at least one more is recorded;
+/// 2. the attempt that recorded it got past this await, with the results that are in the journal;
+/// 3. those results don't complete the future: that attempt didn't have this await.
+priv fn not_replayable(vm: CoreVm, remaining: UnresolvedFuture) -> Error {
+    let awaited: std.BTreeMap<NotificationId, str> = std.BTreeMap.new()
+    let related: Option<CommandMetadata> = .None
+    for handle in remaining.handles() {
+        let .Some(id) = vm.inbox.results.ids.get_cloned(handle) else { continue }
+        let what: str = match id {
+            .Completion(n) => if vm.inbox.runs.command_of(n) is .Some(command) { related = .Some(command.clone()); "$command" } else { "completion id $n" },
+            .NamedSignal(name) => "Named signal: $name",
+            .Signal(n) => "Awakeable ${awakeable_id(vm.start, n)}",
+            .Cancel => "Cancellation",
+        }
+        awaited.insert(id, what)
+    }
+    let error: Error = Error.of(.AwaitNotReplayable { awaited: awaited.entries_cloned().map { entry => entry.1.clone() } })
+    error.related_command = related
+    error
 }
 
 // --- State
@@ -146,7 +173,7 @@ pub fn CoreVm.sys_state_get(mut vm: CoreVm, key: str, name: str = "", options: P
         }, options)?
         if recorded is .Some(command) { known = known_state_from_pb(command.result) }
         let .Some(value) = known else { fail fail_attempt(mut vm, about_last(vm, .EmptyEagerState)) }
-        vm.results.resolve(result.id, value.clone())
+        vm.inbox.results.resolve(result.id, value.clone())
     } else {
         issue(mut vm, restate.pb.GetLazyStateCommandMessage {
             name: name.clone(), key: bytes_of(key), result_completion_id: result.id,
@@ -163,7 +190,7 @@ pub fn CoreVm.sys_state_get_keys(mut vm: CoreVm, name: str = "") -> Notification
         let recorded = issue_known(mut vm, restate.pb.GetEagerStateKeysCommandMessage { name: name.clone(), value: known.clone() })?
         if recorded is .Some(command) { known = command.value.clone() }
         let .Some(keys) = known else { fail fail_attempt(mut vm, about_last(vm, .EmptyEagerStateKeys)) }
-        vm.results.resolve(result.id, .StateKeys(state_keys_from_pb(keys)))
+        vm.inbox.results.resolve(result.id, .StateKeys(state_keys_from_pb(keys)))
     } else {
         issue(mut vm, restate.pb.GetLazyStateKeysCommandMessage { name: name.clone(), result_completion_id: result.id })?
     }
@@ -193,20 +220,17 @@ pub fn CoreVm.ephemeral_state_get(mut vm: CoreVm, key: str) -> EphemeralId needs
     if vm.phase() == .Replaying { fail fail_attempt(mut vm, Error.of(.EphemeralCommandDuringReplay)) }
     if vm.phase() != .Processing { fail refuse(mut vm, "SysEphemeralStateGet") }
     let known: Option<Value> = vm.state.get(key)
-    if known.is_none() && vm.input_closed { fail fail_attempt(mut vm, Error.of(.EphemeralStateNeedsInput { key: key.clone() })) }
-    vm.last_ephemeral += 1
-    let id = EphemeralId { raw: vm.last_ephemeral }
-    if known.is_none() { send(vm, restate.pb.GetStateEphemeralCommandMessage { ephemeral_completion_id: id.raw, key: bytes_of(key) }) }
-    vm.ephemeral.insert(id, known)
+    if known.is_none() && vm.inbox.is_closed { fail fail_attempt(mut vm, Error.of(.EphemeralStateNeedsInput { key: key.clone() })) }
+    let is_known: bool = known.is_some()
+    let id: EphemeralId = vm.inbox.ephemeral.add(known)
+    if !is_known { send(vm, restate.pb.GetStateEphemeralCommandMessage { ephemeral_completion_id: id.raw, key: bytes_of(key) }) }
     id
 }
 
 /// Takes the result of an ephemeral command, once; `.None` while there is none.
 pub fn CoreVm.take_ephemeral_notification(mut vm: CoreVm, id: EphemeralId) -> Option<Value> needs { Wire } fails { Error } {
     if vm.phase() != .Processing { fail refuse(mut vm, "TakeEphemeralNotification") }
-    let result: Option<Value> = vm.ephemeral.get_cloned(id) ?? .None
-    if result.is_some() { let _ = vm.ephemeral.remove(id) }
-    result
+    vm.inbox.ephemeral.take(id)
 }
 
 // --- Time and invocations
@@ -238,7 +262,7 @@ pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, move input: Vec<u8>, name
         result_completion_id: result.id,
         name: name.clone(),
     }, options)?
-    follow(mut vm, invocation_id.handle, false)
+    vm.inbox.callees.follow(invocation_id.handle, false)
     CallHandle { invocation_id: invocation_id.handle, result: result.handle }
 }
 
@@ -262,7 +286,7 @@ pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, move input: Vec<u8>, invo
         invocation_id_notification_idx: invocation_id.id,
         name: name.clone(),
     }, options)?
-    follow(mut vm, invocation_id.handle, true)
+    vm.inbox.callees.follow(invocation_id.handle, true)
     invocation_id.handle
 }
 
@@ -292,7 +316,7 @@ pub fn CoreVm.sys_get_invocation_output(mut vm: CoreVm, target: AttachTarget) ->
 pub fn CoreVm.sys_awakeable(mut vm: CoreVm) -> AwakeableHandle needs { Wire } fails { Error } {
     if !handler_runs(vm) { fail refuse(mut vm, "awakeable") }
     let signal: u32 = vm.journal.new_signal_id()
-    AwakeableHandle { id: awakeable_id(vm.start, signal), handle: vm.results.new_handle(.Signal(signal)) }
+    AwakeableHandle { id: awakeable_id(vm.start, signal), handle: vm.inbox.results.new_handle(.Signal(signal)) }
 }
 
 pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, move value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
@@ -302,7 +326,7 @@ pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, move value: NonEmp
 /// The handle of the next delivery of a named signal.
 pub fn CoreVm.create_signal_handle(mut vm: CoreVm, name: str) -> NotificationHandle needs { Wire } fails { Error } {
     if !handler_runs(vm) { fail refuse(mut vm, "named awakeable") }
-    vm.results.new_handle(.NamedSignal(name.clone()))
+    vm.inbox.results.new_handle(.NamedSignal(name.clone()))
 }
 
 /// Sends a named signal to another invocation.
@@ -337,14 +361,11 @@ pub fn CoreVm.sys_complete_promise(mut vm: CoreVm, key: str, move value: NonEmpt
 // --- Runs
 
 /// Records a run. Its closure is executed when `do_await` says so, unless the journal holds the
-/// result. Whether it does is known here: the journal arrives before the handler starts, and a
-/// result this attempt proposes comes after its run.
+/// result.
 pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fails { Error } {
     let result: PendingResult = new_result(mut vm)
     issue(mut vm, restate.pb.RunCommandMessage { name: name.clone(), result_completion_id: result.id })?
-    let replayed: bool = vm.results.has_arrived(result.id)
-    if !replayed { vm.runs.insert(result.id, Run { command: vm.journal.last_command(), stage: .ToExecute }) }
-    RunHandle { replayed, handle: result.handle }
+    RunHandle { replayed: vm.inbox.add_run(result.id, vm.journal.last_command()), handle: result.handle }
 }
 
 /// Proposes how the closure of a run ended. A retryable failure ends the attempt, until the policy
@@ -352,8 +373,18 @@ pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fai
 pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle, move result: RunExitResult, policy: RetryPolicy = .Infinite) needs { Wire } fails { Error } {
     check_alive(vm)?
     if vm.phase() != .Processing { return }
-    let proposed = try propose(mut vm, handle, result, policy)
-    settle(mut vm, proposed)?
+    let proposed = try vm.inbox.propose(handle, result, earlier_tries(vm), policy)
+    let proposal: restate.pb.ProposeRunCompletionMessage = settle(mut vm, proposed)?
+    Wire.send(frame_requesting_ack(proposal).view_of())
+}
+
+/// How often the run was tried in earlier attempts. What the runtime counts since the last stored
+/// entry is about the command at the end of the journal, and about no other.
+priv fn earlier_tries(vm: CoreVm) -> EntryRetryInfo {
+    let retry_count: u32 = vm.start.retry_count_since_last_stored_entry
+    // Before the first retry, the time passed says how long the invocation waited to start.
+    if !vm.journal.is_at_end_of_recorded() || retry_count == 0 { return EntryRetryInfo {} }
+    EntryRetryInfo { retry_count, retry_loop_duration: Duration.from_millis(vm.start.duration_since_last_stored_entry) }
 }
 
 // --- The end

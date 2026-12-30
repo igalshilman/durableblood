@@ -1,5 +1,5 @@
 /// State as far as an attempt knows it: what the start message brought, and what the attempt wrote
-/// since. `models/small_tests.blood` and `recovery/local_state_tests.blood` compare it with a plain
+/// since. `log/state_tests.blood` and `recovery/local_state_tests.blood` compare it with a plain
 /// map of everything the runtime has.
 namespace restate;
 

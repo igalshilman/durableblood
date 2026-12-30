@@ -1,0 +1,62 @@
+/// The journal alone: what replay takes for the same command, and what it hands out.
+namespace restate;
+
+/// What `command` is once an earlier attempt recorded it.
+priv fn as_recorded<M: Message>(command: M) -> RawMessage<MessageType> fails { Fault } {
+    let decoder: Decoder<MessageType> = Decoder { buffer: std.bytes.Bytes.new() }
+    decoder.push(frame(command).view_of())
+    decoder.next()? ?? fail .JournalExhausted { expected: .End }
+}
+
+priv fn issue_to<M: Message + Command>(mut journal: Journal, command: M, ignore_payload: bool = false) -> M fails { Fault } {
+    journal.advance(type_of(command), Command.name(command))
+    journal.take_repeated(command, ignore_payload)?
+}
+
+priv fn a_set(key: str, value: u8, name: str) -> restate.pb.SetStateCommandMessage {
+    restate.pb.SetStateCommandMessage { key: bytes_of(key), value: .Some(restate.pb.Value { content: [value] }), name: name.clone() }
+}
+
+test "only the same command repeats a recorded one" {
+    verify.property(.{ name: "repeats", trials: 5_000 }) { mut t =>
+        let recorded = a_set("k${t.pick(2)}", t.pick(2).to_u8(), "n${t.pick(2)}")
+        let issued = a_set("k${t.pick(2)}", t.pick(2).to_u8(), "n${t.pick(2)}")
+        let ignore_payload: bool = t.bool()
+        let journal = Journal {}
+        let stored = try as_recorded(recorded)
+        if stored is .Ok(raw) { journal.recorded.push(raw.clone()) }
+        let same: bool = recorded.key == issued.key && recorded.name == issued.name && (ignore_payload || recorded.value == issued.value)
+        let outcome = try issue_to(mut journal, issued, ignore_payload)
+        match outcome {
+            // What counts is what was recorded.
+            .Ok(taken) => same && taken == recorded,
+            .Err(fault) => !same && fault is .CommandMismatch { index: 0, .. },
+        }
+    }
+}
+
+test "replay goes along the journal, to its end" {
+    let journal = Journal { recorded: [as_recorded(a_set("a", 1, ""))?, as_recorded(a_set("b", 2, "two"))?] }
+    // The next command is there to see, and stays there.
+    assert journal.is_replaying() && journal.next_recorded() == .Some(.SetStateCommand)
+    let _ = issue_to(mut journal, a_set("a", 1, ""))?
+    assert journal.is_replaying() && !journal.is_at_end_of_recorded()
+    let _ = issue_to(mut journal, a_set("b", 2, "two"))?
+    assert !journal.is_replaying() && journal.is_at_end_of_recorded() && journal.next_recorded().is_none()
+    assert journal.last_command() == CommandMetadata { index: 1, ty: .SetStateCommand, name: .Some("two") }
+    assert (try issue_to(mut journal, a_set("c", 3, ""))) == .Err(.JournalExhausted { expected: .SetStateCommand })
+    assert !journal.is_at_end_of_recorded()
+}
+
+test "another type of command never repeats" {
+    let journal = Journal { recorded: [as_recorded(restate.pb.ClearAllStateCommandMessage {})?] }
+    assert (try issue_to(mut journal, a_set("a", 1, ""), true)) is .Err(.CommandTypeMismatch { index: 0, .. })
+}
+
+test "every id is given once, and none that the protocol keeps" {
+    let journal = Journal {}
+    for i in 0..100 {
+        assert journal.new_completion_id() == i.to_u32() + 1
+        assert journal.new_signal_id() == i.to_u32() + 17
+    }
+}

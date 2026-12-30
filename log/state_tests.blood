@@ -1,0 +1,44 @@
+/// The state an attempt knows, against a plain map of everything the server has.
+namespace restate;
+
+/// What is known of the state answers for the server: never wrong, and `.None` only for a key
+/// the server didn't send and nobody touched.
+test "the state known to an attempt is the state of the server" {
+    verify.property(.{ name: "state", trials: 3_000 }) { mut t =>
+        let is_partial: bool = t.bool()
+        let known = EagerState.new(is_partial)
+        let server: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new()
+        let touched: Vec<str> = []
+        let was_cleared: bool = false
+        for k in 0..4 {
+            if !t.bool() { continue }
+            let _ = server.insert("k$k", [k.to_u8()])
+            // The server may leave out a key only if it says so.
+            if !is_partial || t.bool() { known.set("k$k", [k.to_u8()]); touched.push("k$k") }
+        }
+        for _ in 0..t.pick(8) {
+            let key: str = "k${t.pick(4)}"
+            match t.pick(5) {
+                0 => { known.clear_all(); server.clear(); was_cleared = true },
+                1 | 2 => { known.clear(key); let _ = server.remove(key); touched.push(key) },
+                _ => { let value: u8 = t.pick(9).to_u8(); known.set(key, [value]); let _ = server.insert(key.clone(), [value]); touched.push(key) },
+            }
+        }
+        let holds: bool = true
+        for k in 0..4 {
+            let key: str = "k$k"
+            let agrees: bool = match known.get(key) {
+                .None => is_partial && !was_cleared && !touched.contains(key),
+                .Some(.Success(value)) => server.get_cloned(key) == .Some(value.clone()),
+                .Some(_) => !server.contains(key),
+            }
+            if !agrees { holds = false }
+        }
+        let keys: Vec<str> = []
+        server.for_each { key, _value => keys.push(key.clone()) }
+        match known.keys() {
+            .Some(listed) => holds && listed == keys,
+            .None => holds && is_partial && !was_cleared,
+        }
+    }
+}

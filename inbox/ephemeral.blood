@@ -1,0 +1,36 @@
+/// State read without recording it in the journal.
+namespace restate;
+
+pub struct Ephemeral {
+    priv last: u32 = 0,
+    /// The reads nobody took the result of: `.None` until the runtime answers.
+    priv reads: std.BTreeMap<EphemeralId, Option<Value>> = std.BTreeMap.new(),
+}
+
+/// A read, of a value that may be known already.
+pub fn Ephemeral.add(mut ephemeral: Ephemeral, move known: Option<Value>) -> EphemeralId {
+    ephemeral.last += 1
+    let id = EphemeralId { raw: ephemeral.last }
+    ephemeral.reads.insert(id, known)
+    id
+}
+
+/// Takes the answer of the runtime. One nobody waits for is ignored.
+pub fn Ephemeral.answer(mut ephemeral: Ephemeral, id: EphemeralId, move value: Value) {
+    if ephemeral.reads.contains(id) { ephemeral.reads.insert(id, .Some(value)) }
+}
+
+pub fn Ephemeral.first_ready(ephemeral: Ephemeral) -> Option<EphemeralId> {
+    let first: Option<EphemeralId> = .None
+    ephemeral.reads.for_each { id, result => if first.is_none() && result.is_some() { first = .Some(id) } }
+    first
+}
+
+/// The result, once; `.None` while there is none.
+pub fn Ephemeral.take(mut ephemeral: Ephemeral, id: EphemeralId) -> Option<Value> {
+    let result: Option<Value> = ephemeral.reads.get_cloned(id) ?? .None
+    if result.is_some() { let _ = ephemeral.reads.remove(id) }
+    result
+}
+
+pub fn Ephemeral.is_empty(ephemeral: Ephemeral) -> bool { ephemeral.reads.is_empty() }

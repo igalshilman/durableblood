@@ -1,0 +1,312 @@
+/// The inbox alone: what comes back, in any order, and what an await makes of it. No VM, no bytes,
+/// no effects.
+namespace restate;
+
+// --- The law everything rests on: a replay sees what the attempt before saw
+
+/// What an attempt can await: five completions, of which the fourth is the id of a callee, a signal
+/// that comes more than once, and the cancellation.
+priv fn inbox_of_attempt(options: VmOptions) -> (Inbox, Vec<NotificationHandle>) {
+    let inbox = Inbox.new(options)
+    let handles: Vec<NotificationHandle> = []
+    for id in 1..6 { handles.push(inbox.results.new_handle(.Completion(id.to_u32()))) }
+    for _ in 0..2 { handles.push(inbox.results.new_handle(.NamedSignal("s"))) }
+    inbox.callees.follow(handles[3], false)
+    (inbox, handles)
+}
+
+/// All that can be delivered, each once. The values tell them apart.
+priv fn every_delivery(mut t: std.Tape) -> Vec<(NotificationId, Value)> {
+    let left: Vec<(NotificationId, Value)> = [(.Completion(4), .InvocationId("callee")), (.NamedSignal("s"), .Success([10]))]
+    for id in 1..4 {
+        let failed: Value = .Failure(TerminalFailure { code: 500, message: "$id" })
+        left.push((.Completion(id.to_u32()), if t.bool() { failed } else { .Success([id.to_u8()]) }))
+    }
+    if t.bool() { left.push((.Cancel, .Void)) }
+    // In any order, but for the signals: the second comes at the end.
+    let out: Vec<(NotificationId, Value)> = []
+    while !left.is_empty() { if left.try_remove(t.pick(left.len())) is .Some(one) { out.push((one.0.clone(), one.1.clone())) } }
+    out.push((.NamedSignal("s"), .Success([11])))
+    out
+}
+
+priv fn some_future(mut t: std.Tape, handles: Vec<NotificationHandle>, depth: u64) -> UnresolvedFuture {
+    if depth == 0 || t.pick(3) == 0 { return .Single(handles[t.pick(handles.len())]) }
+    let children: Vec<UnresolvedFuture> = []
+    for _ in 0..t.pick(4) { children.push(some_future(mut t, handles, depth - 1)) }
+    .Combined { combinator: EVERY_COMBINATOR[t.pick(5)], children }
+}
+
+/// Awaits one future after the other as an SDK does, taking all it may see each time, and tells what
+/// the handler sees. While it has to wait, the next `waves` of so many deliveries come. Counts them in
+/// `came`.
+priv fn seen_by_handler(mut inbox: Inbox, futures: Vec<UnresolvedFuture>, deliveries: Vec<(NotificationId, Value)>, waves: Vec<u64>, mut came: u64) -> Vec<str> {
+    let wave: u64 = 0
+    let seen: Vec<str> = []
+    for future in futures {
+        loop {
+            let step = try inbox.next_step(future, false)
+            match step {
+                .Ok(.GoOn) => break,
+                .Ok(.Cancel { callees }) => { seen.push("cancelled with $callees"); return seen },
+                .Ok(_) => {
+                    if wave == waves.len() { return seen }
+                    for _ in 0..waves[wave] {
+                        if came < deliveries.len() { inbox.results.deliver(deliveries[came].0.clone(), deliveries[came].1.clone()); came += 1 }
+                    }
+                    wave += 1
+                },
+                .Err(fault) => { seen.push(Error.of(fault).message.clone()); return seen },
+            }
+        }
+        let now: str = "await"
+        for handle in future.handles() {
+            if (try inbox.take(handle)) is .Ok(.Some(value)) { now.push(" $handle=$value") }
+        }
+        seen.push(now)
+    }
+    seen
+}
+
+test "a replay sees what the attempt before saw, whenever its results came" {
+    let cancelled: u64 = 0
+    verify.property(.{ name: "same view", trials: 20_000 }) { mut t =>
+        let options = VmOptions {
+            signal_delivery: if t.bool() { .Queued } else { .Overwrite },
+            implicit_cancellation: if t.pick(4) == 0 { .Disabled } else { .Enabled { calls: true, one_way_calls: false } },
+        }
+        let deliveries: Vec<(NotificationId, Value)> = every_delivery(mut t)
+        let (first, handles) = inbox_of_attempt(options)
+        let live: Inbox = first
+        let futures: Vec<UnresolvedFuture> = []
+        for _ in 0..t.pick(6) { futures.push(some_future(mut t, handles, 2)) }
+
+        // Live, a few come at a time, some of them before they are waited for.
+        let waves: Vec<u64> = []
+        for _ in 0..t.pick(8) { waves.push(t.pick(3) + 1) }
+        let came: u64 = 0
+        let seen: Vec<str> = seen_by_handler(mut live, futures, deliveries, waves, mut came)
+        // Another attempt has them all from the start.
+        let (second, _) = inbox_of_attempt(options)
+        let replayed: Inbox = second
+        for i in 0..came { replayed.results.deliver(deliveries[i].0.clone(), deliveries[i].1.clone()) }
+        let none: u64 = 0
+        let again: Vec<str> = seen_by_handler(mut replayed, futures, [], [], mut none)
+        if again.any({ line => line.starts_with("cancelled") }) { cancelled += 1 }
+        again == seen
+    }
+    // It isn't by luck that it holds.
+    assert cancelled > 1_000
+}
+
+// --- Runs
+
+/// What can happen to a run.
+@derive(Copy, Eq, Show)
+priv enum RunEvent { Await, Succeed, FailForGood, FailToRetry, Ack, Take }
+
+priv const RUN_EVENTS: [RunEvent; 6] = [.Await, .Succeed, .FailForGood, .FailToRetry, .Ack, .Take]
+
+/// What it says in the doc of `Stage`, and what has to come of each event.
+priv fn expected_of(mut stage: str, event: RunEvent) -> str {
+    let (next, answer): (str, str) = match event {
+        .Await => match stage {
+            "to execute" => ("executing", "execute"),
+            "executing" => ("executing", "wait for run"),
+            "proposed" => ("proposed", "wait"),
+            // Only an await lets the handler look further.
+            _ => ("seen", "go on"),
+        },
+        .Succeed | .FailForGood => if stage == "to execute" || stage == "executing" { ("proposed", "propose") } else { (stage.clone(), "no such run") },
+        .FailToRetry => if stage == "to execute" || stage == "executing" { ("over", "retry") } else { (stage.clone(), "no such run") },
+        .Ack => if stage == "proposed" { ("stored", "ok") } else { ("over", "violation") },
+        .Take => if stage == "seen" { ("over", "taken") } else { (stage.clone(), "nothing") },
+    }
+    stage = next
+    answer
+}
+
+priv fn happens(mut inbox: Inbox, handle: NotificationHandle, event: RunEvent) -> str fails { Fault } {
+    match event {
+        .Await => match inbox.next_step(.Single(handle), false)? {
+            .Execute(run) if run == handle => "execute",
+            .Wait { for_run, for_input: true, .. } => if for_run { "wait for run" } else { "wait" },
+            .GoOn => "go on",
+            _ => "something else",
+        },
+        .Succeed | .FailForGood | .FailToRetry => {
+            let result: RunExitResult = match event {
+                .Succeed => .Success([1]),
+                .FailForGood => .TerminalFailure(TerminalFailure { code: 500, message: "no" }),
+                _ => .RetryableFailure { attempt_duration: Duration.zero(), error: Error.new(503, "later") },
+            }
+            let proposed = try inbox.propose(handle, result, EntryRetryInfo {}, .Infinite)
+            match proposed {
+                .Ok(message) => if message.result_completion_id == 1 { "propose" } else { "proposes another" },
+                .Err(error) => if error.code == 503 { "retry" } else { "no such run" },
+            }
+        },
+        .Ack => { let acked = try inbox.ack(1); if acked is .Ok(_) { "ok" } else { "violation" } },
+        .Take => if inbox.take(handle)?.is_some() { "taken" } else { "nothing" },
+    }
+}
+
+test "a run lives once, whatever happens in any order" {
+    let checked: u64 = 0
+    for script in 0..7_776 {
+        let inbox = Inbox.new(VmOptions {})
+        let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
+        assert !inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+        let stage: str = "to execute"
+        let left: u64 = script
+        for _ in 0..5 {
+            let event: RunEvent = RUN_EVENTS[left % 6]
+            left = left / 6
+            let expected: str = expected_of(mut stage, event)
+            let came = happens(mut inbox, handle, event)?
+            if came != expected { std.test.assert_eq("$event in script $script", came, expected) }
+            checked += 1
+            if stage == "over" { break }
+        }
+    }
+    assert checked > 7_776
+}
+
+test "the first awaited run is executed, and no other" {
+    let inbox = Inbox.new(VmOptions {})
+    let handles: Vec<NotificationHandle> = []
+    for id in 1..4 {
+        handles.push(inbox.results.new_handle(.Completion(id.to_u32())))
+        let _ = inbox.add_run(id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
+    }
+    let last_two: UnresolvedFuture = UnresolvedFuture.all_completed([.Single(handles[2]), .Single(handles[1])])
+    assert inbox.next_step(last_two, false)? == .Execute(handles[1])
+    assert inbox.next_step(last_two, false)? == .Execute(handles[2])
+    assert inbox.next_step(last_two, false)? is .Wait { for_run: true, .. }
+}
+
+// --- What there is to do meanwhile
+
+test "what to do with nothing to take, in every situation" {
+    let wrong: Vec<str> = []
+    for policy in [AwaitingOnPolicy.SendAlways, .DontSendWhenExecutingRun, .DontSend] {
+        // The awaited: a sleep, a run that executes, or one whose ack is on the way.
+        for awaited in ["sleep", "executing", "proposed"] {
+            for is_closed in [false, true] {
+                for reads in [false, true] {
+                    let inbox = Inbox.new(VmOptions { awaiting_on_policy: policy })
+                    let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
+                    if awaited != "sleep" {
+                        let _ = inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+                        assert inbox.next_step(.Single(handle), false)? == .Execute(handle)
+                    }
+                    if awaited == "proposed" { let _ = inbox.propose(handle, .Success([1]), EntryRetryInfo {}, .Infinite)? }
+                    if reads { let _ = inbox.ephemeral.add(.None) }
+                    inbox.is_closed = is_closed
+
+                    let step = try inbox.next_step(.Single(handle), false)
+                    let case: str = "$awaited, closed: $is_closed, reads: $reads"
+                    let is_run: bool = awaited == "executing"
+                    if is_closed {
+                        // Suspending must neither lose a run, nor leave a read without its answer.
+                        let holds: bool = if reads { step == .Err(.InputClosedWhileWaitingEphemeral) }
+                            else if is_run { step == .Ok(.Wait { for_input: false, for_run: true, tell: .None }) }
+                            else { step is .Ok(.Suspend { .. }) }
+                        if !holds { wrong.push(case) }
+                        continue
+                    }
+                    let .Ok(.Wait { for_input, for_run, tell }) = step else { wrong.push(case); continue }
+                    let useful_work: bool = awaited != "sleep"
+                    let tells: bool = policy == .SendAlways || policy == .DontSendWhenExecutingRun && !useful_work
+                    if !(for_input && for_run == is_run && tell.is_some() == tells) { wrong.push(case.clone()) }
+                    if tell is .Some(message) && message.executing_side_effects != useful_work { wrong.push(case) }
+                }
+            }
+        }
+    }
+    assert wrong == []
+}
+
+test "the answer of a read comes before anything else, once" {
+    let inbox = Inbox.new(VmOptions {})
+    let done: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    inbox.results.deliver(.Completion(1), .Void)
+    let first: EphemeralId = inbox.ephemeral.add(.None)
+    let second: EphemeralId = inbox.ephemeral.add(.Some(.Void))
+    assert inbox.next_step(.Single(done), false)? == .TakeEphemeral(second)
+    inbox.ephemeral.answer(first, .Success([1]))
+    assert inbox.next_step(.Single(done), false)? == .TakeEphemeral(first)
+    assert inbox.ephemeral.take(first) == .Some(.Success([1])) && inbox.ephemeral.take(first).is_none()
+    // Nobody waits for these.
+    inbox.ephemeral.answer(first, .Void)
+    inbox.ephemeral.answer(EphemeralId { raw: 9 }, .Void)
+    assert inbox.next_step(.Single(done), false)? == .TakeEphemeral(second)
+    let _ = inbox.ephemeral.take(second)
+    assert inbox.next_step(.Single(done), false)? == .GoOn
+}
+
+test "in replay, what the journal doesn't complete is stuck" {
+    let inbox = Inbox.new(VmOptions { implicit_cancellation: .Disabled })
+    let there: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    let missing: NotificationHandle = inbox.results.new_handle(.Completion(2))
+    inbox.results.deliver(.Completion(1), .Void)
+    let all: UnresolvedFuture = UnresolvedFuture.all_completed([.Single(there), .Single(missing)])
+    assert inbox.next_step(all, true)? == .Stuck(UnresolvedFuture.all_completed([.Single(missing)]))
+}
+
+// --- The cancellation
+
+test "a cancellation goes down to the calls and sends the SDK chose" {
+    for calls in [false, true] {
+        for one_way_calls in [false, true] {
+            let inbox = Inbox.new(VmOptions { implicit_cancellation: .Enabled { calls, one_way_calls } })
+            let called: NotificationHandle = inbox.results.new_handle(.Completion(1))
+            let sent: NotificationHandle = inbox.results.new_handle(.Completion(2))
+            inbox.callees.follow(called, false)
+            inbox.callees.follow(sent, true)
+            inbox.results.deliver(.Completion(1), .InvocationId("called"))
+            inbox.results.deliver(.Completion(2), .InvocationId("sent"))
+            inbox.results.deliver(.Cancel, .Void)
+            let callees: Vec<str> = []
+            if calls { callees.push("called") }
+            if one_way_calls { callees.push("sent") }
+            assert inbox.next_step(UnresolvedFuture.first_completed([]), false)? == .Cancel { callees }
+            // It is told once.
+            assert inbox.next_step(UnresolvedFuture.first_completed([]), false)? is .Wait { .. }
+        }
+    }
+}
+
+test "a cancellation waits for the ids of the callees, and hides the rest meanwhile" {
+    let inbox = Inbox.new(VmOptions {})
+    let taken: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    let late: NotificationHandle = inbox.results.new_handle(.Completion(2))
+    let done: NotificationHandle = inbox.results.new_handle(.Completion(3))
+    inbox.callees.follow(taken, false)
+    inbox.callees.follow(late, false)
+    inbox.results.deliver(.Completion(1), .InvocationId("one"))
+    assert inbox.next_step(.Single(taken), false)? == .GoOn
+    // Its handle won't tell the id again.
+    assert inbox.take(taken)? == .Some(.InvocationId("one"))
+    inbox.results.deliver(.Completion(3), .Void)
+    inbox.results.deliver(.Cancel, .Void)
+    assert inbox.next_step(.Single(done), false)? == .GoOn
+    assert inbox.is_ready(done)
+    assert inbox.next_step(.Single(late), false)? is .Wait { .. }
+    assert !inbox.is_ready(done) && inbox.take(done)?.is_none()
+    inbox.results.deliver(.Completion(2), .InvocationId("two"))
+    assert inbox.next_step(.Single(late), false)? == .Cancel { callees: ["one", "two"] }
+    assert inbox.take(done)? == .Some(.Void)
+}
+
+test "what comes in place of the id of a callee is a violation" {
+    let inbox = Inbox.new(VmOptions {})
+    let callee: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    inbox.callees.follow(callee, false)
+    inbox.results.deliver(.Completion(1), .Void)
+    let other: Inbox = inbox.clone()
+    assert other.next_step(.Single(callee), false)? == .GoOn
+    assert (try other.take(callee)) == .Err(.NotAnInvocationId)
+    inbox.results.deliver(.Cancel, .Void)
+    assert (try inbox.next_step(UnresolvedFuture.first_completed([]), false)) == .Err(.NotAnInvocationId)
+}

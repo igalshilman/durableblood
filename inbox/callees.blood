@@ -1,0 +1,42 @@
+/// The invocations this one started that its cancellation goes down to.
+namespace restate;
+
+pub struct Callees {
+    priv policy: ImplicitCancellation = .Disabled,
+    /// Their ids once the handler took them, by the handle that tells the id.
+    priv ids: std.BTreeMap<NotificationHandle, Option<str>> = std.BTreeMap.new(),
+}
+
+/// Whether a cancellation interrupts the handler at all.
+pub fn Callees.interrupt(callees: Callees) -> bool { callees.policy is .Enabled { .. } }
+
+/// Keeps an invocation in mind, if a cancellation goes down to it.
+pub fn Callees.follow(mut callees: Callees, handle: NotificationHandle, is_one_way: bool) {
+    let .Enabled { calls, one_way_calls } = callees.policy else { return }
+    if if is_one_way { one_way_calls } else { calls } { callees.ids.insert(handle, .None) }
+}
+
+/// Learns an id as the handler takes it: its handle won't tell it again.
+pub fn Callees.learn(mut callees: Callees, handle: NotificationHandle, value: Value) fails { Fault } {
+    if callees.ids.contains(handle) { callees.ids.insert(handle, .Some(id_in(value)?)) }
+}
+
+priv fn id_in(value: Value) -> str fails { Fault } {
+    let .InvocationId(id) = value else { fail .NotAnInvocationId }
+    id.clone()
+}
+
+/// The first whose id the handler didn't take.
+pub fn Callees.first_unknown(callees: Callees) -> Option<NotificationHandle> {
+    let first: Option<NotificationHandle> = .None
+    callees.ids.for_each { handle, id => if first.is_none() && id.is_none() { first = .Some(handle) } }
+    first
+}
+
+/// Forgets them all, and gives back the ids that are known.
+pub fn Callees.take_all(mut callees: Callees) -> Vec<str> {
+    let ids: Vec<str> = []
+    callees.ids.for_each { _handle, id => if id is .Some(known) { ids.push(known.clone()) } }
+    callees.ids.clear()
+    ids
+}

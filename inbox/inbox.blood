@@ -1,0 +1,152 @@
+/// All that comes back to the handler, and what to do until it can go on.
+///
+/// Nothing here writes, and nothing knows the VM: `next_step` decides, and says what in a `Step`,
+/// for the VM to do. So whatever an await can run into is a value here, that a test can build.
+namespace restate;
+
+pub struct Inbox {
+    priv results: Results,
+    priv runs: Runs = Runs {},
+    priv callees: Callees,
+    priv ephemeral: Ephemeral = Ephemeral {},
+    priv awaiting_on_policy: AwaitingOnPolicy = .DontSendWhenExecutingRun,
+    /// Whether the runtime ended its side: nothing more comes.
+    priv is_closed: bool = false,
+}
+
+/// What there is to do about an await.
+@derive(Eq)
+pub enum Step {
+    /// Some part of the future completed: the handler takes what there is.
+    GoOn
+    /// The handler is cancelled, once these invocations are.
+    Cancel { callees: Vec<str> }
+    /// The SDK executes the closure of the run.
+    Execute(NotificationHandle)
+    TakeEphemeral(EphemeralId)
+    /// `tell`: what the runtime should hear meanwhile.
+    Wait { for_input: bool, for_run: bool, tell: Option<restate.pb.AwaitingOnMessage> }
+    /// Nothing to do, and nothing to come.
+    Suspend { awaiting_on: restate.pb.Future }
+    /// The journal, which is all there is in replay, doesn't complete this.
+    Stuck(UnresolvedFuture)
+}
+
+pub fn Inbox.new(options: VmOptions) -> Inbox {
+    Inbox {
+        results: Results.new(options.signal_delivery),
+        callees: Callees { policy: options.implicit_cancellation },
+        awaiting_on_policy: options.awaiting_on_policy,
+    }
+}
+
+/// Waits for the result of a run, unless it is there already. Whether it is, is known at this point:
+/// the journal arrives before the handler starts, and what this attempt proposes comes after its run.
+pub fn Inbox.add_run(mut inbox: Inbox, id: u32, command: CommandMetadata) -> bool {
+    let replayed: bool = inbox.results.has_arrived(id)
+    if !replayed { inbox.runs.add(id, command.clone()) }
+    replayed
+}
+
+/// Ends the closure of a run. Gives back what to propose to the runtime.
+pub fn Inbox.propose(mut inbox: Inbox, handle: NotificationHandle, move result: RunExitResult, before: EntryRetryInfo, policy: RetryPolicy) -> restate.pb.ProposeRunCompletionMessage fails { Error } {
+    let .Some(id) = inbox.results.completion_of(handle) else { fail Error.of(.UnknownRun(handle.raw)) }
+    let .Some(value) = inbox.runs.propose(id, result, before, policy)? else { fail Error.of(.UnknownRun(handle.raw)) }
+    restate.pb.ProposeRunCompletionMessage { result_completion_id: id, result: result_to_pb(value) }
+}
+
+/// The runtime stored the result of a run.
+pub fn Inbox.ack(mut inbox: Inbox, id: u32) fails { Fault } {
+    let value: Value = inbox.runs.ack(id)?
+    inbox.results.deliver(.Completion(id), value)
+}
+
+/// Whether there is a result for the handle that the handler may see.
+///
+/// A cancellation that no await told yet hides all others, for that await may still wait for the
+/// ids of the callees: an attempt that replays this one has the ids, and tells it at once.
+pub fn Inbox.is_ready(inbox: Inbox, handle: NotificationHandle) -> bool {
+    inbox.results.is_ready(handle) && (handle == CANCEL_HANDLE || !inbox.is_cancelled())
+}
+
+priv fn Inbox.is_cancelled(inbox: Inbox) -> bool { inbox.callees.interrupt() && inbox.results.is_ready(CANCEL_HANDLE) }
+
+/// Takes the result of the handle, once; `.None` while there is none.
+pub fn Inbox.take(mut inbox: Inbox, handle: NotificationHandle) -> Option<Value> fails { Fault } {
+    if !inbox.is_ready(handle) { return .None }
+    let taken: Option<Value> = inbox.results.take(handle)
+    if taken is .Some(value) { inbox.callees.learn(handle, value)? }
+    taken
+}
+
+/// What to do about the future the handler awaits.
+pub fn Inbox.next_step(mut inbox: Inbox, future: UnresolvedFuture, is_replaying: bool) -> Step fails { Fault } {
+    if inbox.ephemeral.first_ready() is .Some(id) { return .TakeEphemeral(id) }
+    if !inbox.callees.interrupt() { return inbox.progress(future, is_replaying)? }
+
+    // A cancellation has to wake us too. A future of nothing never completes: it is left out.
+    let cancellation: UnresolvedFuture = .Single(CANCEL_HANDLE)
+    let awaits_nothing: bool = future is .Combined { combinator: .FirstCompleted, children } && children.is_empty()
+    let either: UnresolvedFuture = UnresolvedFuture.first_completed(if awaits_nothing { [cancellation] } else { [future.clone(), cancellation] })
+    let step: Step = inbox.progress(either, is_replaying)?
+    if step == .GoOn && inbox.is_cancelled() { inbox.cancel(is_replaying)? } else { step }
+}
+
+/// Tells the cancellation, once the ids of all callees are there.
+priv fn Inbox.cancel(mut inbox: Inbox, is_replaying: bool) -> Step fails { Fault } {
+    while inbox.callees.first_unknown() is .Some(handle) {
+        let step: Step = inbox.progress(.Single(handle), is_replaying)?
+        if step != .GoOn { return step }
+        inbox.callees.learn(handle, inbox.results.peek(handle) ?? .Void)?
+    }
+    let _ = inbox.results.take(CANCEL_HANDLE)
+    .Cancel { callees: inbox.callees.take_all() }
+}
+
+/// Looks at what arrived, and when it isn't enough finds something to do meanwhile, whatever becomes
+/// of a cancellation.
+priv fn Inbox.progress(mut inbox: Inbox, future: UnresolvedFuture, is_replaying: bool) -> Step fails { Fault } {
+    let .Some(remaining) = inbox.results.look_for(future) else { return .GoOn }
+    if is_replaying { return .Stuck(remaining) }
+
+    let handles: Vec<NotificationHandle> = remaining.handles()
+    let ids: Vec<u32> = []
+    for handle in handles { if inbox.results.completion_of(handle) is .Some(id) { ids.push(id) } }
+    if inbox.runs.start_first(ids) is .Some(run) {
+        for handle in handles { if inbox.results.completion_of(handle) == .Some(run) { return .Execute(handle) } }
+    }
+    let for_run: bool = ids.any { id => inbox.runs.is_executing(id) }
+
+    if inbox.is_closed {
+        // Its answer will never come. Suspending wouldn't help: the read isn't recorded, and the
+        // code that waits for it would hang.
+        if !inbox.ephemeral.is_empty() { fail .InputClosedWhileWaitingEphemeral }
+        // Not the time to suspend yet.
+        if for_run { return .Wait { for_input: false, for_run, tell: .None } }
+        return .Suspend { awaiting_on: inbox.results.to_message(remaining) }
+    }
+
+    // While runs execute, or their acks are on the way, the runtime shouldn't suspend us: the work
+    // would be lost, or done for nothing.
+    let useful_work: bool = inbox.runs.is_any_executing() || inbox.ends_with_acks(remaining)
+    let should_tell: bool = match inbox.awaiting_on_policy {
+        .SendAlways => true,
+        .DontSendWhenExecutingRun => !useful_work,
+        .DontSend => false,
+    }
+    // An empty future waits for ephemeral commands only, which get their answer anyway.
+    .Wait { for_input: true, for_run, tell: if should_tell && !handles.is_empty() {
+        .Some(restate.pb.AwaitingOnMessage { awaiting_on: .Some(inbox.results.to_message(remaining)), executing_side_effects: useful_work })
+    } else { .None } }
+}
+
+/// Whether the future ends if every run proposed gets its ack and nothing else comes. When acks
+/// arrive isn't deterministic: this must never decide what user code sees, only what the runtime
+/// is told.
+priv fn Inbox.ends_with_acks(inbox: Inbox, future: UnresolvedFuture) -> bool {
+    let wakes: Option<u64> = .None
+    future.ending(mut wakes, { handle =>
+        let .Some(id) = inbox.results.completion_of(handle) else { return .None }
+        if inbox.runs.proposed(id) is .Some(outcome) { .Some(Ending { at: 0, outcome }) } else { .None }
+    }).is_some()
+}

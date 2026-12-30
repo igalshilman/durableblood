@@ -12,13 +12,14 @@ The behavior is Rust's; the design leans on what Blood can prove:
 - **One log.** Replaying isn't a mode but a place in the journal: a command is compared where the journal
   has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and sending
   is `requires vm.phase() == .Processing`.
-- **Layers.** `journal`, `results`, `future` and `state` are data without effects. Runs, cancellation and
-  awaiting decide on top of them. The API says which command each operation is, line by line, and a failure
-  has one way out, `settle`, which ends the attempt.
+- **Slices.** What the handler issues (`log/`) and what comes back to it (`inbox/`) are values without
+  effects, that don't know the VM: `make lint` sees to it. An await decides what to do and says so in a
+  value, `Step`. The VM (`vm/`) is the shell around them, and the only place that writes. So most rules are
+  tested on a slice alone, in milliseconds, and the simulation is left with how it all fits together.
 - **Obligations.** An action of the recovery VM that was given its ids is `linear`: code that doesn't
   write it doesn't compile (`recovery/actions.blood`).
 - **Awaiting.** What a future waits for is worked out by one function without effects, in one pass
-  (`vm/future.blood`), and compared with what the combinators mean over every small tree and order.
+  (`inbox/future.blood`), and compared with what the combinators mean over every small tree and order.
 - **Faults.** Everything the VM can fail with is one closed enum, with its code and text in one place
   (`core/error.blood`).
 
@@ -26,6 +27,8 @@ The behavior is Rust's; the design leans on what Blood can prove:
 |---|---|
 | `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
+| `log/` | the journal and the state an attempt knows |
+| `inbox/` | results, futures, runs, the cancellation: what to do until the handler can go on |
 | `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
 | `recovery/` | the explicit recovery VM, for handlers without a journal; `recovery/recovery_vm.blood` is the API |
 | `pb/` | generated from the protocol's schemas by `generate.sh` |

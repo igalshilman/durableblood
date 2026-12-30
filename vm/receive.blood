@@ -10,18 +10,16 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
             start(mut vm, raw.decode_to<restate.pb.StartMessage>(0)?)?
         },
         .ProposeRunCompletionAck => if expects(vm, vm.phase() == .Processing, "NewProposeRunCompletionAckMessage")? {
-            ack(mut vm, raw.decode_to<restate.pb.ProposeRunCompletionAckMessage>(0)?.completion_id)?
+            vm.inbox.ack(raw.decode_to<restate.pb.ProposeRunCompletionAckMessage>(0)?.completion_id)?
         },
         .GetStateEphemeralNotification => if expects(vm, vm.phase() == .Processing, "NewGetStateEphemeralNotificationMessage")? {
             let answer: restate.pb.GetStateEphemeralNotificationMessage = raw.decode_to<restate.pb.GetStateEphemeralNotificationMessage>(0)?
-            let id = EphemeralId { raw: answer.ephemeral_completion_id }
             let value: Value = match answer.result {
                 .Some(.Void(_)) => .Void,
                 .Some(.Value(value)) => .Success(value.content.clone()),
                 .None => fail .EmptyEphemeralState,
             }
-            // An answer nobody waits for is ignored.
-            if vm.ephemeral.contains(id) { vm.ephemeral.insert(id, .Some(value)) }
+            vm.inbox.ephemeral.answer(EphemeralId { raw: answer.ephemeral_completion_id }, value)
         },
         _ if ty.is_command() => {
             if vm.phase() != .WaitingReplayEntries { fail .UnexpectedEntryMessage }
@@ -29,7 +27,7 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
         },
         _ if ty.is_notification() => if expects(vm, handler_runs(vm) || vm.phase() == .WaitingReplayEntries, "NewNotificationMessage")? {
             let Notification { id, result } = raw.decode_notification()?
-            vm.results.deliver(id, result)
+            vm.inbox.results.deliver(id, result)
         },
         _ => fail .UnexpectedInputMessage,
     }

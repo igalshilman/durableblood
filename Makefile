@@ -32,8 +32,10 @@ deps:
 build: deps
 	blood check
 
+# The slices know neither the VM nor the effect of writing: only so can they be tested alone. Then,
 # `blood lint` succeeds whatever it finds. Dependencies and generated code aren't ours to fix.
 lint: build
+	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//'; then echo "a slice reaches into the VM"; exit 1; fi
 	@out=$$(blood lint); \
 	found=$$(grep -v '^verify\|^\.blood/pkgs\|^proto\|restate\.pb' <<< "$$out" || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; echo "ok: lint"
