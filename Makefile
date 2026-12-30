@@ -62,7 +62,7 @@ build: deps
 lint: build
 	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(wildcard core/*.blood log/*.blood inbox/*.blood wire/*.blood vm/*.blood recovery/*.blood)); then echo "the VMs touch the world"; exit 1; fi
-	@python3 sdk/service.py lint
+	@python3 sdk/service_tests.py && python3 sdk/service.py lint
 	@out=$$(blood lint 2>&1) || failed=yes; \
 	names=$$(echo restate durable $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \

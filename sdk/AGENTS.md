@@ -105,7 +105,20 @@ test "who pays has it, and who doesn't has the money" {
   was over, it gives the one that is listed first.
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **Blood moves values into lists, structs and enums**: `[order.clone()]`, `.Some(id.clone())`.
+- **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
+  tells whether it is there already. Give every awakeable a test with `early: 1`, together with what may go wrong meanwhile.
+- **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Let invocations end on the old deployment.
+
+## Long workflows
+
+Three periods with three tries each, a person and a cancellation are too many stories for one test. So:
+
+- **Give the world a parameter**, such as the period in which the card is declined: `priv layer World(bad: u64): durable.Actions`.
+  Check each, with a protocol that has the same parameter.
+- **Check the handlers of an object alone**, and answer for them in the test of who calls them: `call.on_call(HANDLER)`.
+- **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
+- **A law sees stories that can't be**, as `check` leaves steps out: don't subtract or index in it without looking first.
 
 # Reference
 
@@ -157,7 +170,7 @@ Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `d
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
 | `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy or broken is `.Retry`. It `needs { http.Client }` |
-| `ACTION.perform(input)` | in a test: performs one. `http.Client.Stub` is a server that isn't there |
+| `ACTION.perform(input, once)` | in a test: performs one. `http.Client.Stub` is a server that isn't there |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: performs all that the stories ask for |
 
 ## In the world of a test
@@ -179,7 +192,7 @@ out and each value changed. `let stories = durable.explore(HANDLER, input, start
 
 | `durable.Start` | |
 | --- | --- |
-| `state: [COUNT.of("book").holding(1)]` | what objects hold |
+| `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, or `returns` |
 | `bounds: durable.Bounds { cancellations: 1 }` | off unless you say so: do it for whatever has something to undo |
@@ -201,7 +214,7 @@ out and each value changed. `let stories = durable.explore(HANDLER, input, start
 | `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each: for "at most once", and "with this" |
 | `end.performed(ACTION)` | the inputs the world saw: again when an answer got lost, none when it failed before |
 | `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
-| `end.answers(AWAKEABLE)`, `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what people said, what callers got, how every invocation ended |
+| `end.answers(AWAKEABLE)`, `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what people said, what callers got, how every invocation ended: also of those `beside` |
 | `end.state(STATE.of(key))`, `end.time()`, `end.was_cancelled()`, `end.story()` | |
 
 Prefer evidence (`performed`, `state`) to what the handler says of itself. A closure in a closure can't use what the outer one does: a law that needs a loop, or `all` with
