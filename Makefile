@@ -38,8 +38,9 @@ lint: build
 	found=$$(grep -v '^verify\|^\.blood/pkgs\|^proto\|restate\.pb' <<< "$$out" || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; echo "ok: lint"
 
+# Two tests go through every order of events: that takes over 30 s, the default limit, on a slow machine.
 test: build
-	blood test
+	blood test --timeout 120
 
 # Plants bugs in the VM, one at a time: the tests have to catch each.
 mutants: build

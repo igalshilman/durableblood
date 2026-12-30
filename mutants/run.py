@@ -177,10 +177,11 @@ def run(original, mutant):
         if bug is None: code = bug = text
         if text.count(code) != 1: return name, "STALE: the code occurs %d times" % text.count(code), []
         open(target, "w").write(text.replace(code, bug))
-        out = subprocess.run(["blood", "test", "--timeout", "40"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
+        out = subprocess.run(["blood", "test", "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
         text = out.stdout + out.stderr
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
-    caught = re.findall(r"^restate\.(.*?) \(depth.*\n  (?:fail|timeout|crash|error)", text, re.M)
+    found = re.findall(r"^restate\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
+    caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
     if "failed=0" in text: return name, "SURVIVED", []
     return name, "caught", caught
 
