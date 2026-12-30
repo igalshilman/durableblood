@@ -51,7 +51,7 @@ priv fn transition<Out>(mut vm: CoreVm, step: (mut Context, move Phase) -> Resul
 }
 
 priv fn with_mismatch_policy(cx: Context, move error: Error) -> Error {
-    if error.code != JOURNAL_MISMATCH || cx.version < .V7 { return error }
+    if error.code != JOURNAL_MISMATCH { return error }
     let behavior: ErrorBehavior = match cx.options.on_journal_mismatch {
         .Pause => .Pause,
         .FailTerminally => .Fail,
@@ -71,29 +71,18 @@ priv fn reject(mut vm: CoreVm, move error: Error) -> Error needs { Wire } {
 
 priv fn failed(error: Error) -> Result<(Phase, ()), Error> { .Err(error.clone()) }
 
-priv fn supports(version: Version, feature: str, required: Version) fails { Fault } {
-    if version < required { fail .UnsupportedFeature { feature: feature.clone(), current: version, required } }
-}
+/// The version of the service protocol this VM speaks: the latest, and no other.
+pub const CONTENT_TYPE: str = "application/vnd.restate.invocation.v9"
 
-/// A VM for a request of the runtime, whose `content-type` header tells the protocol version.
+/// A VM for a request of the runtime with this `content-type` header.
 pub fn CoreVm.new(content_type: Option<str>, options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
-    let version = negotiate(content_type) catch { fault => fail Error.from_fault(fault) }
-    CoreVm { decoder: Decoder { buffer: std.bytes.Bytes.new() }, cx: Context { version, options } }
+    let .Some(offered) = content_type else { fail Error.from_fault(.MissingContentType) }
+    if offered != CONTENT_TYPE { fail Error.from_fault(.OtherContentType(offered.clone())) }
+    CoreVm { decoder: Decoder { buffer: std.bytes.Bytes.new() }, cx: Context { options } }
 }
 
-priv fn negotiate(content_type: Option<str>) -> Version fails { Fault } {
-    let .Some(offered) = content_type else { fail .MissingContentType }
-    let version: Version = Version.from_content_type(offered)?
-    if !version.is_supported() { fail .VersionOutOfRange(version) }
-    version
-}
-
-pub fn CoreVm.response_head(vm: CoreVm) -> ResponseHead {
-    ResponseHead {
-        status_code: 200,
-        headers: [Header { key: "content-type", value: vm.cx.version.content_type() }],
-        version: vm.cx.version,
-    }
+pub fn CoreVm.response_head(_vm: CoreVm) -> ResponseHead {
+    ResponseHead { status_code: 200, headers: [Header { key: "content-type", value: CONTENT_TYPE.clone() }] }
 }
 
 pub fn CoreVm.state(vm: CoreVm) -> State { vm.phase.public_state() }
@@ -150,10 +139,6 @@ priv fn input_ended(move phase: Phase) -> Result<(Phase, ()), Error> {
 
 /// Fails the attempt with an error of the SDK or of user code.
 pub fn CoreVm.notify_error(mut vm: CoreVm, move error: Error, about: Option<CommandRelationship> = .None) needs { Wire } {
-    if error.behavior != .Retry && (try supports(vm.cx.version, "error behavior", .V7)) is .Err(fault) {
-        let _ = reject(mut vm, Error.from_fault(fault))
-        return
-    }
     let reported: Error = error
     if about is .Some(relationship) { reported.related_command = .Some(vm.cx.journal.resolve(relationship)) }
     let _ = reject(mut vm, reported)
@@ -262,7 +247,7 @@ priv fn replay_input(mut cx: Context, move phase: Phase) -> (Phase, Input) fails
             let info = cx.started() catch { fault => fail Error.from_fault(fault) }
             let input = Input {
                 invocation_id: info.debug_id.clone(),
-                random_seed: info.seed(),
+                random_seed: info.random_seed,
                 key: info.key.clone(),
                 headers: message.headers.map { h => Header { key: h.key.clone(), value: h.value.clone() } },
                 input: if message.value is .Some(value) { value.content.clone() } else { [] },
@@ -284,9 +269,8 @@ pub fn CoreVm.sys_state_get_keys(mut vm: CoreVm, name: str = "") -> Notification
     transition(mut vm, { mut cx, move phase => try state_get_keys(mut cx, move phase, name) })?
 }
 
-/// Reads a key without recording it in the journal, for use inside of a run. Since V8.
+/// Reads a key without recording it in the journal, for use inside of a run.
 pub fn CoreVm.ephemeral_state_get(mut vm: CoreVm, key: str) -> EphemeralId needs { Wire } fails { Error } {
-    supports(vm.cx.version, "ephemeral state get", .V8) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     transition(mut vm, { mut cx, move phase => try read_ephemeral(cx, move phase, key) })?
 }
 
@@ -340,13 +324,10 @@ priv fn only<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadO
     transition(mut vm, { mut cx, move phase => try issue_only(mut cx, move phase, command, options) })?
 }
 
-priv fn check_target(version: Version, target: Target) fails { Fault } {
+priv fn check_target(target: Target) fails { Fault } {
     if target.idempotency_key is .Some(key) && key.is_empty() { fail .EmptyIdempotencyKey }
     if target.r#scope is .Some(scope_name) && scope_name.is_empty() { fail .EmptyScope }
     if target.limit_key is .Some(key) && key.is_empty() { fail .EmptyLimitKey }
-    if target.r#scope.is_some() { supports(version, "scope", .V7)? }
-    if target.limit_key.is_some() { supports(version, "limit key", .V7)? }
-    if target.affinity != .None { supports(version, "deployment affinity", .V9)? }
 }
 
 priv fn DeploymentAffinity.to_pb(affinity: DeploymentAffinity) -> restate.pb.DeploymentAffinity {
@@ -359,7 +340,7 @@ priv fn headers_to_pb(headers: Vec<Header>) -> Vec<restate.pb.Header> {
 
 /// Calls a handler, and gives back the handles of its invocation id and of its result.
 pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, input: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) -> CallHandle needs { Wire } fails { Error } {
-    check_target(vm.cx.version, target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
+    check_target(target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     let id_completion: u32 = vm.cx.journal.new_completion_id()
     let result_completion: u32 = vm.cx.journal.new_completion_id()
     let command = restate.pb.CallCommandMessage {
@@ -390,7 +371,7 @@ priv fn issue_call(mut cx: Context, move phase: Phase, command: restate.pb.CallC
 /// Has a handler invoked, without waiting for its result, and gives back the handle of the
 /// invocation id. `invoke_time` counts from the Unix epoch; zero is now.
 pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, input: Vec<u8>, invoke_time: Option<Duration> = .None, name: str = "", options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    check_target(vm.cx.version, target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
+    check_target(target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     let .Some(millis) = (invoke_time ?? Duration.zero()).to_millis() else {
         fail reject(mut vm, Error.from_fault(.DurationOutOfBounds { what: "send delay" }))
     }
@@ -411,10 +392,6 @@ pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, input: Vec<u8>, invoke_ti
     }, id, options)?
     if vm.cx.options.implicit_cancellation is .Enabled { one_way_calls: true, .. } { vm.children.push(Child { handle }) }
     handle
-}
-
-priv fn check_failure(version: Version, value: NonEmptyValue) fails { Fault } {
-    if value is .Failure(failure) && !failure.metadata.is_empty() { supports(version, "terminal error metadata", .V6)? }
 }
 
 /// Creates an awakeable: its id, for others to complete it with, and the handle of its result.
@@ -439,7 +416,6 @@ priv fn new_signal_handle(move phase: Phase, id: NotificationId, event: str) -> 
 }
 
 pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    check_failure(vm.cx.version, value) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     only(mut vm, restate.pb.CompleteAwakeableCommandMessage {
         awakeable_id: id.clone(),
         result: match value {
@@ -451,7 +427,6 @@ pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, value: NonEmptyVal
 
 /// Sends a named signal to another invocation.
 pub fn CoreVm.sys_complete_signal(mut vm: CoreVm, target_invocation_id: str, signal_name: str, value: NonEmptyValue) needs { Wire } fails { Error } {
-    check_failure(vm.cx.version, value) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     only(mut vm, restate.pb.SendSignalCommandMessage {
         target_invocation_id: target_invocation_id.clone(),
         signal_id: .Some(.Name(signal_name.clone())),
@@ -483,7 +458,6 @@ pub fn CoreVm.sys_peek_promise(mut vm: CoreVm, key: str) -> NotificationHandle n
 }
 
 pub fn CoreVm.sys_complete_promise(mut vm: CoreVm, key: str, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    check_failure(vm.cx.version, value) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     let id: u32 = vm.cx.journal.new_completion_id()
     completable(mut vm, restate.pb.CompletePromiseCommandMessage {
         key: key.clone(),
@@ -503,35 +477,21 @@ pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fai
 /// Proposes how the closure of a run ended. A retryable failure ends the attempt, until the policy
 /// gives up.
 pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle, move result: RunExitResult, policy: RetryPolicy = .Infinite) needs { Wire } fails { Error } {
-    let has_metadata: bool = match result {
-        .Success(_) => false,
-        .TerminalFailure(failure) => !failure.metadata.is_empty(),
-        .RetryableFailure { error, .. } => !error.metadata.is_empty(),
-    }
-    if has_metadata {
-        supports(vm.cx.version, "terminal error metadata", .V6) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
-    }
-    if policy.should_pause_on_max_attempts() {
-        supports(vm.cx.version, "pause", .V7) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
-    }
     transition(mut vm, { mut cx, move phase => try propose(cx, move phase, handle, result.clone(), policy) })?
 }
 
-priv fn check_attach_target(version: Version, target: AttachTarget) fails { Fault } {
+priv fn check_attach_target(target: AttachTarget) fails { Fault } {
     let named: Option<str> = match target {
         .InvocationId(_) => .None,
         .Workflow { r#scope: s, .. } => s.clone(),
         .IdempotentRequest { r#scope: s, .. } => s.clone(),
     }
-    if named is .Some(scope_name) {
-        if scope_name.is_empty() { fail .EmptyScope }
-        supports(version, "scope", .V7)?
-    }
+    if named is .Some(scope_name) && scope_name.is_empty() { fail .EmptyScope }
 }
 
 /// Waits for the result of another invocation.
 pub fn CoreVm.sys_attach_invocation(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
-    check_attach_target(vm.cx.version, target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
+    check_attach_target(target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     let id: u32 = vm.cx.journal.new_completion_id()
     completable(mut vm, restate.pb.AttachInvocationCommandMessage {
         result_completion_id: id,
@@ -546,7 +506,7 @@ pub fn CoreVm.sys_attach_invocation(mut vm: CoreVm, target: AttachTarget) -> Not
 
 /// The result of another invocation as it is now, `.Void` while it runs.
 pub fn CoreVm.sys_get_invocation_output(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
-    check_attach_target(vm.cx.version, target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
+    check_attach_target(target) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     let id: u32 = vm.cx.journal.new_completion_id()
     completable(mut vm, restate.pb.GetInvocationOutputCommandMessage {
         result_completion_id: id,
@@ -572,7 +532,6 @@ priv fn request_target(service_name: str, service_key: Option<str>, handler_name
 
 /// Records the result of the invocation. `sys_end` then ends it.
 pub fn CoreVm.sys_write_output(mut vm: CoreVm, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    check_failure(vm.cx.version, value) catch { fault => fail reject(mut vm, Error.from_fault(fault)) }
     only(mut vm, restate.pb.OutputCommandMessage {
         result: match value {
             .Success(bytes) => .Some(.Value(restate.pb.Value { content: bytes.clone() })),

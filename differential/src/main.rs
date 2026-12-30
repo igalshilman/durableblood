@@ -475,7 +475,6 @@ struct Invocation {
 
 struct Attempt {
     rng: Rng,
-    version: usize,
     vm: CoreVM,
     log: String,
     invocation: Invocation,
@@ -490,7 +489,7 @@ struct Attempt {
     over: bool,
     recording: bool,
     signals: u32,
-    /// Acks, or before V7 whole results, of the runs proposed.
+    /// Acks of the runs proposed.
     acks: Vec<Vec<u8>>,
 }
 
@@ -662,18 +661,14 @@ impl Attempt {
             }
             .encode_to_vec(),
         );
-        self.invocation.journal.push(stored.clone());
-        let answer = if self.version >= 7 {
-            frame(
-                MessageType::ProposeRunCompletionAck.into(),
-                &pb::ProposeRunCompletionAckMessage {
-                    completion_id: m.result_completion_id,
-                }
-                .encode_to_vec(),
-            )
-        } else {
-            stored
-        };
+        self.invocation.journal.push(stored);
+        let answer = frame(
+            MessageType::ProposeRunCompletionAck.into(),
+            &pb::ProposeRunCompletionAckMessage {
+                completion_id: m.result_completion_id,
+            }
+            .encode_to_vec(),
+        );
         self.acks.push(answer);
     }
 }
@@ -799,9 +794,9 @@ fn is_deterministic(a: &Attempt, future: &str) -> bool {
     awaited.intersection(&a.to_execute).count() <= 1
 }
 
-fn some_target(rng: &mut Rng, version: usize) -> Vec<String> {
-    // Mostly what the version supports: anything else ends the attempt.
-    let scoped = version >= 7 && rng.percent(30) || rng.percent(2);
+fn some_target(rng: &mut Rng) -> Vec<String> {
+    //
+    let scoped = rng.percent(30);
     op(&[
         rng.pick(&["Svc", "Other"]),
         "run",
@@ -825,17 +820,13 @@ fn some_target(rng: &mut Rng, version: usize) -> Vec<String> {
         } else {
             *rng.pick(&["-", "limit"])
         },
-        if version >= 9 || rng.percent(2) {
-            *rng.pick(&["0", "1", "2"])
-        } else {
-            "0"
-        },
+        rng.pick(&["0", "1", "2"]),
         rng.pick(&["-", "h"]),
     ])
 }
 
-fn some_attach(rng: &mut Rng, version: usize) -> String {
-    let scope = if version >= 7 && rng.percent(30) || rng.percent(2) {
+fn some_attach(rng: &mut Rng) -> String {
+    let scope = if rng.percent(30) {
         if rng.percent(4) {
             "''"
         } else {
@@ -851,12 +842,8 @@ fn some_attach(rng: &mut Rng, version: usize) -> String {
     }
 }
 
-fn some_policy(rng: &mut Rng, version: usize) -> String {
-    let pause = if (version >= 7 && rng.percent(20)) || rng.percent(2) {
-        1
-    } else {
-        0
-    };
+fn some_policy(rng: &mut Rng) -> String {
+    let pause = if rng.percent(20) { 1 } else { 0 };
     let limit = |rng: &mut Rng| rng.pick(&["-", "1", "2", "5"]).to_string();
     match rng.below(5) {
         0 => "inf".into(),
@@ -879,7 +866,6 @@ fn some_policy(rng: &mut Rng, version: usize) -> String {
 }
 
 fn some_op(a: &mut Attempt) -> Op {
-    let version = a.version;
     let known = !a.handles.is_empty();
     let unstable = if a.rng.percent(10) { "1" } else { "0" };
     let label = *a.rng.pick(&["-", "-", "step"]);
@@ -893,20 +879,18 @@ fn some_op(a: &mut Attempt) -> Op {
             7..=10 => op(&["set", key, &bytes, label, unstable]),
             11..=12 => op(&["clear", key, label]),
             13 => op(&["clearall", label]),
-            14..=16 if a.ephemeral.is_none() && (version >= 8 || a.rng.percent(3)) => {
-                op(&["eget", key])
-            }
+            14..=16 if a.ephemeral.is_none() => op(&["eget", key]),
             17..=19 if a.ephemeral.is_some() => op(&["etake", &a.ephemeral.unwrap().to_string()]),
             20..=22 => op(&["sleep", &(1000 + a.rng.below(100)).to_string(), label]),
             23..=27 => {
                 let mut o = op(&["call"]);
-                o.extend(some_target(&mut a.rng, version));
+                o.extend(some_target(&mut a.rng));
                 o.extend(op(&[&bytes, label, unstable]));
                 o
             }
             28..=30 => {
                 let mut o = op(&["send"]);
-                o.extend(some_target(&mut a.rng, version));
+                o.extend(some_target(&mut a.rng));
                 o.extend(op(&[&bytes, label, unstable, a.rng.pick(&["-", "77"])]));
                 o
             }
@@ -926,7 +910,7 @@ fn some_op(a: &mut Attempt) -> Op {
                     0 | 1 => format!("r:500:flaky{}", if a.rng.percent(20) { ":k:v" } else { "" }),
                     _ => outcome,
                 };
-                let policy = some_policy(&mut a.rng, version);
+                let policy = some_policy(&mut a.rng);
                 op(&[
                     "prop",
                     &run,
@@ -935,8 +919,8 @@ fn some_op(a: &mut Attempt) -> Op {
                     &policy,
                 ])
             }
-            56 => op(&["attach", &some_attach(&mut a.rng, version)]),
-            57 => op(&["output", &some_attach(&mut a.rng, version)]),
+            56 => op(&["attach", &some_attach(&mut a.rng)]),
+            57 => op(&["output", &some_attach(&mut a.rng)]),
             58 if a.rng.percent(50) => op(&["out", &outcome, unstable]),
             59 if a.rng.percent(25) => op(&["end"]),
             60..=74 if known => {
@@ -956,11 +940,7 @@ fn some_op(a: &mut Attempt) -> Op {
                 "err",
                 "500",
                 "oops",
-                if version >= 7 && a.rng.percent(50) || a.rng.percent(3) {
-                    "1"
-                } else {
-                    "0"
-                },
+                if a.rng.percent(50) { "1" } else { "0" },
                 a.rng.pick(&["last", "next", "third", "-"]),
             ]),
             84 if a.rng.percent(30) && !a.closed_input => {
@@ -1007,7 +987,6 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
     let mut rng = Rng(seed);
     let replayed: Vec<Op> = invocation.handler.clone();
     let mut a = Attempt {
-        version: config[1].parse().unwrap(),
         vm: new_vm(&config),
         log: format!("{}\n", config.join(" ")),
         invocation: Invocation {
@@ -1120,10 +1099,9 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let (mut written, mut panics) = (0, 0);
     while written < scripts {
-        let version = 5 + rng.below(5);
         let config = op(&[
             "new",
-            &version.to_string(),
+            "9",
             rng.pick(&["0", "1", "2", "3"]),
             rng.pick(&["1", "1", "0"]),
             rng.pick(&["0", "1", "1", "2"]),

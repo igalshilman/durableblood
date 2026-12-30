@@ -7,7 +7,7 @@ pub struct AsyncResults {
     /// Deliveries ready to be taken, in order. A queue is never empty: it goes with its last one.
     priv ready: Map<NotificationId, Vec<Value>>,
     priv delivery: SignalDelivery = .Queued,
-    /// The results of runs proposed during this attempt and not acked yet. Since V7.
+    /// The results of runs proposed during this attempt and not acked yet.
     priv unacked_runs: Map<u32, Value>,
     priv ids: Map<NotificationHandle, NotificationId>,
     /// The first ones are reserved for signals built into the protocol.

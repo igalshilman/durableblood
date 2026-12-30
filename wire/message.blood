@@ -54,32 +54,6 @@ priv fn framed_writer(type_id: u16, flags: u16, length: u64) -> proto.Writer {
     proto.Writer.from_bytes(move out)
 }
 
-/// The frame that suspends the invocation. Before V7 the runtime knows no combinators: it gets
-/// everything awaited in three flat lists.
-pub fn suspension_frame(awaiting_on: restate.pb.Future, version: Version) -> Vec<u8> {
-    if version >= .V7 {
-        return frame(restate.pb.SuspensionMessage { awaiting_on: .Some(awaiting_on.clone()) })
-    }
-    let completions: Vec<u32> = []
-    let signals: Vec<u32> = []
-    let named_signals: Vec<str> = []
-    flatten(awaiting_on, mut completions, mut signals, mut named_signals)
-    let payload = proto.Writer.new()
-    payload.packed_uint32(1, completions.view_of())
-    payload.packed_uint32(2, signals.view_of())
-    for name in named_signals { payload.present_string(3, name) }
-    let w = framed_writer(MessageType.Suspension.id(), 0, payload.len())
-    w.raw(payload.view_of())
-    w.finish()
-}
-
-priv fn flatten(future: restate.pb.Future, mut completions: Vec<u32>, mut signals: Vec<u32>, mut named_signals: Vec<str>) {
-    completions.append_copy(future.waiting_completions)
-    signals.append_copy(future.waiting_signals)
-    for name in future.waiting_named_signals { named_signals.push(name.clone()) }
-    for nested in future.nested_futures { flatten(nested, mut completions, mut signals, mut named_signals) }
-}
-
 /// A frame of the input: the header, and the payload still encoded.
 @derive(Eq)
 pub struct RawMessage<T> {

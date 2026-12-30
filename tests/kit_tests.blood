@@ -4,8 +4,8 @@ namespace restate;
 /// The bytes the runtime would send for `message`.
 priv fn from_runtime<M: Message>(mut vm: CoreVm, message: M) needs { Wire } { let _ = vm.notify_input(frame(message).view_of()) }
 
-priv fn new_vm(version: Version, options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
-    CoreVm.new(.Some(version.content_type()), options)?
+priv fn new_vm(options: VmOptions = VmOptions {}) -> CoreVm fails { Error } {
+    CoreVm.new(.Some(CONTENT_TYPE), options)?
 }
 
 priv fn start_message(known_entries: u32) -> restate.pb.StartMessage {
@@ -16,9 +16,9 @@ priv fn input_command(payload: str) -> restate.pb.InputCommandMessage {
     restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: bytes_of(payload) }) }
 }
 
-/// A VM of the newest version whose journal is the input alone, already read: it is processing.
-priv fn processing_vm(version: Version = .V7, options: VmOptions = VmOptions {}) -> CoreVm needs { Wire } fails { Error } {
-    let vm = new_vm(version, options)?
+/// A VM whose journal is the input alone, already read: it is processing.
+priv fn processing_vm(options: VmOptions = VmOptions {}) -> CoreVm needs { Wire } fails { Error } {
+    let vm = new_vm(options)?
     from_runtime(mut vm, start_message(1))
     from_runtime(mut vm, input_command("my-data"))
     let _ = vm.sys_input()?
@@ -54,7 +54,7 @@ priv fn Written.is_empty(w: Written) -> bool { w.frames.is_empty() }
 
 test "an echo handler" {
     provide { Wire.Buffer } {
-        let vm = new_vm(.V7)?
+        let vm = new_vm()?
         from_runtime(mut vm, start_message(1))
         assert !vm.is_ready_to_execute()?
         from_runtime(mut vm, input_command("my-data"))

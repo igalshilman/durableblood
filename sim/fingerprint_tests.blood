@@ -5,9 +5,9 @@ namespace restate;
 
 priv fn print_vm(vm: CoreVm, mut out: str) {
     let CoreVm { decoder, cx, phase, children } = vm
-    let Context { version, options: _, start, journal, input_closed } = cx
+    let Context { options: _, start, journal, input_closed } = cx
     let Journal { command_index, last_type, last_name, next_completion, next_signal } = journal
-    out.push("$version $command_index ${last_type.id()} $last_name $next_completion $next_signal $input_closed ${decoder.has_partial_frame()}")
+    out.push("$command_index ${last_type.id()} $last_name $next_completion $next_signal $input_closed ${decoder.has_partial_frame()}")
     // The rest of it is told by the attempt it started.
     if start is .Some(info) { out.push(" ${info.known_entries} ${info.retry_count_since_last_stored_entry}") }
     for child in children { out.push(" child ${child.handle} ${child.invocation_id}") }

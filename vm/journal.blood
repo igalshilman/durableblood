@@ -68,9 +68,7 @@ pub struct StartInfo {
     pub known_entries: u32,
     pub retry_count_since_last_stored_entry: u32,
     pub millis_since_last_stored_entry: u64,
-    /// Since V6.
-    pub random_seed: Option<u64>,
-    /// Since V7, as the next two.
+    pub random_seed: u64,
     pub r#scope: Option<str>,
     pub limit_key: Option<str>,
     pub idempotency_key: Option<str>,
@@ -88,17 +86,6 @@ pub fn StartInfo.retry_info(info: StartInfo) -> EntryRetryInfo {
             Duration.from_millis(info.millis_since_last_stored_entry)
         },
     }
-}
-
-/// The seed of the invocation's random numbers: the runtime's, or one derived from the id where
-/// the protocol has none.
-pub fn StartInfo.seed(info: StartInfo) -> u64 {
-    if info.random_seed is .Some(seed) { return seed }
-    // As the Rust standard library hashes a byte slice: its length, then its bytes.
-    let hashed = std.bytes.Bytes.with_capacity(8 + info.id.len())
-    hashed.push_u64_le(info.id.len())
-    hashed.push_bytes(info.id.view_of())
-    std.crypto.siphash13(0, 0, hashed.view_of())
 }
 
 /// The id under which others complete the awakeable.

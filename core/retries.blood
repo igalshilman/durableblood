@@ -7,8 +7,7 @@ pub enum OnMaxAttempts {
     /// Convert the retryable failure into a terminal failure on the run handle.
     @std.Default(default)
     FailAsTerminal
-    /// Pause the invocation instead of failing it: the user must resume it by hand. Requires
-    /// service protocol V7 or newer.
+    /// Pause the invocation instead of failing it: the user must resume it by hand.
     Pause
 }
 

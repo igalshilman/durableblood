@@ -29,7 +29,6 @@ priv fn start(mut cx: Context, phase: Phase, raw: RawMessage<MessageType>) -> Ph
         let key: str = std.bytes.to_str(entry.key.view_of()) catch { bad => fail .BadEagerStateKey { at: bad.at } }
         state.set(key, entry.value)
     }
-    let v7: bool = cx.version >= .V7
     cx.start = .Some(StartInfo {
         id: message.id.clone(),
         debug_id: message.debug_id.clone(),
@@ -37,10 +36,10 @@ priv fn start(mut cx: Context, phase: Phase, raw: RawMessage<MessageType>) -> Ph
         known_entries: message.known_entries,
         retry_count_since_last_stored_entry: message.retry_count_since_last_stored_entry,
         millis_since_last_stored_entry: message.duration_since_last_stored_entry,
-        random_seed: if cx.version >= .V6 { .Some(message.random_seed) } else { .None },
-        r#scope: if v7 { message.r#scope.clone() } else { .None },
-        limit_key: if v7 { message.limit_key.clone() } else { .None },
-        idempotency_key: if v7 { message.idempotency_key.clone() } else { .None },
+        random_seed: message.random_seed,
+        r#scope: message.r#scope.clone(),
+        limit_key: message.limit_key.clone(),
+        idempotency_key: message.idempotency_key.clone(),
     })
     if message.known_entries == 0 { fail .KnownEntriesIsZero }
     .Preflight(Preflight { commands: std.VecDeque.new(), results: AsyncResults.new(cx.options.signal_delivery), state })

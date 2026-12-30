@@ -248,7 +248,7 @@ priv fn act_on(mut vm: CoreVm, mut sut_handle: NotificationHandle, mut seen: Lif
 
 impl verify.Sut<Life, Act> for LifeOfVm {
     fn reset(mut sut: Self) {
-        let made = try new_vm(.V7)
+        let made = try new_vm()
         sut.vm = match move made { .Ok(vm) => .Some(vm), .Err(_) => .None }
         sut.seen = Life { at: .Idle }
     }

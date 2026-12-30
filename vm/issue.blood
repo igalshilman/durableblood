@@ -210,16 +210,12 @@ priv fn propose(cx: Context, move phase: Phase, handle: NotificationHandle, move
                     .Failure(failure) => .Some(.Failure(failure_to_pb(failure))),
                 },
             }
-            if cx.version >= .V7 {
-                // The runtime sends back an ack only: the result is kept here until then.
-                live.results.hold_until_acked(completion, match move value {
-                    .Success(bytes) => .Success(bytes),
-                    .Failure(failure) => .Failure(failure),
-                })
-                Wire.send(frame_requesting_ack(message).view_of())
-            } else {
-                Wire.send(frame(message).view_of())
-            }
+            // The runtime sends back an ack only: the result is kept here until then.
+            live.results.hold_until_acked(completion, match move value {
+                .Success(bytes) => .Success(bytes),
+                .Failure(failure) => .Failure(failure),
+            })
+            Wire.send(frame_requesting_ack(message).view_of())
             (.Processing(live), ())
         },
         other => (other, ()),

@@ -50,7 +50,6 @@ pub enum Phase {
 
 /// What stays the same from phase to phase.
 pub struct Context {
-    pub version: Version,
     pub options: VmOptions,
     pub start: Option<StartInfo> = .None,
     pub journal: Journal = Journal {},

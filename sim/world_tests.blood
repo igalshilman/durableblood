@@ -145,7 +145,7 @@ priv fn open_attempt(rules: Rules, who: u64, invocation: Invocation) -> Option<A
     let inbox: std.VecDeque<Packet> = std.VecDeque.new()
     inbox.push_back(.Bytes(bytes))
     if rules.one_shot { inbox.push_back(.End) }
-    let made = try new_vm(.V9)
+    let made = try new_vm()
     match move made {
         .Ok(vm) => .Some(Attempt { vm, inbox, outbox: std.VecDeque.new(), is_open: !rules.one_shot }),
         .Err(_) => .None,

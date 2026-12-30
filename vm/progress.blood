@@ -28,7 +28,7 @@ priv fn progress_live(cx: Context, move live: Live, move future: UnresolvedFutur
         if waiting_run_proposal {
             return (.Processing(live), .Some(.WaitingExternalProgress { waiting_input: false, waiting_run_proposal: true }))
         }
-        Wire.send(suspension_frame(live.results.to_message(pending.future), cx.version).view_of())
+        Wire.send(frame(restate.pb.SuspensionMessage { awaiting_on: .Some(live.results.to_message(pending.future)) }).view_of())
         Wire.finish()
         return (.Closed, .None)
     }
@@ -42,7 +42,7 @@ priv fn progress_live(cx: Context, move live: Live, move future: UnresolvedFutur
         .DontSend => false,
     }
     // An empty future waits for ephemeral commands only, which get their answer anyway.
-    if tell && cx.version >= .V7 && !awaited.is_empty() {
+    if tell && !awaited.is_empty() {
         Wire.send(frame(restate.pb.AwaitingOnMessage {
             awaiting_on: .Some(live.results.to_message(pending.future)),
             executing_side_effects: useful_work,

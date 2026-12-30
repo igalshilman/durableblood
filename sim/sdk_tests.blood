@@ -34,11 +34,9 @@ priv enum Op {
     Await { how: Combinator, from: u8, to: u8, or_else: Option<u8> = .None }
 }
 
-priv fn Op.has_result(op: Op) -> bool {
+priv fn fills_slot(op: Op) -> bool {
     match op { .Get { .. } | .Keys | .Sleep | .Run(_) | .Call { .. } | .Awakeable => true, _ => false }
 }
-
-priv fn Op.starts_child(op: Op) -> bool { op is .Call { .. } || op is .Send { .. } }
 
 priv fn await_one(slot: u8) -> Op { .Await { how: .FirstCompleted, from: slot, to: slot + 1 } }
 
@@ -301,7 +299,7 @@ priv fn resolve_slots(slots: Vec<Slot>, how: Combinator, from: u8, to: u8) -> Op
 priv fn op_of_slot(program: Vec<Op>, slot: u8) -> u64 {
     let left: u8 = slot
     for i in 0..program.len() {
-        if !program[i].has_result() { continue }
+        if !fills_slot(program[i]) { continue }
         if left == 0 { return i }
         left -= 1
     }

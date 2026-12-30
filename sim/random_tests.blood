@@ -1,0 +1,72 @@
+/// Worlds too large to explore whole: random handlers that call each other, more crashes, and one
+/// random order of events each. A failure shrinks to the smallest handlers and order that break.
+namespace restate;
+
+/// A program of up to `size` operations. It calls only the programs after it, so calls end.
+priv fn some_program(mut t: std.Tape, me: u8, programs: u8, size: u64) -> Vec<Op> {
+    let program: Vec<Op> = []
+    let slots: u8 = 0
+    for _ in 0..t.uint_span(1, size) {
+        let op: Op = match t.pick(20) {
+            0 => .Sleep,
+            1 => .Awakeable,
+            2 => .Run(.Succeeds),
+            3 => .Run(.FailsForGood),
+            4 => .Run(.Flaky { failures: t.pick(3).to_u8() }),
+            5 => .Get { key: t.pick(2).to_u8() },
+            6 => .Keys,
+            7 => .Set { key: t.pick(2).to_u8(), value: t.pick(3).to_u8() },
+            8 => if t.bool() { .Clear { key: t.pick(2).to_u8() } } else { .ClearAll },
+            9 => if me + 1 < programs { .Call { program: t.uint_span((me + 1).to_u64(), (programs - 1).to_u64()).to_u8() } } else { .Sleep },
+            10 => if me + 1 < programs { .Send { program: me + 1 } } else { .Awakeable },
+            11 => .Oops { times: t.pick(3).to_u8() },
+            _ => {
+                if slots == 0 { continue }
+                let from: u8 = t.pick(slots.to_u64()).to_u8()
+                let to: u8 = t.uint_span(from.to_u64() + 1, slots.to_u64()).to_u8()
+                let how: Combinator = match t.pick(5) {
+                    0 => .FirstCompleted, 1 => .AllCompleted, 2 => .FirstSucceededOrAllFailed, 3 => .AllSucceededOrFirstFailed, _ => .Unknown,
+                }
+                .Await { how, from, to, or_else: if t.bool() { .Some(t.pick(slots.to_u64()).to_u8()) } else { .None } }
+            },
+        }
+        if fills_slot(op) { slots += 1 }
+        program.push(op)
+    }
+    if slots > 0 && t.bool() { program.push(.Await { how: .AllCompleted, from: 0, to: slots }) }
+    program
+}
+
+priv fn some_rules(mut t: std.Tape) -> Rules {
+    let programs: Vec<Vec<Op>> = []
+    let count: u8 = t.uint_span(1, 3).to_u8()
+    for me in 0..count { programs.push(some_program(mut t, me, count, 8)) }
+    Rules {
+        programs, eager_state: t.bool(), one_shot: t.pick(4) == 0,
+        crashes: t.pick(4).to_u8(), hang_ups: t.pick(4).to_u8(), cancels: t.pick(3) == 0, rejects: t.bool(),
+    }
+}
+
+/// Lets things happen until nothing can, and tells how it went.
+priv fn live_through(mut t: std.Tape, rules: Rules) -> str {
+    let world: World = first_world(rules)
+    // Every order of events is finite, and none of these programs comes near this many.
+    for _ in 0..5_000 {
+        let next: Vec<Event> = events(rules, world)
+        if next.is_empty() {
+            if world.broken is .Some(law) { return law.clone() }
+            return if all_done(world) { "fine" } else { "hangs" }
+        }
+        world = after(rules, world, next[t.pick(next.len())])
+    }
+    "never ends"
+}
+
+test "whatever the handlers do and whatever happens to them" {
+    verify.property(.{ name: "any world", trials: 1_500 }) { mut t =>
+        let rules: Rules = some_rules(mut t)
+        let how: str = live_through(mut t, rules)
+        if how != "fine" { t.show("how", "$how: ${rules.programs}, one shot ${rules.one_shot}, eager ${rules.eager_state}, cancels ${rules.cancels}") }
+        how == "fine"
+    }
+}
