@@ -2,36 +2,32 @@
 namespace restate.recovery;
 
 /// Takes one message.
-priv fn receive(mut cx: Context, move phase: Phase, raw: restate.RawMessage<MessageType>) -> Phase fails { Fault } {
+priv fn receive(mut vm: RecoveryVm, raw: restate.RawMessage<MessageType>) fails { Fault } {
     let ty: MessageType = raw.header.ty
     if raw.header.flags != 0 { fail .ReservedBits { ty, flags: raw.header.flags } }
-    match move phase {
-        // It crossed the end of the invocation on its way.
-        .Closed => .Closed,
-        .WaitingStart if ty == .Start => start(mut cx, decode<restate.pb.recovery.StartMessage>(raw)?)?,
-        .Running(attempt) if ty == .ResultNotification => {
-            attempt.results.receive(cx.ids, decode<restate.pb.recovery.ResultNotificationMessage>(raw)?)?
-            .Running(attempt)
-        },
-        .Running(attempt) if ty == .SignalNotification => {
-            receive_signal(mut cx, mut attempt, decode<restate.pb.recovery.SignalNotificationMessage>(raw)?)?
-            .Running(attempt)
-        },
+    // It crossed the end of the invocation on its way.
+    if vm.phase is .Closed { return }
+    let is_running: bool = vm.phase is .Running
+    match ty {
+        .Start if !is_running => start(mut vm, decode<restate.pb.recovery.StartMessage>(raw)?)?,
+        .ResultNotification if is_running => vm.results.receive(vm.ids, decode<restate.pb.recovery.ResultNotificationMessage>(raw)?)?,
+        .SignalNotification if is_running => receive_signal(mut vm, decode<restate.pb.recovery.SignalNotificationMessage>(raw)?)?,
         // A second start, a notification before the start, or a message only the SDK sends.
-        other => fail .UnexpectedMessage { ty, state: phase_name(other) },
+        _ => fail .UnexpectedMessage { ty, state: phase_name(vm) },
     }
 }
 
-priv fn start(mut cx: Context, message: restate.pb.recovery.StartMessage) -> Phase fails { Fault } {
+priv fn start(mut vm: RecoveryVm, move message: restate.pb.recovery.StartMessage) fails { Fault } {
     if message.next_result_id == 0 { fail .NextResultIdIsZero }
-    cx.ids.start_at(message.next_result_id)
-    let state = LocalState.new(PartialScopes {
-        user_object: message.is_user_object_scope_partial_state,
-        system_object: message.is_system_object_scope_partial_state,
-        user_invocation: message.is_user_invocation_scope_partial_state,
-        system_invocation: message.is_system_invocation_scope_partial_state,
-    })
-    for entry in message.state_map {
+    vm.ids.start_at(message.next_result_id)
+    vm.state = LocalState.new({ state_scope => match state_scope {
+        .UserObject => message.is_user_object_scope_partial_state,
+        .SystemObject => message.is_system_object_scope_partial_state,
+        .UserInvocation => message.is_user_invocation_scope_partial_state,
+        .SystemInvocation => message.is_system_invocation_scope_partial_state,
+    } })
+    let accepted: restate.pb.recovery.StartMessage = message
+    for entry in std.mem.take(mut accepted.state_map) {
         let state_scope: StateScope = match entry.r#scope {
             .UserObject => .UserObject,
             .SystemObject => .SystemObject,
@@ -40,42 +36,21 @@ priv fn start(mut cx: Context, message: restate.pb.recovery.StartMessage) -> Pha
             .Unspecified | .Unknown(_) => fail .UnknownStateScope(entry.r#scope.to_i32()),
         }
         let key: str = std.bytes.to_str(entry.key.view_of()) catch { bad => fail .BadPreloadedKey { at: bad.at } }
-        state.preload(state_scope, key, match entry.value { .Some(value) => .Some(value.content.clone()), .None => .None })
+        let preloaded: StateChange = match entry.value { .Some(value) => .Set { key, value: value.content.clone() }, .None => .Clear { key } }
+        // What the runtime chose to send is kept, whatever its size.
+        vm.state.apply(state_scope, preloaded, MAX_LENGTH)
     }
-    cx.start = .Some(StartInfo {
-        input: Input {
-            invocation_id: message.debug_id.clone(),
-            key: message.key.clone(),
-            headers: message.headers.map { h => restate.Header { key: h.key.clone(), value: h.value.clone() } },
-            input: match message.input { .Some(value) => value.content.clone(), .None => [] },
-            r#scope: message.r#scope.clone(),
-            limit_key: message.limit_key.clone(),
-            idempotency_key: message.idempotency_key.clone(),
-            attempt: message.attempt,
-        },
-        cancelled: message.cancelled,
-        features: message.features.clone(),
-    })
+    vm.start = accepted
     // There is nothing else to wait for.
-    .Running(Attempt { results: Results.new(), state })
+    vm.phase = .Running
 }
+
+priv const MAX_LENGTH: u64 = 18_446_744_073_709_551_615
 
 /// An attempt learns of the cancellation once: from the start, or from this.
-priv fn receive_signal(mut cx: Context, mut attempt: Attempt, message: restate.pb.recovery.SignalNotificationMessage) fails { Fault } {
+priv fn receive_signal(mut vm: RecoveryVm, message: restate.pb.recovery.SignalNotificationMessage) fails { Fault } {
     if message.signal_id != .Cancel { fail .UnknownSignal(message.signal_id.to_i32()) }
-    if cx.started()?.cancelled || cx.cancel_received { fail .SecondCancelSignal }
-    cx.cancel_received = true
-    attempt.results.receive_cancel()
-}
-
-/// Hands out the next notification: none before the handler starts, nor after it ended.
-priv fn take_next(mut cx: Context, move phase: Phase) -> (Phase, Option<Notification>) {
-    match move phase {
-        .Running(attempt) => {
-            let taken: Option<Notification> = attempt.results.take()
-            if taken is .Some(notification) && notification.handle == restate.CANCEL_HANDLE { cx.cancel_taken = true }
-            (.Running(attempt), taken)
-        },
-        other => (other, .None),
-    }
+    if vm.start.cancelled || vm.cancel_received { fail .SecondCancelSignal }
+    vm.cancel_received = true
+    vm.results.receive_cancel()
 }

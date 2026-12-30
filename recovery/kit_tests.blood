@@ -66,7 +66,7 @@ priv fn success(text: str) -> restate.Value { .Success(bytes_of(text)) }
 
 priv fn note(handle: restate.NotificationHandle, move value: restate.Value) -> Notification { Notification { handle, value } }
 
-priv fn take_all(mut vm: RecoveryVm) -> Vec<Notification> needs { restate.Wire } fails { restate.Error } {
+priv fn take_all(mut vm: RecoveryVm) -> Vec<Notification> fails { restate.Error } {
     let all: Vec<Notification> = []
     while vm.take_next_notification()? is .Some(next) { all.push(next) }
     all

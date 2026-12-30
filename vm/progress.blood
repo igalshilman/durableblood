@@ -1,94 +1,177 @@
-/// Awaiting, taking results, and ending the invocation.
+/// Awaiting: what the SDK has to do until the handler can go on, and the end of the invocation.
 namespace restate;
 
-/// What the SDK should do about an awaited future; `.None` when the invocation suspended.
-priv fn progress(cx: Context, move phase: Phase, move future: UnresolvedFuture) -> (Phase, Option<AwaitResponse>) needs { Wire } fails { Error } {
-    match move phase {
-        .Replaying(replay) => {
-            replay_await(mut replay, cx, future)?
-            (.Replaying(replay), .Some(.AnyCompleted))
-        },
-        .Processing(live) => progress_live(cx, move live, future)?,
-        other => fail Error.from_fault(other.unexpected("await")),
-    }
+/// What the SDK should do about the future the handler awaits.
+priv fn next_step(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
+    if first_ephemeral_ready(vm) is .Some(id) { return .EphemeralNotificationReady(id) }
+    if vm.options.implicit_cancellation is .Disabled { return progress(mut vm, future)? }
+
+    // A cancellation has to wake us too. A future of nothing never completes: it is left out.
+    let cancellation: UnresolvedFuture = .Single(CANCEL_HANDLE)
+    let awaits_nothing: bool = future is .Combined { combinator: .FirstCompleted, children } && children.is_empty()
+    let either: UnresolvedFuture = UnresolvedFuture.first_completed(if awaits_nothing { [cancellation] } else { [future.clone(), cancellation] })
+    let response: AwaitResponse = progress(mut vm, either)?
+    if response == .AnyCompleted && vm.results.is_ready(CANCEL_HANDLE) { cancel_callees(mut vm)? } else { response }
 }
 
-priv fn progress_live(cx: Context, move live: Live, move future: UnresolvedFuture) -> (Phase, Option<AwaitResponse>) needs { Wire } fails { Error } {
-    let .Some(pending) = live.results.advance(future) else { return (.Processing(live), .Some(.AnyCompleted)) }
-    let awaited: Vec<NotificationHandle> = pending.future.handles()
+priv fn first_ephemeral_ready(vm: CoreVm) -> Option<EphemeralId> {
+    let first: Option<EphemeralId> = .None
+    if vm.phase is .Processing { vm.ephemeral.for_each { id, result => if first.is_none() && result.is_some() { first = .Some(id) } } }
+    first
+}
 
-    if live.runs.start_next(awaited) is .Some(run) { return (.Processing(live), .Some(.ExecuteRun(run))) }
-    let waiting_run_proposal: bool = live.runs.any_executing_of(awaited)
+/// Hands the cancellation down to the invocations this one started, then to the handler. Before
+/// that, the SDK may have to wait to learn their ids.
+priv fn cancel_callees(mut vm: CoreVm) -> AwaitResponse needs { Wire } fails { Error } {
+    for (handle, id) in vm.callees.entries_cloned() {
+        if id.is_some() { continue }
+        let response: AwaitResponse = progress(mut vm, .Single(handle))?
+        if response != .AnyCompleted { return response }
+        let result: Option<Value> = vm.results.peek(handle)
+        learn_callee(mut vm, handle, result)?
+    }
+    while vm.callees.pop_first() is .Some((_, .Some(id))) { send_cancel(mut vm, id)? }
+    let _ = vm.results.take(CANCEL_HANDLE)
+    .CancelSignalReceived
+}
 
-    if cx.input_closed {
+/// Keeps the id of a callee: its handle won't tell it again, should the invocation be cancelled.
+priv fn learn_callee(mut vm: CoreVm, handle: NotificationHandle, result: Option<Value>) fails { Error } {
+    let .Some(.InvocationId(id)) = result else { fail Error.of(.NotAnInvocationId) }
+    vm.callees.insert(handle, .Some(id.clone()))
+}
+
+/// Whether a cancellation is there that `do_await` hasn't told yet, for it may still wait for the
+/// ids of the callees. Until then the handler gets no other result: an attempt that replays this
+/// one has the ids, and tells the cancellation at once.
+priv fn hides(vm: CoreVm, handle: NotificationHandle) -> bool {
+    vm.options.implicit_cancellation is .Enabled { .. } && handle != CANCEL_HANDLE && vm.results.is_ready(CANCEL_HANDLE)
+}
+
+priv fn take(mut vm: CoreVm, handle: NotificationHandle) -> Option<Value> fails { Error } {
+    if !handler_runs(vm) { fail unexpected(vm, "TakeNotification") }
+    if hides(vm, handle) { return .None }
+    let value: Option<Value> = vm.results.take(handle)
+    if value.is_some() && vm.callees.contains(handle) { learn_callee(mut vm, handle, value)? }
+    value
+}
+
+/// Awaits, whatever becomes of a cancellation.
+priv fn progress(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
+    if !handler_runs(vm) { fail unexpected(vm, "await") }
+    let .Some(remaining) = vm.results.look_for(future) else { return .AnyCompleted }
+    if vm.phase is .Replaying { fail not_replayable(vm, remaining) }
+
+    let awaited: Vec<NotificationHandle> = remaining.handles()
+    if start_run(mut vm, awaited) is .Some(run) { return .ExecuteRun(run) }
+    let waiting_run_proposal: bool = awaited.any { handle => vm.runs_executing.contains(handle) }
+
+    if vm.input_closed {
         // Its result will never come. Suspending wouldn't help: the command isn't recorded, and
         // the code that waits for it would hang.
-        if live.ephemeral.any_in_flight() { fail Error.from_fault(.InputClosedWhileWaitingEphemeral) }
+        if !vm.ephemeral.is_empty() { fail Error.of(.InputClosedWhileWaitingEphemeral) }
         // Not the time to suspend yet.
-        if waiting_run_proposal {
-            return (.Processing(live), .Some(.WaitingExternalProgress { waiting_input: false, waiting_run_proposal: true }))
-        }
-        Wire.send(frame(restate.pb.SuspensionMessage { awaiting_on: .Some(live.results.to_message(pending.future)) }).view_of())
-        Wire.finish()
-        return (.Closed, .None)
+        if waiting_run_proposal { return .WaitingExternalProgress { waiting_input: false, waiting_run_proposal } }
+        let awaiting_on: restate.pb.Future = vm.results.to_message(remaining)
+        close(mut vm, restate.pb.SuspensionMessage { awaiting_on: .Some(awaiting_on) })
+        fail Error.of(.Suspended)
     }
 
     // While runs execute, or their acks are on the way, the runtime shouldn't suspend us: the work
     // would be lost, or done for nothing.
-    let useful_work: bool = live.runs.any_executing() || pending.completed_by_acks
-    let tell: bool = match cx.options.awaiting_on_policy {
+    let useful_work: bool = !vm.runs_executing.is_empty() || vm.results.after_acks(remaining).is_some()
+    let tell: bool = match vm.options.awaiting_on_policy {
         .SendAlways => true,
         .DontSendWhenExecutingRun => !useful_work,
         .DontSend => false,
     }
     // An empty future waits for ephemeral commands only, which get their answer anyway.
     if tell && !awaited.is_empty() {
-        Wire.send(frame(restate.pb.AwaitingOnMessage {
-            awaiting_on: .Some(live.results.to_message(pending.future)),
-            executing_side_effects: useful_work,
-        }).view_of())
+        send(vm, restate.pb.AwaitingOnMessage { awaiting_on: .Some(vm.results.to_message(remaining)), executing_side_effects: useful_work })
     }
-    (.Processing(live), .Some(.WaitingExternalProgress { waiting_input: true, waiting_run_proposal }))
+    .WaitingExternalProgress { waiting_input: true, waiting_run_proposal }
 }
 
-priv fn take(move phase: Phase, handle: NotificationHandle) -> (Phase, Option<Value>) fails { Error } {
-    match move phase {
-        .Replaying(replay) => {
-            let value: Option<Value> = replay.results.take(handle)
-            (.Replaying(replay), value)
-        },
-        .Processing(live) => {
-            let value: Option<Value> = live.results.take(handle)
-            (.Processing(live), value)
-        },
-        other => fail Error.from_fault(other.unexpected("TakeNotification")),
+/// Picks the first of the awaited runs that isn't executing yet, for the SDK to execute.
+priv fn start_run(mut vm: CoreVm, awaited: Vec<NotificationHandle>) -> Option<NotificationHandle> {
+    let first: Option<NotificationHandle> = .None
+    for handle in awaited {
+        if vm.runs_to_execute.contains(handle) && (first ?? handle) >= handle { first = .Some(handle) }
     }
+    let .Some(handle) = first else { return .None }
+    if vm.runs_to_execute.remove(handle) is .Some(command) { vm.runs_executing.insert(handle, command.clone()) }
+    first
 }
 
-priv fn take_ephemeral(move phase: Phase, id: EphemeralId) -> (Phase, Option<Value>) fails { Error } {
-    match move phase {
-        .Processing(live) => {
-            let value: Option<Value> = live.ephemeral.take(id)
-            (.Processing(live), value)
-        },
-        other => fail Error.from_fault(other.unexpected("TakeEphemeralNotification")),
+/// The error of an await in replay that the journal doesn't complete: the code changed.
+///
+/// 1. replaying ends with the last recorded command, so at least one more is recorded;
+/// 2. the attempt that recorded it got past this await, with the results that are in the journal;
+/// 3. those results don't complete the future: that attempt didn't have this await.
+priv fn not_replayable(vm: CoreVm, remaining: UnresolvedFuture) -> Error {
+    let awaited: std.BTreeMap<NotificationId, str> = std.BTreeMap.new()
+    let related: Option<CommandMetadata> = .None
+    for handle in remaining.handles() {
+        let .Some(id) = vm.results.ids.get_cloned(handle) else { continue }
+        let run: Option<CommandMetadata> = vm.runs_to_execute.get_cloned(handle)
+        let what: str = match id {
+            .Completion(n) => if run is .Some(command) { "$command" } else { "completion id $n" },
+            .NamedSignal(name) => "Named signal: $name",
+            .Signal(n) => "Awakeable ${awakeable_id(vm.start, n)}",
+            .Cancel => "Cancellation",
+        }
+        if run.is_some() { related = run }
+        awaited.insert(id, what)
     }
+    let error: Error = Error.of(.AwaitNotReplayable { awaited: awaited.entries_cloned().map { entry => entry.1.clone() } })
+    error.related_command = related
+    error
 }
 
-/// Ends the invocation. Nothing happens when it is over already.
-priv fn end(cx: Context, move phase: Phase) -> (Phase, ()) needs { Wire } fails { Error } {
-    match move phase {
-        .Processing(_) => {
-            Wire.send(frame(restate.pb.EndMessage {}).view_of())
-            Wire.finish()
-            (.Closed, ())
-        },
-        .Closed => (.Closed, ()),
-        .Replaying(replay) => {
-            // The handler ends before the journal does.
-            let .Some(next) = replay.commands.front() else { fail Error.from_fault(.UnexpectedState { state: "Replaying", event: "end invocation" }) }
-            fail Error.from_fault(.CommandTypeMismatch { index: cx.journal.command_index() + 1, recorded: next.header.ty, issued: .End })
-        },
-        other => fail Error.from_fault(other.unexpected("end invocation")),
+/// Proposes the result of a run to the runtime, or fails the attempt for the runtime to retry it.
+priv fn propose(mut vm: CoreVm, handle: NotificationHandle, result: RunExitResult, policy: RetryPolicy) needs { Wire } fails { Error } requires vm.phase is .Processing {
+    let command: CommandMetadata = vm.runs_executing.remove(handle) ?? vm.runs_to_execute.remove(handle) ?? fail Error.of(.UnknownRun(handle.raw))
+    let .Some(.Completion(id)) = vm.results.ids.get_cloned(handle) else { fail Error.of(.UnknownRun(handle.raw)) }
+    let value: NonEmptyValue = match result {
+        .Success(bytes) => .Success(bytes.clone()),
+        .TerminalFailure(failure) => .Failure(failure.clone()),
+        .RetryableFailure { attempt_duration, error } => .Failure(give_up(vm, command, attempt_duration, error, policy)?),
     }
+    Wire.send(frame_requesting_ack(restate.pb.ProposeRunCompletionMessage { result_completion_id: id, result: result_to_pb(value) }).view_of())
+    // The runtime sends back an ack only: the result is kept here until then.
+    vm.results.hold_until_acked(id, match move value { .Success(bytes) => .Success(bytes), .Failure(failure) => .Failure(failure) })
+}
+
+/// The terminal failure a run ends with once its policy gives up. Fails when it doesn't, with the
+/// error that has the runtime try again.
+priv fn give_up(vm: CoreVm, command: CommandMetadata, attempt_duration: Duration, error: Error, policy: RetryPolicy) -> TerminalFailure fails { Error } {
+    let before: EntryRetryInfo = earlier_tries(vm)
+    let next: NextRetry = policy.next_retry(EntryRetryInfo {
+        retry_count: before.retry_count.saturating_add(1),
+        retry_loop_duration: before.retry_loop_duration.saturating_add(attempt_duration),
+    })
+    let again: Error = error.clone().about(command.clone())
+    match next {
+        .Retry(delay) => again.next_retry_delay = delay,
+        .Pause => again.behavior = .Pause,
+        .FailAsTerminal => return TerminalFailure { code: error.code, message: error.message.clone(), metadata: error.metadata.clone() },
+    }
+    fail again
+}
+
+/// How often the run was tried in earlier attempts. What the runtime counts since the last stored
+/// entry is about the command at the end of the journal, and about no other.
+priv fn earlier_tries(vm: CoreVm) -> EntryRetryInfo {
+    let retry_count: u32 = vm.start.retry_count_since_last_stored_entry
+    // Before the first retry, the time passed says how long the invocation waited to start.
+    if !vm.journal.is_at_end_of_recorded() || retry_count == 0 { return EntryRetryInfo {} }
+    EntryRetryInfo { retry_count, retry_loop_duration: Duration.from_millis(vm.start.duration_since_last_stored_entry) }
+}
+
+priv fn end(mut vm: CoreVm) needs { Wire } fails { Error } {
+    if vm.phase is .Closed { return }
+    if vm.phase is .Processing { return close(mut vm, restate.pb.EndMessage {}) }
+    let .Some(recorded) = vm.journal.next_recorded() else { fail unexpected(vm, "end invocation") }
+    // The handler ends before the journal does.
+    fail Error.of(.CommandTypeMismatch { index: vm.journal.issued, recorded, issued: .End })
 }

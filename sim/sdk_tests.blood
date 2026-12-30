@@ -295,8 +295,8 @@ priv fn resolve_slots(slots: Vec<Slot>, how: Combinator, from: u8, to: u8) -> Op
         let one: str = "$slot=${plain(value)}"
         let decides: bool = match how {
             .FirstCompleted | .Unknown => true,
-            .FirstSucceededOrAllFailed => !value.is_failure(),
-            .AllSucceededOrFirstFailed => value.is_failure(),
+            .FirstSucceededOrAllFailed => value.outcome() == .Succeeded,
+            .AllSucceededOrFirstFailed => value.outcome() == .Failed,
             .AllCompleted => false,
         }
         if decides { return .Some(one) }

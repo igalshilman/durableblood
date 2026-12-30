@@ -55,7 +55,7 @@ test "frames don't depend on the chunks they arrive in" {
 @derive(Copy, Eq, Show)
 priv enum StateOp { Set { key: u8, value: u8 }, Clear { key: u8 }, ClearAll }
 
-/// What is known of the state answers for the server: never wrong, and `.Unknown` only for a key
+/// What is known of the state answers for the server: never wrong, and `.None` only for a key
 /// the server didn't send and nobody touched.
 test "the state known to an attempt is the state of the server" {
     verify.property(.{ name: "state", trials: 3_000 }) { mut t =>
@@ -82,9 +82,9 @@ test "the state known to an attempt is the state of the server" {
         for k in 0..4 {
             let key: str = "k$k"
             let agrees: bool = match known.get(key) {
-                .Unknown => is_partial && !was_cleared && !touched.contains(key),
-                .Empty => !server.contains(key),
-                .Value(value) => server.get_cloned(key) == .Some(value.clone()),
+                .None => is_partial && !was_cleared && !touched.contains(key),
+                .Some(.Success(value)) => server.get_cloned(key) == .Some(value.clone()),
+                .Some(_) => !server.contains(key),
             }
             if !agrees { holds = false }
         }

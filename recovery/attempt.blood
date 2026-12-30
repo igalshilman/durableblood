@@ -1,0 +1,52 @@
+/// The life of the attempt: the one way through the VM, and what a phase allows.
+namespace restate.recovery;
+
+/// Every operation that can end the attempt runs inside of this. Once it is over, each fails with
+/// the same error; one that fails now ends it, but for two: what user code got wrong fails that
+/// action alone, and nothing disturbs an invocation that ended.
+priv fn during<Out>(mut vm: RecoveryVm, step: (mut RecoveryVm) -> Result<Out, Fault>) -> Out needs { restate.Wire } fails { restate.Error } {
+    if vm.phase is .Over(error) { fail error.clone() }
+    let outcome = step(mut vm)
+    match move outcome {
+        .Ok(out) => out,
+        .Err(fault) => {
+            let error: restate.Error = fault.to_error()
+            if !(vm.phase is .Closed || fault is .InvalidInput(_)) { fail_attempt(mut vm, error) }
+            fail error
+        },
+    }
+}
+
+/// Ends the attempt with an error, the last thing the runtime hears.
+priv fn fail_attempt(mut vm: RecoveryVm, error: restate.Error) needs { restate.Wire } requires !is_over(vm) {
+    send(error_message(error))
+    restate.Wire.finish()
+    vm.phase = .Over(error.clone())
+}
+
+priv fn is_over(vm: RecoveryVm) -> bool { vm.phase is .Closed | .Over(_) }
+
+priv fn send<M: Message>(message: M) needs { restate.Wire } { restate.Wire.send(frame(message).view_of()) }
+
+/// For what an atomic group can hold, or goes around it.
+priv fn check_running(vm: RecoveryVm, event: str) fails { Fault } { if !(vm.phase is .Running) { fail unexpected(vm, event) } }
+
+/// For what no group can hold.
+priv fn check_outside_group(vm: RecoveryVm, event: str) fails { Fault } {
+    check_running(vm, event)?
+    if vm.in_group { fail .NotInAtomicGroup { event: event.clone() } }
+}
+
+/// The fault of asking for `event` in a phase that doesn't have it.
+priv fn unexpected(vm: RecoveryVm, event: str) -> Fault {
+    if vm.phase is .Closed { .Closed { event: event.clone() } } else { .UnexpectedState { state: phase_name(vm), event: event.clone() } }
+}
+
+priv fn phase_name(vm: RecoveryVm) -> str {
+    match vm.phase {
+        .WaitingStart => "WaitingStart",
+        .Running => if vm.in_group { "InAtomicGroup" } else { "Running" },
+        .Closed => "Closed",
+        .Over(_) => "Over",
+    }
+}

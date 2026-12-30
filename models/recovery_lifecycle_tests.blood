@@ -36,7 +36,7 @@ priv struct Life {
     /// The notifications not taken yet, in order: a slot and one, or `CANCEL`, or 0.
     priv queue: [u8; 4] = [0, 0, 0, 0],
     priv cancel: Slot = .Free,
-    /// One write of state: in the open group, known to the runtime, seen by the attempt.
+    /// One write of state: in the open group, known to the runtime, seen by the vm.
     priv pending: bool = false,
     priv stored: bool = false,
     priv visible: bool = false,
@@ -391,41 +391,36 @@ priv fn is_written(mut seen: Life, raw: restate.RawMessage<MessageType>, grouped
 /// Whether the attempt holds what the model says, and nothing more. `conform` gets to each state one
 /// way, the shortest: only when equal states of the model are equal states of the VM too, whatever
 /// led there, does what holds after the shortest way hold after every other.
-priv fn is_known(sut: LifeOfVm, attempt: Attempt) -> bool {
+priv fn is_known(sut: LifeOfVm, vm: RecoveryVm) -> bool {
     let sent: u64 = 0
     let held: u64 = 0
     for i in 0..3 {
         if sut.seen.slots[i] == .Held { held += 1 }
         if sut.seen.slots[i] == .Sent {
             sent += 1
-            let .Some(awaited) = attempt.results.awaited.get_cloned(BASE + i.to_u32()) else { return false }
+            let .Some(awaited) = vm.results.awaited.get_cloned(BASE + i.to_u32()) else { return false }
             if awaited.handle.raw != sut.handles[i] || awaited.expected != .Void { return false }
         }
     }
-    let grouped: bool = match attempt.group {
-        .Some(group) => {
-            let writes: u64 = if sut.seen.pending { 1 } else { 0 }
-            group.awaited.len() == held && group.actions.len() == held + writes && group.state_ops.len() == held + writes
-        },
-        .None => held == 0,
-    }
-    grouped && attempt.results.awaited.len() == sent && attempt.results.processed() == taken(sut.seen).to_u32()
-        && attempt.results.next_handle == .Some(17 + sut.asked.to_u32())
+    let writes: u64 = if sut.seen.pending { 1 } else { 0 }
+    let grouped: bool = vm.group.awaited.len() == held && vm.group.actions.len() == held + writes && vm.group.changes.len() == held + writes
+    grouped && vm.results.awaited.len() == sent && vm.results.processed() == taken(sut.seen).to_u32()
+        && vm.results.next_handle == .Some(17 + sut.asked.to_u32())
 }
 
 /// What the VM's own state says.
 priv fn look_at(mut sut: LifeOfVm, vm: RecoveryVm) {
-    if vm.cx.ids.next_result is .Some(next) && vm.phase is .Running(_) { sut.seen.next = (next - BASE).to_u8() }
+    if vm.ids.next_result is .Some(next) && vm.phase is .Running { sut.seen.next = (next - BASE).to_u8() }
     sut.seen.queue = [0, 0, 0, 0]
     sut.seen.pending = false
     match vm.phase {
         .WaitingStart => sut.seen.at = .Waiting,
-        .Running(attempt) => {
-            sut.seen.at = if attempt.group.is_some() { .InGroup } else { .Running }
-            if attempt.group is .Some(group) { for op in group.state_ops { if op is .Set { .. } { sut.seen.pending = true } } }
-            sut.seen.visible = attempt.state.get(.UserObject, "k") is .Value(_)
-            if attempt.results.ready.len() > 4 { sut.seen.strayed = true }
-            let ready: std.VecDeque<Ready> = attempt.results.ready.clone()
+        .Running => {
+            sut.seen.at = if vm.in_group { .InGroup } else { .Running }
+            for (_, change) in vm.group.changes { if change is .Set { .. } { sut.seen.pending = true } }
+            sut.seen.visible = vm.state.get(.UserObject, "k") is .Some(.Success(_))
+            if vm.results.ready.len() > 4 { sut.seen.strayed = true }
+            let ready: std.VecDeque<Ready> = vm.results.ready.clone()
             for at in 0..4 {
                 let .Some(next) = ready.pop_front() else { break }
                 let slot: u8 = slot_of(sut.handles, next.notification.handle)
@@ -433,14 +428,14 @@ priv fn look_at(mut sut: LifeOfVm, vm: RecoveryVm) {
                 if slot == CANCEL { sut.seen.cancel = .Ready }
                 else if slot <= SLOTS && sut.seen.slots[(slot - 1).to_u64()] == .Sent { sut.seen.slots[(slot - 1).to_u64()] = .Ready }
             }
-            if !is_known(sut, attempt) { sut.seen.strayed = true }
+            if !is_known(sut, vm) { sut.seen.strayed = true }
         },
         .Closed => if sut.seen.at != .Ended { sut.seen.strayed = true },
         .Over(_) => if sut.seen.at != .ShutDown && sut.seen.at != .Failed { sut.seen.strayed = true },
     }
     // Once both said their last, and only then, the SDK closes.
     if vm.should_close_output() != (sut.seen.hung_up && has_ended(sut.seen.at)) { sut.seen.strayed = true }
-    if vm.cx.cancel_received != (sut.seen.cancel != .Free) || vm.decoder.has_partial_frame() { sut.seen.strayed = true }
+    if vm.cancel_received != (sut.seen.cancel != .Free) || vm.decoder.has_partial_frame() { sut.seen.strayed = true }
     // The cancellation shows once it was taken.
     if vm.is_cancelled() != (sut.seen.cancel == .Taken) { sut.seen.strayed = true }
 }

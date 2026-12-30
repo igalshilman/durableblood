@@ -6,78 +6,62 @@
 /// `needs { restate.Wire }`.
 namespace restate.recovery;
 
+/// Where the attempt is:
+///
+///     WaitingStart -> Running -> Closed
+///
+/// and from the first two to `Over`. `models/recovery_lifecycle_tests.blood` checks this graph, and
+/// that the VM follows it.
+@derive(Eq)
+priv enum Phase {
+    /// Nothing arrived yet.
+    WaitingStart
+    Running
+    /// The handler ended the invocation. A stray call fails, and changes nothing.
+    Closed
+    /// The attempt failed or was shut down, and the runtime was told: every call fails with why.
+    Over(restate.Error)
+}
+
 pub struct RecoveryVm {
+    priv options: Options,
     priv decoder: restate.Decoder<MessageType>,
-    priv cx: Context,
+    priv input_closed: bool = false,
+    /// What the runtime said of the invocation and of this attempt. Empty until it did.
+    priv start: restate.pb.recovery.StartMessage = restate.pb.recovery.StartMessage {},
     priv phase: Phase = .WaitingStart,
+    priv ids: Ids = Ids {},
+    priv results: Results,
+    priv state: LocalState,
+    priv spans: Spans = Spans {},
+    /// Whether an atomic group is open: `group`, which is empty otherwise.
+    priv in_group: bool = false,
+    priv group: Group = Group {},
+    /// The cancel signal came in this attempt, and it was taken.
+    priv cancel_received: bool = false,
+    priv cancel_taken: bool = false,
 }
-
-/// The one way through the VM. Takes the phase out, runs the transition, and puts back the phase it
-/// leads to. A failure ends the attempt and is told to the runtime, unless the invocation ended
-/// already.
-priv fn transition<Out>(mut vm: RecoveryVm, step: (mut Context, move Phase) -> Result<(Phase, Out), Fault>) -> Out needs { restate.Wire } fails { restate.Error } {
-    let phase: Phase = std.mem.replace(mut vm.phase, .WaitingStart)
-    if phase is .Over(error) {
-        let again: restate.Error = error.clone()
-        vm.phase = move phase
-        fail again
-    }
-    let was_closed: bool = phase is .Closed
-    let result = step(mut vm.cx, move phase)
-    match move result {
-        .Ok(pair) => {
-            let (next, out) = move pair
-            vm.phase = move next
-            out
-        },
-        .Err(fault) => {
-            let error: restate.Error = fault.to_error()
-            if was_closed { vm.phase = .Closed } else { fail_attempt(mut vm, error) }
-            fail error
-        },
-    }
-}
-
-/// Ends the attempt with an error, the last thing the runtime hears.
-priv fn fail_attempt(mut vm: RecoveryVm, error: restate.Error) needs { restate.Wire } {
-    send(error_message(error))
-    restate.Wire.finish()
-    vm.phase = .Over(error.clone())
-}
-
-priv fn is_over(vm: RecoveryVm) -> bool { vm.phase is .Closed || vm.phase is .Over(_) }
 
 /// A VM for a request of the runtime, whose `content-type` header has to name this protocol.
 pub fn RecoveryVm.new(content_type: Option<str>, options: Options = Options {}) -> RecoveryVm fails { restate.Error } {
-    check_content_type(content_type) catch { fault => fail fault.to_error() }
-    RecoveryVm { decoder: restate.Decoder.new<MessageType>(), cx: Context { options } }
-}
-
-priv fn check_content_type(content_type: Option<str>) fails { Fault } {
-    let .Some(offered) = content_type else { fail .MissingContentType }
-    if offered != CONTENT_TYPE { fail .OtherContentType(offered.clone()) }
+    let .Some(offered) = content_type else { fail Fault.MissingContentType.to_error() }
+    if offered != CONTENT_TYPE { fail Fault.OtherContentType(offered.clone()).to_error() }
+    RecoveryVm { options, decoder: restate.Decoder.new<MessageType>(), results: Results.new(), state: LocalState.new({ _ => true }) }
 }
 
 pub fn RecoveryVm.response_head(_vm: RecoveryVm) -> ResponseHead {
-    ResponseHead {
-        status_code: 200,
-        headers: [restate.Header { key: "content-type", value: CONTENT_TYPE.clone() }],
-    }
+    ResponseHead { status_code: 200, headers: [restate.Header { key: "content-type", value: CONTENT_TYPE.clone() }] }
 }
 
 pub fn RecoveryVm.state(vm: RecoveryVm) -> AttemptState {
-    match vm.phase { .WaitingStart => .Starting, .Running(_) => .Running, .Closed | .Over(_) => .Closed }
+    match vm.phase { .WaitingStart => .Starting, .Running => .Running, .Closed | .Over(_) => .Closed }
 }
 
 /// Whether the invocation is cancelled, as far as the handler was told.
-pub fn RecoveryVm.is_cancelled(vm: RecoveryVm) -> bool {
-    vm.cx.cancel_taken || (vm.cx.start is .Some(info) && info.cancelled)
-}
+pub fn RecoveryVm.is_cancelled(vm: RecoveryVm) -> bool { vm.cancel_taken || vm.start.cancelled }
 
 /// Whether the runtime supports the feature in this attempt. Version 1 has none of its own.
-pub fn RecoveryVm.is_feature_supported(vm: RecoveryVm, feature: u32) -> bool {
-    vm.cx.start is .Some(info) && info.features.contains(feature)
-}
+pub fn RecoveryVm.is_feature_supported(vm: RecoveryVm, feature: u32) -> bool { vm.start.features.contains(feature) }
 
 // --- Input
 
@@ -87,178 +71,329 @@ pub fn RecoveryVm.notify_input(mut vm: RecoveryVm, chunk: [u8]) needs { restate.
     vm.decoder.push(chunk)
     loop {
         let next = try vm.decoder.next()
-        match next {
+        let outcome: Result<(), Fault> = match next {
             .Ok(.None) => return,
-            .Ok(.Some(raw)) => {
-                let received = try transition<()>(mut vm, { mut cx, move phase => received(mut cx, move phase, raw) })
-                if received is .Err(_) { return }
-            },
-            .Err(fault) => {
-                fail_attempt(mut vm, Fault.BadFrame(fault).to_error())
-                return
-            },
+            .Ok(.Some(raw)) => try receive(mut vm, raw),
+            .Err(fault) => .Err(.BadFrame(fault)),
         }
+        if outcome is .Err(fault) { fail_attempt(mut vm, fault.to_error()); return }
     }
-}
-
-priv fn received(mut cx: Context, move phase: Phase, raw: restate.RawMessage<MessageType>) -> Result<(Phase, ()), Fault> {
-    let outcome = try receive(mut cx, move phase, raw)
-    match move outcome { .Ok(next) => .Ok((next, ())), .Err(fault) => .Err(fault) }
 }
 
 /// The runtime closed its side. While the handler runs that shuts the attempt down, at once.
 pub fn RecoveryVm.notify_input_closed(mut vm: RecoveryVm) needs { restate.Wire } {
-    vm.cx.input_closed = true
+    vm.input_closed = true
     if is_over(vm) { return }
-    if vm.decoder.has_partial_frame() {
-        fail_attempt(mut vm, Fault.TruncatedInput.to_error())
-        return
-    }
-    let _ended = try transition<()>(mut vm, { mut _cx, move phase => try shut_down(move phase) })
+    if vm.decoder.has_partial_frame() { return fail_attempt(mut vm, Fault.TruncatedInput.to_error()) }
+    if vm.phase is .WaitingStart { return fail_attempt(mut vm, Fault.InputClosedBeforeStart.to_error()) }
+    vm.shutdown()
 }
 
 /// Whether the SDK should close its side now: both said their last.
-pub fn RecoveryVm.should_close_output(vm: RecoveryVm) -> bool { is_over(vm) && vm.cx.input_closed }
+pub fn RecoveryVm.should_close_output(vm: RecoveryVm) -> bool { is_over(vm) && vm.input_closed }
 
 /// Whether the handler can start.
 pub fn RecoveryVm.is_ready_to_execute(vm: RecoveryVm) -> bool fails { restate.Error } {
     match vm.phase {
         .WaitingStart => false,
-        .Running(_) => true,
-        .Closed => fail unexpected(vm.phase, "IsReadyToExecute").to_error(),
+        .Running => true,
+        .Closed => fail unexpected(vm, "IsReadyToExecute").to_error(),
         .Over(error) => fail error.clone(),
     }
 }
 
 pub fn RecoveryVm.get_input(mut vm: RecoveryVm) -> Input needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try input(cx, move phase) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "GetInput")?
+        Input {
+            invocation_id: vm.start.debug_id.clone(),
+            key: vm.start.key.clone(),
+            headers: vm.start.headers.map { h => restate.Header { key: h.key.clone(), value: h.value.clone() } },
+            input: if vm.start.input is .Some(value) { value.content.clone() } else { [] },
+            r#scope: vm.start.r#scope.clone(),
+            limit_key: vm.start.limit_key.clone(),
+            idempotency_key: vm.start.idempotency_key.clone(),
+            attempt: vm.start.attempt,
+        }
+    } })?
 }
 
-priv fn input(cx: Context, move phase: Phase) -> (Phase, Input) fails { Fault } {
-    let attempt: Attempt = writing(move phase, "GetInput")?
-    (.Running(attempt), cx.started()?.input.clone())
-}
-
-/// The next notification, in the order the runtime sent them; `.None` while there is none.
-pub fn RecoveryVm.take_next_notification(mut vm: RecoveryVm) -> Option<Notification> needs { restate.Wire } fails { restate.Error } {
-    transition<Option<Notification>>(mut vm, { mut cx, move phase => .Ok(take_next(mut cx, move phase)) })?
+/// The next notification, in the order the runtime sent them; `.None` while there is none, and once
+/// the handler ended.
+pub fn RecoveryVm.take_next_notification(mut vm: RecoveryVm) -> Option<Notification> fails { restate.Error } {
+    if vm.phase is .Over(error) { fail error.clone() }
+    if !(vm.phase is .Running) { return .None }
+    let taken: Option<Notification> = vm.results.take()
+    if taken is .Some(notification) && notification.handle == restate.CANCEL_HANDLE { vm.cancel_taken = true }
+    taken
 }
 
 // --- State
 
 pub fn RecoveryVm.state_get(mut vm: RecoveryVm, state_scope: StateScope, key: str, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try get(mut cx, move phase, state_scope, key, options) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdStateGet")?
+        check_has_object(vm, state_scope)?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        if vm.state.get(state_scope, key) is .Some(value) { return_known(mut vm, value.clone())? } else {
+            let result: Awaited = new_result(mut vm, .ValueOrVoid)?
+            send(restate.pb.recovery.GetStateActionMessage {
+                r#scope: scope_to_pb(state_scope), key: bytes_of(key),
+                result_id: result.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+            })
+            result.handle
+        }
+    } })?
 }
 
 pub fn RecoveryVm.state_get_keys(mut vm: RecoveryVm, state_scope: StateScope, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try get_keys(mut cx, move phase, state_scope, options) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdStateGetKeys")?
+        check_has_object(vm, state_scope)?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        if vm.state.keys(state_scope) is .Some(keys) { return_known(mut vm, .StateKeys(keys.clone()))? } else {
+            let result: Awaited = new_result(mut vm, .StateKeys)?
+            send(restate.pb.recovery.GetStateKeysActionMessage {
+                r#scope: scope_to_pb(state_scope),
+                result_id: result.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+            })
+            result.handle
+        }
+    } })?
 }
 
 /// `want_result`, here and below: ask for the action's own result, once it is applied.
 pub fn RecoveryVm.state_set(mut vm: RecoveryVm, state_scope: StateScope, key: str, value: Vec<u8>, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try set(mut cx, move phase, state_scope, key, value, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "CmdStateSet")?
+        check_has_object(vm, state_scope)?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        change_state(mut vm, state_scope, .Set { key: key.clone(), value: value.clone() })
+        perform(mut vm, restate.pb.recovery.SetStateActionMessage {
+            r#scope: scope_to_pb(state_scope), key: bytes_of(key), value: .Some(restate.pb.recovery.Value { content: value.clone() }),
+            result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        handle_of(result)
+    } })?
 }
 
 pub fn RecoveryVm.state_clear(mut vm: RecoveryVm, state_scope: StateScope, key: str, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try clear(mut cx, move phase, state_scope, key, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "CmdStateClear")?
+        check_has_object(vm, state_scope)?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        change_state(mut vm, state_scope, .Clear { key: key.clone() })
+        perform(mut vm, restate.pb.recovery.ClearStateActionMessage {
+            r#scope: scope_to_pb(state_scope), key: bytes_of(key),
+            result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        handle_of(result)
+    } })?
 }
 
 pub fn RecoveryVm.state_clear_all(mut vm: RecoveryVm, state_scope: StateScope, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try clear_all(mut cx, move phase, state_scope, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "CmdStateClearAll")?
+        check_has_object(vm, state_scope)?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        change_state(mut vm, state_scope, .ClearAll)
+        perform(mut vm, restate.pb.recovery.ClearAllStateActionMessage {
+            r#scope: scope_to_pb(state_scope),
+            result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        handle_of(result)
+    } })?
 }
 
 // --- Invocations
 
-/// Fails an action with an invalid value, alone. Where the action could not be made anyway, that
-/// is what it fails with.
-priv fn refuse_invalid(vm: RecoveryVm, fits_group: bool, problem: Option<str>) fails { restate.Error } {
-    if problem is .Some(why) && vm.phase is .Running(attempt) && (fits_group || attempt.group is .None) {
-        fail Fault.InvalidInput(why.clone()).to_error()
-    }
-}
-
 /// `invoke_at` counts from the Unix epoch; without it, the call is made now.
 pub fn RecoveryVm.call(mut vm: RecoveryVm, target: restate.Target, input: Vec<u8>, invoke_at: Option<restate.Duration> = .None, options: ActionOptions = ActionOptions {}) -> restate.CallHandle needs { restate.Wire } fails { restate.Error } {
-    refuse_invalid(vm, true, problem_with_target(target))?
-    let results: CallResults = transition(mut vm, { mut cx, move phase => try make_call(mut cx, move phase, target, input, invoke_at, options, true) })?
-    restate.CallHandle {
-        invocation_id: results.invocation_id.handle,
-        result: wanted(handle_of(results.result)),
-    }
+    during(mut vm, { mut vm => try {
+        let results: CallResults = make_call(mut vm, target, input, invoke_at, options, true)?
+        restate.CallHandle { invocation_id: results.invocation_id.handle, result: wanted(handle_of(results.result)) }
+    } })?
 }
 
 /// A call nobody waits for. Gives back the handle of the invocation id.
 pub fn RecoveryVm.send(mut vm: RecoveryVm, target: restate.Target, input: Vec<u8>, invoke_at: Option<restate.Duration> = .None, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    refuse_invalid(vm, true, problem_with_target(target))?
-    let results: CallResults = transition(mut vm, { mut cx, move phase => try make_call(mut cx, move phase, target, input, invoke_at, options, false) })?
-    results.invocation_id.handle
+    during(mut vm, { mut vm => try { make_call(mut vm, target, input, invoke_at, options, false)?.invocation_id.handle } })?
 }
 
 pub fn RecoveryVm.attach_invocation(mut vm: RecoveryVm, target: restate.AttachTarget, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    refuse_invalid(vm, false, problem_with_attach(target))?
-    transition(mut vm, { mut cx, move phase => try attach(mut cx, move phase, target, options) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdAttachInvocation")?
+        check_valid(problem_with_attach(target))?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Awaited = new_result(mut vm, .ValueOrFailure)?
+        send(restate.pb.recovery.AttachInvocationActionMessage {
+            target: .Some(attach_target_to_pb(target)),
+            result_id: result.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        result.handle
+    } })?
 }
 
 pub fn RecoveryVm.cancel_invocation(mut vm: RecoveryVm, invocation_id: str, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    refuse_invalid(vm, true, problem_with_invocation_id(invocation_id))?
-    transition(mut vm, { mut cx, move phase => try cancel(mut cx, move phase, invocation_id, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "CmdCancelInvocation")?
+        check_valid(problem_with_invocation_id(invocation_id))?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        perform(mut vm, restate.pb.recovery.CancelInvocationActionMessage {
+            invocation_id: invocation_id.clone(),
+            result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        handle_of(result)
+    } })?
 }
 
 // --- Signals
 
 /// The signal `index`, from 0, of the ones named `name` that this invocation received.
 pub fn RecoveryVm.signal_read(mut vm: RecoveryVm, name: str, index: u32, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try read_signal(mut cx, move phase, name, index, options) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdSignalRead")?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Awaited = new_result(mut vm, .VoidValueOrFailure)?
+        send(restate.pb.recovery.ReadSignalActionMessage {
+            signal_name: name.clone(), signal_index: index,
+            result_id: result.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        result.handle
+    } })?
 }
 
 /// `value`: `.None` for a signal that carries nothing.
 pub fn RecoveryVm.signal_send(mut vm: RecoveryVm, target_invocation_id: str, name: str, value: Option<restate.NonEmptyValue> = .None, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    refuse_invalid(vm, true, problem_with_invocation_id(target_invocation_id))?
-    transition(mut vm, { mut cx, move phase => try send_signal(mut cx, move phase, target_invocation_id, name, value, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "CmdSignalSend")?
+        check_valid(problem_with_invocation_id(target_invocation_id))?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        perform(mut vm, restate.pb.recovery.SendSignalActionMessage {
+            target_invocation_id: target_invocation_id.clone(), signal_name: name.clone(),
+            result: .Some(match value {
+                .None => .Void(restate.pb.recovery.Void {}),
+                .Some(.Success(bytes)) => .Value(restate.pb.recovery.Value { content: bytes.clone() }),
+                .Some(.Failure(failure)) => .Failure(failure_to_pb(failure)),
+            }),
+            result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        handle_of(result)
+    } })?
 }
 
 // --- Durability
 
 /// Completes once every action made before it is applied.
 pub fn RecoveryVm.flush(mut vm: RecoveryVm, options: ActionOptions = ActionOptions {}) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try send_flush(mut cx, move phase, options) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdFlush")?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        let result: Awaited = new_result(mut vm, .Void)?
+        send(restate.pb.recovery.FlushActionMessage {
+            result_id: result.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+        })
+        result.handle
+    } })?
 }
 
 /// Opens an atomic group: the actions made until it ends leave as one message, or not at all. Never
 /// await meanwhile.
 pub fn RecoveryVm.atomic_group_start(mut vm: RecoveryVm) needs { restate.Wire } fails { restate.Error } {
-    transition<()>(mut vm, { mut _cx, move phase => try open_group(move phase) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "AtomicGroupStart")?
+        vm.in_group = true
+    } })?
 }
 
+/// Sends the group. Only from here on its results can come, and the attempt sees its changes.
 pub fn RecoveryVm.atomic_group_end(mut vm: RecoveryVm, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try close_group(mut cx, move phase, options, want_result) })?
+    during(mut vm, { mut vm => try {
+        let group: Group = close_group(mut vm, "AtomicGroupEnd")?
+        let parent_span_id: u32 = parent_of(vm, options)?
+        // The group's id comes after those of its actions.
+        let result: Option<Awaited> = new_optional_result(mut vm, want_result, .Void)?
+        if !group.actions.is_empty() {
+            for awaited in group.awaited { vm.results.expect(awaited) }
+            for (state_scope, change) in group.changes { vm.state.apply(state_scope, change, vm.options.keep_written_values_up_to) }
+            send(restate.pb.recovery.AtomicGroupActionMessage {
+                actions: group.actions.clone(),
+                result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
+            })
+        } else if result is .Some(awaited) {
+            // A group holds at least one action. The result of an empty one says what a flush's does.
+            send(restate.pb.recovery.FlushActionMessage {
+                result_id: awaited.result_id, name: options.name.clone(), parent_span_id, record: record_of(options),
+            })
+        }
+        handle_of(result)
+    } })?
 }
 
 /// Drops the open group, and gives back the handles of its actions: they never get a result.
 pub fn RecoveryVm.atomic_group_abort(mut vm: RecoveryVm) -> Vec<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
-    transition<Vec<restate.NotificationHandle>>(mut vm, { mut _cx, move phase => try drop_group(move phase) })?
+    during(mut vm, { mut vm => try { close_group(mut vm, "AtomicGroupAbort")?.awaited.map { awaited => awaited.handle } } })?
 }
 
 // --- Spans and control
 
+/// A span is never part of a group: it is written at once, before the group that is open, and stays
+/// if that is dropped.
 pub fn RecoveryVm.span_start(mut vm: RecoveryVm, name: str, parent: Option<SpanId> = .None) -> SpanId needs { restate.Wire } fails { restate.Error } {
-    transition(mut vm, { mut cx, move phase => try start_span(mut cx, move phase, name, parent) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "SpanStart")?
+        let parent_span_id: u32 = parent_of(vm, ActionOptions { parent_span: parent })?
+        let id: u32 = vm.ids.new_span()?
+        vm.spans.start(id)
+        send(restate.pb.recovery.SpanStartActionMessage { span_id: id, name: name.clone(), parent_span_id })
+        SpanId { raw: id }
+    } })?
 }
 
 pub fn RecoveryVm.span_end(mut vm: RecoveryVm, span: SpanId, result: Option<restate.NonEmptyValue> = .None) needs { restate.Wire } fails { restate.Error } {
-    transition<()>(mut vm, { mut _cx, move phase => try end_span(move phase, span, result) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "SpanEnd")?
+        vm.spans.end(span.raw)?
+        send(restate.pb.recovery.SpanEndActionMessage {
+            span_id: span.raw,
+            result: .Some(match result {
+                .None => .Void(restate.pb.recovery.Void {}),
+                .Some(.Success(bytes)) => .Value(restate.pb.recovery.Value { content: bytes.clone() }),
+                .Some(.Failure(failure)) => .Failure(failure_to_pb(failure)),
+            }),
+        })
+    } })?
 }
 
-/// Tells the runtime that the handler works on something it can't see.
+/// Tells the runtime that the handler works on something it can't see. Not an action: it goes
+/// around an open group.
 pub fn RecoveryVm.heartbeat(mut vm: RecoveryVm) needs { restate.Wire } fails { restate.Error } {
-    transition<()>(mut vm, { mut _cx, move phase => try beat(move phase) })?
+    during(mut vm, { mut vm => try {
+        check_running(vm, "Heartbeat")?
+        send(restate.pb.recovery.HeartbeatMessage {})
+    } })?
 }
 
 // --- The end
 
 /// Ends the invocation with its output.
 pub fn RecoveryVm.end(mut vm: RecoveryVm, output: restate.NonEmptyValue) needs { restate.Wire } fails { restate.Error } {
-    transition<()>(mut vm, { mut _cx, move phase => try end_invocation(move phase, output) })?
+    during(mut vm, { mut vm => try {
+        check_outside_group(vm, "CmdEnd")?
+        send(restate.pb.recovery.EndMessage {
+            output: .Some(match output {
+                .Success(bytes) => .Value(restate.pb.recovery.Value { content: bytes.clone() }),
+                .Failure(failure) => .Failure(failure_to_pb(failure)),
+            }),
+        })
+        restate.Wire.finish()
+        vm.phase = .Closed
+    } })?
 }
 
 /// Fails the attempt with an error of the SDK or of user code. Nothing, once it is over.
@@ -266,8 +401,12 @@ pub fn RecoveryVm.notify_error(mut vm: RecoveryVm, error: restate.Error) needs {
     if !is_over(vm) { fail_attempt(mut vm, error) }
 }
 
-/// Ends the attempt because the SDK goes away. The invocation is retried, and it doesn't count as
-/// a failure. Nothing, unless the handler runs.
+/// Ends the attempt because the SDK goes away, not the invocation: that is retried, and it doesn't
+/// count as a failure. Tells the runtime which of its notifications the handler got, and drops an
+/// open group. Nothing, unless the handler runs.
 pub fn RecoveryVm.shutdown(mut vm: RecoveryVm) needs { restate.Wire } {
-    if vm.phase is .Running(_) { let _over = try transition<()>(mut vm, { mut _cx, move phase => try shut_down(move phase) }) }
+    if !(vm.phase is .Running) { return }
+    send(restate.pb.recovery.ShutdownMessage { processed_notifications: vm.results.processed() })
+    restate.Wire.finish()
+    vm.phase = .Over(Fault.ShutDown.to_error())
 }

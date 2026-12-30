@@ -694,3 +694,16 @@ test "a commit sends what doesn't fit first, and the head last" {
         assert is_drained(out)
     }
 }
+
+test "nothing of a start that is refused is believed" {
+    provide { Tape } {
+        let start = start_message(1)
+        start.cancelled = true
+        start.features = [7]
+        start.state_map = [preloaded(.Unspecified, "k", .None)]
+        let vm = new_vm()?
+        give(mut vm, start)
+        assert vm.state() == .Closed
+        assert !vm.is_cancelled() && !vm.is_feature_supported(7)
+    }
+}

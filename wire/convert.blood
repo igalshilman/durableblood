@@ -1,0 +1,133 @@
+/// Between the VM's vocabulary and protobuf's, which has a type of its own for the result, or the
+/// target, of each command. The traits here are what these types have in common.
+namespace restate;
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+priv fn value_from_pb(move result: restate.pb.NotificationTemplate_Result) -> Value {
+    match move result {
+        .Void(_) => .Void,
+        .Value(value) => .Success(value.content),
+        .Failure(failure) => .Failure(failure_from_pb(failure)),
+        .InvocationId(id) => .InvocationId(id),
+        .StateKeys(keys) => .StateKeys(state_keys_from_pb(keys)),
+    }
+}
+
+/// Keys that aren't valid UTF-8 get replacement characters.
+priv fn state_keys_from_pb(keys: restate.pb.StateKeys) -> Vec<str> {
+    keys.keys.map { key => std.text.from_utf8_lossy(key.view_of()) }
+}
+
+/// Codes fit 16 bits; the higher bits of one that doesn't are dropped.
+priv fn failure_from_pb(failure: restate.pb.Failure) -> TerminalFailure {
+    TerminalFailure {
+        code: failure.code.to_u16(),
+        message: failure.message.clone(),
+        metadata: failure.metadata.map { m => Metadata { key: m.key.clone(), value: m.value.clone() } },
+    }
+}
+
+priv fn failure_to_pb(failure: TerminalFailure) -> restate.pb.Failure {
+    restate.pb.Failure {
+        code: failure.code.to_u32(),
+        message: failure.message.clone(),
+        metadata: failure.metadata.map { m => restate.pb.FailureMetadata { key: m.key.clone(), value: m.value.clone() } },
+    }
+}
+
+priv fn state_keys_to_pb(keys: Option<Vec<str>>) -> Option<restate.pb.StateKeys> {
+    match keys { .Some(known) => .Some(restate.pb.StateKeys { keys: known.map { key => bytes_of(key) } }), .None => .None }
+}
+
+priv fn known_state_to_pb(known: Option<Value>) -> Option<restate.pb.GetEagerStateCommandMessage_Result> {
+    match known {
+        .Some(.Success(bytes)) => .Some(.Value(restate.pb.Value { content: bytes.clone() })),
+        .Some(_) => .Some(.Void(restate.pb.Void {})),
+        .None => .None,
+    }
+}
+
+priv fn known_state_from_pb(recorded: Option<restate.pb.GetEagerStateCommandMessage_Result>) -> Option<Value> {
+    match recorded {
+        .Some(.Value(value)) => .Some(.Success(value.content.clone())),
+        .Some(.Void(_)) => .Some(.Void),
+        .None => .None,
+    }
+}
+
+priv fn headers_to_pb(headers: Vec<Header>) -> Vec<restate.pb.Header> {
+    headers.map { h => restate.pb.Header { key: h.key.clone(), value: h.value.clone() } }
+}
+
+priv fn affinity_to_pb(affinity: DeploymentAffinity) -> restate.pb.DeploymentAffinity {
+    match affinity { .None => .None, .Preferred => .Preferred, .Required => .Required }
+}
+
+/// The result a command carries.
+priv trait ResultField {
+    fn value(move v: restate.pb.Value) -> Self;
+    fn failure(move f: restate.pb.Failure) -> Self;
+}
+
+priv fn result_to_pb<R: ResultField>(value: NonEmptyValue) -> Option<R> {
+    .Some(match value {
+        .Success(bytes) => R.value(restate.pb.Value { content: bytes.clone() }),
+        .Failure(failure) => R.failure(failure_to_pb(failure)),
+    })
+}
+
+impl ResultField for restate.pb.OutputCommandMessage_Result {
+    fn value(move v: restate.pb.Value) -> Self { .Value(v) }
+    fn failure(move f: restate.pb.Failure) -> Self { .Failure(f) }
+}
+impl ResultField for restate.pb.SendSignalCommandMessage_Result {
+    fn value(move v: restate.pb.Value) -> Self { .Value(v) }
+    fn failure(move f: restate.pb.Failure) -> Self { .Failure(f) }
+}
+impl ResultField for restate.pb.CompleteAwakeableCommandMessage_Result {
+    fn value(move v: restate.pb.Value) -> Self { .Value(v) }
+    fn failure(move f: restate.pb.Failure) -> Self { .Failure(f) }
+}
+impl ResultField for restate.pb.CompletePromiseCommandMessage_Completion {
+    fn value(move v: restate.pb.Value) -> Self { .CompletionValue(v) }
+    fn failure(move f: restate.pb.Failure) -> Self { .CompletionFailure(f) }
+}
+impl ResultField for restate.pb.ProposeRunCompletionMessage_Result {
+    fn value(move v: restate.pb.Value) -> Self { .Value(v.content) }
+    fn failure(move f: restate.pb.Failure) -> Self { .Failure(f) }
+}
+
+/// The invocation a command attaches to.
+priv trait TargetField {
+    fn invocation(move id: str) -> Self;
+    fn workflow(move target: restate.pb.WorkflowTarget) -> Self;
+    fn request(move target: restate.pb.IdempotentRequestTarget) -> Self;
+}
+
+priv fn attach_target_to_pb<T: TargetField>(target: AttachTarget) -> Option<T> {
+    .Some(match target {
+        .InvocationId(id) => T.invocation(id.clone()),
+        .Workflow { name, key, r#scope: s } => T.workflow(restate.pb.WorkflowTarget {
+            workflow_name: name.clone(), workflow_key: key.clone(), r#scope: s.clone(),
+        }),
+        .IdempotentRequest { service_name, service_key, handler_name, idempotency_key, r#scope: s } => T.request(restate.pb.IdempotentRequestTarget {
+            service_name: service_name.clone(), service_key: service_key.clone(), handler_name: handler_name.clone(),
+            idempotency_key: idempotency_key.clone(), r#scope: s.clone(),
+        }),
+    })
+}
+
+impl TargetField for restate.pb.AttachInvocationCommandMessage_Target {
+    fn invocation(move id: str) -> Self { .InvocationId(id) }
+    fn workflow(move target: restate.pb.WorkflowTarget) -> Self { .WorkflowTarget(target) }
+    fn request(move target: restate.pb.IdempotentRequestTarget) -> Self { .IdempotentRequestTarget(target) }
+}
+impl TargetField for restate.pb.GetInvocationOutputCommandMessage_Target {
+    fn invocation(move id: str) -> Self { .InvocationId(id) }
+    fn workflow(move target: restate.pb.WorkflowTarget) -> Self { .WorkflowTarget(target) }
+    fn request(move target: restate.pb.IdempotentRequestTarget) -> Self { .IdempotentRequestTarget(target) }
+}

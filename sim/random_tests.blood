@@ -44,6 +44,7 @@ priv fn some_rules(mut t: std.Tape) -> Rules {
     Rules {
         programs, eager_state: t.bool(), one_shot: t.pick(4) == 0,
         crashes: t.pick(4).to_u8(), hang_ups: t.pick(4).to_u8(), cancels: t.pick(3) == 0, rejects: t.bool(),
+        takes_first: t.bool(),
     }
 }
 

@@ -1,0 +1,71 @@
+/// The life of the attempt: the one way through the VM, how it goes over to an error, and what a
+/// phase allows.
+namespace restate;
+
+/// Every operation runs inside of this. Once the attempt failed, each fails with the same error;
+/// one that fails now ends the attempt.
+priv fn during<Out>(mut vm: CoreVm, step: (mut CoreVm) -> Result<Out, Error>) -> Out needs { Wire } fails { Error } {
+    if vm.phase is .Failed(error) { fail error.clone() }
+    let outcome = step(mut vm)
+    match move outcome {
+        .Ok(out) => out,
+        .Err(error) => {
+            // The end of the attempt, not a failure of it.
+            if vm.phase is .Closed && error.is_suspended() { fail error }
+            fail fail_attempt(mut vm, error)
+        },
+    }
+}
+
+/// Ends the attempt with an error, which is told to the runtime unless the output ended already.
+/// Gives back the error every call fails with from here on: that of the first failure.
+priv fn fail_attempt(mut vm: CoreVm, move error: Error) -> Error needs { Wire } {
+    if vm.phase is .Failed(first) { return first.clone() }
+    let last_word: Error = error
+    if last_word.code == JOURNAL_MISMATCH {
+        last_word.behavior = match vm.options.on_journal_mismatch { .Pause => .Pause, .FailTerminally => .Fail, .FollowRetryPolicy => .Retry }
+    }
+    if !(vm.phase is .Closed) {
+        Wire.send(frame(last_word.to_message()).view_of())
+        Wire.finish()
+    }
+    vm.phase = .Failed(last_word.clone())
+    last_word
+}
+
+/// Ends the output with `message`, the last the runtime hears.
+priv fn close<M: Message>(mut vm: CoreVm, message: M) needs { Wire } requires vm.phase is .Processing ensures { _ => vm.phase is .Closed } {
+    send(vm, message)
+    Wire.finish()
+    vm.phase = .Closed
+}
+
+/// Writes a message. Replaying writes nothing: that is a condition here, and most of what replays
+/// can't even get here, for it doesn't declare `Wire`.
+priv fn send<M: Message>(vm: CoreVm, message: M) needs { Wire } requires vm.phase is .Processing { Wire.send(frame(message).view_of()) }
+
+/// Whether the handler runs: it can have handles, and take results.
+priv fn handler_runs(vm: CoreVm) -> bool { vm.phase is .Replaying | .Processing }
+
+/// The error of asking for `event` in a phase that doesn't have it.
+priv fn unexpected(vm: CoreVm, move event: str) -> Error { Error.of(unexpected_fault(vm, event)) }
+
+priv fn unexpected_fault(vm: CoreVm, move event: str) -> Fault {
+    let state: str = match vm.phase {
+        .Closed => return .Closed { event },
+        .Idle => "WaitingStart",
+        .Preflight => "WaitingReplayEntries",
+        .Replaying => "Replaying",
+        .Processing => "Processing",
+        .Failed(_) => "Failed",
+    }
+    .UnexpectedState { state, event }
+}
+
+/// The id under which others complete the awakeable.
+priv fn awakeable_id(start: restate.pb.StartMessage, signal_id: u32) -> str {
+    let raw = std.bytes.Bytes.with_capacity(start.id.len() + 4)
+    raw.push_bytes(start.id.view_of())
+    raw.push_u32_be(signal_id)
+    "sign_1${std.enc.base64_str(raw.view_of(), .UrlNoPad)}"
+}

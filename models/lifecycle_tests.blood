@@ -275,9 +275,9 @@ impl verify.Sut<Life, Act> for LifeOfVm {
         // The VM's own phase has the last word, but for how it was closed.
         match machine.phase {
             .Idle => sut.seen.at = .Idle,
-            .Preflight(_) => sut.seen.at = .Preflight,
-            .Replaying(_) => sut.seen.at = .Replaying,
-            .Processing(_) => sut.seen.at = .Processing,
+            .Preflight => sut.seen.at = .Preflight,
+            .Replaying => sut.seen.at = .Replaying,
+            .Processing => sut.seen.at = .Processing,
             .Closed => {},
             .Failed(_) => sut.seen.at = .Failed,
         }

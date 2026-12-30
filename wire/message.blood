@@ -17,10 +17,8 @@ pub fn type_of<M: Message>(_message: M) -> MessageType { M.message_type() }
 /// the one recorded.
 pub trait Command {
     fn name(m: Self) -> str;
-    /// Whether both are the same command. `ignore_payload` leaves out the bytes user code serialized.
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool;
-    /// Appends one line per field that differs.
-    fn describe_difference(recorded: Self, issued: Self, mut out: str);
+    /// Notes in what the two differ.
+    fn compare(recorded: Self, issued: Self, mut d: Difference);
 }
 
 /// Decodes as the other implementations do: any size, unknown fields dropped.
@@ -62,7 +60,7 @@ pub struct RawMessage<T> {
 }
 
 /// Decodes the message the caller expects at `command_index` of the journal.
-pub fn RawMessage.decode_to<M: Message>(raw: RawMessage<MessageType>, command_index: i64) -> M fails { Fault } {
+pub fn RawMessage.decode_to<M: Message>(raw: RawMessage<MessageType>, command_index: u32) -> M fails { Fault } {
     let expected: MessageType = M.message_type()
     if raw.header.ty != expected {
         fail .CommandTypeMismatch { index: command_index, recorded: raw.header.ty, issued: expected }
@@ -73,17 +71,17 @@ pub fn RawMessage.decode_to<M: Message>(raw: RawMessage<MessageType>, command_in
 }
 
 /// What a notification is about: the completion of a command, or a signal.
-@derive(Eq, Hash)
+/// Errors list them in this order.
+@derive(Eq, Ord, Hash, Show)
 pub enum NotificationId {
     Completion(u32)
-    Signal(u32)
     NamedSignal(str)
+    Signal(u32)
+    /// The signal with id `CANCEL_SIGNAL`.
+    Cancel
 }
 
-/// The id of the cancel signal.
 pub const CANCEL_SIGNAL: u32 = 1
-
-pub fn NotificationId.is_signal(id: NotificationId) -> bool { !(id is .Completion(_)) }
 
 @derive(Eq)
 pub struct Notification {
@@ -99,7 +97,7 @@ pub fn RawMessage.decode_notification(raw: RawMessage<MessageType>) -> Notificat
     }
     let id: NotificationId = match template.id {
         .Some(.CompletionId(id)) => .Completion(id),
-        .Some(.SignalId(id)) => .Signal(id),
+        .Some(.SignalId(id)) => if id == CANCEL_SIGNAL { .Cancel } else { .Signal(id) },
         .Some(.SignalName(name)) => .NamedSignal(name.clone()),
         .None => fail .MissingField { ty, field: "id" },
     }
@@ -108,38 +106,6 @@ pub fn RawMessage.decode_notification(raw: RawMessage<MessageType>) -> Notificat
         .None => fail .MissingField { ty, field: "result" },
     }
     Notification { id, result }
-}
-
-priv fn value_from_pb(move result: restate.pb.NotificationTemplate_Result) -> Value {
-    match move result {
-        .Void(_) => .Void,
-        .Value(value) => .Success(value.content),
-        .Failure(failure) => .Failure(failure_from_pb(failure)),
-        .InvocationId(id) => .InvocationId(id),
-        .StateKeys(keys) => .StateKeys(state_keys_from_pb(keys)),
-    }
-}
-
-/// Keys that aren't valid UTF-8 get replacement characters.
-priv fn state_keys_from_pb(keys: restate.pb.StateKeys) -> Vec<str> {
-    keys.keys.map { key => std.text.from_utf8_lossy(key.view_of()) }
-}
-
-/// Codes fit 16 bits; the higher bits of one that doesn't are dropped.
-priv fn failure_from_pb(failure: restate.pb.Failure) -> TerminalFailure {
-    TerminalFailure {
-        code: failure.code.to_u16(),
-        message: failure.message.clone(),
-        metadata: failure.metadata.map { m => Metadata { key: m.key.clone(), value: m.value.clone() } },
-    }
-}
-
-priv fn failure_to_pb(failure: TerminalFailure) -> restate.pb.Failure {
-    restate.pb.Failure {
-        code: failure.code.to_u32(),
-        message: failure.message.clone(),
-        metadata: failure.metadata.map { m => restate.pb.FailureMetadata { key: m.key.clone(), value: m.value.clone() } },
-    }
 }
 
 /// The message that tells the runtime how the invocation failed.
@@ -159,11 +125,6 @@ pub fn Error.to_message(error: Error) -> restate.pb.ErrorMessage {
         message.next_retry_delay = .Some(delay.to_millis() ?? 18_446_744_073_709_551_615)
     }
     message
-}
-
-priv fn bytes_of(text: str) -> Vec<u8> {
-    let bytes: [u8] = text
-    bytes.to_vec()
 }
 
 /// Cuts frames out of a stream of bytes. The chunks the bytes arrive in make no difference.

@@ -1,0 +1,50 @@
+/// State as far as an attempt knows it: what the start message brought, and what the attempt wrote
+/// since. `models/small_tests.blood` and `recovery/local_state_tests.blood` compare it with a plain
+/// map of everything the runtime has.
+namespace restate;
+
+priv enum Kept {
+    Value(Vec<u8>)
+    /// The key has no value.
+    Nothing
+    /// It has one, that wasn't kept.
+    Written
+}
+
+pub struct EagerState {
+    /// Whether the runtime may hold keys that aren't in `keys`.
+    priv is_partial: bool = true,
+    priv keys: std.BTreeMap<str, Kept> = std.BTreeMap.new(),
+}
+
+pub fn EagerState.new(is_partial: bool) -> EagerState { EagerState { is_partial } }
+
+/// The value of a key, `.Void` if it has none; `.None` when only the runtime can tell.
+pub fn EagerState.get(state: EagerState, key: str) -> Option<Value> {
+    match state.keys.get_view(key) {
+        .Some(.Value(value)) => .Some(.Success(value.clone())),
+        .Some(.Nothing) => .Some(.Void),
+        .Some(.Written) => .None,
+        .None => if state.is_partial { .None } else { .Some(.Void) },
+    }
+}
+
+/// All keys that have a value, in order; `.None` when only the runtime can tell.
+pub fn EagerState.keys(state: EagerState) -> Option<Vec<str>> {
+    if state.is_partial { return .None }
+    let found: Vec<str> = []
+    state.keys.for_each { key, kept => if !(kept is .Nothing) { found.push(key.clone()) } }
+    .Some(found)
+}
+
+pub fn EagerState.set(mut state: EagerState, key: str, value: Vec<u8>) { state.keys.insert(key.clone(), .Value(value.clone())) }
+
+/// Follows a write of a value too large to keep.
+pub fn EagerState.set_without_value(mut state: EagerState, key: str) { state.keys.insert(key.clone(), .Written) }
+
+pub fn EagerState.clear(mut state: EagerState, key: str) { state.keys.insert(key.clone(), .Nothing) }
+
+pub fn EagerState.clear_all(mut state: EagerState) {
+    state.keys.clear()
+    state.is_partial = false
+}

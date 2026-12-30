@@ -188,28 +188,28 @@ priv fn hang_up(mut invocation: Invocation) {
 
 priv fn wake(rules: Rules, mut world: World, who: u64) {
     let .Suspended(future) = world.invocations[who].status else { return }
-    if server_resolves(future, world.invocations[who].results).is_completed() { start_attempt(rules, who, mut world.invocations[who]) }
+    if server_resolves(future, world.invocations[who].results).is_some() { start_attempt(rules, who, mut world.invocations[who]) }
 }
 
-priv fn stored_outcome(results: Vec<Stored>, id: NotificationId) -> Outcome {
-    for stored in results { if stored.id == id { return if stored.is_failure { .Failed } else { .Succeeded } } }
-    .Pending
+priv fn stored_outcome(results: Vec<Stored>, id: NotificationId) -> Option<Outcome> {
+    for stored in results { if stored.id == id { return .Some(if stored.is_failure { .Failed } else { .Succeeded }) } }
+    .None
 }
 
 /// What an awaited future is worth to the server, which knows ids and no handles.
-priv fn server_resolves(future: restate.pb.Future, results: Vec<Stored>) -> Outcome {
-    let children: Vec<Outcome> = []
+priv fn server_resolves(future: restate.pb.Future, results: Vec<Stored>) -> Option<Outcome> {
+    let children: Vec<Option<Outcome>> = []
     for id in future.waiting_completions { children.push(stored_outcome(results, .Completion(id))) }
     for id in future.waiting_signals { children.push(stored_outcome(results, .Signal(id))) }
     for nested in future.nested_futures { children.push(server_resolves(nested, results)) }
-    let any_succeeded: bool = children.any { child => child == .Succeeded }
-    let any_failed: bool = children.any { child => child == .Failed }
-    let all: bool = children.all { child => child != .Pending }
+    let any_succeeded: bool = children.any { child => child is .Some(.Succeeded) }
+    let any_failed: bool = children.any { child => child is .Some(.Failed) }
+    let all: bool = children.all { child => child.is_some() }
     match future.combinator_type {
-        .AllCompleted => if all { .Succeeded } else { .Pending },
-        .FirstSucceededOrAllFailed => if any_succeeded { .Succeeded } else if all { .Failed } else { .Pending },
-        .AllSucceededOrFirstFailed => if any_failed { .Failed } else if all { .Succeeded } else { .Pending },
-        _ => if any_succeeded || any_failed { .Succeeded } else { .Pending },
+        .AllCompleted => if all { .Some(.Succeeded) } else { .None },
+        .FirstSucceededOrAllFailed => if any_succeeded { .Some(.Succeeded) } else if all { .Some(.Failed) } else { .None },
+        .AllSucceededOrFirstFailed => if any_failed { .Some(.Failed) } else if all { .Some(.Succeeded) } else { .None },
+        _ => if any_succeeded || any_failed { .Some(.Succeeded) } else { .None },
     }
 }
 

@@ -207,8 +207,6 @@ pub enum Value {
     InvocationId(str)
 }
 
-pub fn Value.is_failure(value: Value) -> bool { value is .Failure(_) }
-
 @derive(Eq, Show)
 pub enum NonEmptyValue {
     Success(Vec<u8>)

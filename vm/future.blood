@@ -1,13 +1,12 @@
 /// Futures: trees of results the SDK awaits, and what it takes to resolve them.
 ///
-/// Resolving is a pure function of the tree and of what each handle knows, so the model checker
-/// can compare it with the definition of each combinator over every small tree
-/// (`models/future_tests.blood`).
+/// Resolving is a pure function of the tree and of what arrived when, in one pass over the tree.
+/// `models/future_tests.blood` compares it with what each combinator means, over every small tree.
 ///
 /// The VM reads results without consuming them, while the SDK consumes one as it takes it. Which
 /// result resolves which combinator is therefore the SDK's to decide, one step at a time, and
 /// the order in which it sees parts of the tree complete is visible to user code. That is why a
-/// completed part of the tree interrupts the resolution of everything around it.
+/// part of the tree that is decided interrupts the await of everything around it.
 namespace restate;
 
 /// How a future of several children resolves.
@@ -84,84 +83,92 @@ priv fn collect_handles(future: UnresolvedFuture, mut found: Vec<NotificationHan
     }
 }
 
-@derive(Copy, Eq, Show, Hash, Ord)
-pub enum Outcome { Pending, Succeeded, Failed }
+@derive(Copy, Eq, Show)
+pub enum Outcome { Succeeded, Failed }
 
-pub fn Outcome.is_completed(outcome: Outcome) -> bool { outcome != .Pending }
+pub fn Value.outcome(value: Value) -> Outcome { if value is .Failure(_) { .Failed } else { .Succeeded } }
 
-/// What is known of the results.
-pub trait Outcomes {
-    fn now(known: Self, handle: NotificationHandle) -> Outcome;
-    /// Once every run proposed gets its ack. When acks arrive isn't deterministic: this must
-    /// never decide what user code sees, only what the runtime is told.
-    fn after_acks(known: Self, handle: NotificationHandle) -> Outcome;
+/// Whether one child that ends so decides the combination by itself, whatever the others do.
+priv fn is_decided_by(combinator: Combinator, outcome: Outcome) -> bool {
+    match combinator {
+        .FirstCompleted | .Unknown => true,
+        .AllCompleted => false,
+        .FirstSucceededOrAllFailed => outcome == .Succeeded,
+        .AllSucceededOrFirstFailed => outcome == .Failed,
+    }
 }
 
-/// What resolving a future came to.
-@derive(Eq)
-pub enum Resolution {
-    Completed(Outcome)
-    /// A part of the tree completed, enough for the SDK to act, before the rest was looked at.
-    Interrupted
-    /// Nothing for the SDK to do. `remaining` is the tree without what completed.
-    Waiting { remaining: UnresolvedFuture, after_acks: Outcome }
+/// How the combination ends when all its children did and none decided. A race never does: only
+/// one without children gets here.
+priv fn undecided(combinator: Combinator) -> Option<Outcome> {
+    match combinator {
+        .FirstCompleted | .Unknown => .None,
+        .AllCompleted | .AllSucceededOrFirstFailed => .Some(.Succeeded),
+        .FirstSucceededOrAllFailed => .Some(.Failed),
+    }
 }
 
-pub fn UnresolvedFuture.resolve<K: Outcomes>(future: UnresolvedFuture, known: K) -> Resolution {
+/// What the deliveries there are make of a future.
+@derive(Copy, Eq, Show)
+pub enum Outlook {
+    Waits
+    /// With the delivery `at`.
+    Completes { at: u64, outcome: Outcome }
+    /// Some part is decided with the delivery `at`: enough for the SDK to act.
+    Interrupts { at: u64 }
+}
+
+pub fn Results.outlook(results: Results, future: UnresolvedFuture) -> Outlook {
+    match future {
+        .Single(handle) => match results.arrival(handle) { .Some((at, outcome)) => .Completes { at, outcome }, .None => .Waits },
+        .Combined { combinator, children } => {
+            let interrupted: Option<u64> = .None
+            let last: u64 = results.seen
+            let all: bool = true
+            for child in children {
+                match results.outlook(child) {
+                    .Waits => all = false,
+                    .Completes { at, outcome } if !is_decided_by(combinator, outcome) => last = later(last, at),
+                    .Completes { at, .. } | .Interrupts { at } => if at < (interrupted ?? at + 1) { interrupted = .Some(at) },
+                }
+            }
+            if interrupted is .Some(at) { return .Interrupts { at } }
+            if all && undecided(combinator) is .Some(outcome) { .Completes { at: last, outcome } } else { .Waits }
+        },
+    }
+}
+
+/// The tree without what completed, once everything was looked at; `.None` when that is all of it.
+pub fn Results.remaining(results: Results, future: UnresolvedFuture) -> Option<UnresolvedFuture> {
+    match future {
+        .Single(handle) => if results.arrival(handle).is_none() { .Some(.Single(handle)) } else { .None },
+        .Combined { combinator, children } => {
+            let kept: Vec<UnresolvedFuture> = []
+            for child in children { if results.remaining(child) is .Some(rest) { kept.push(rest.clone()) } }
+            if kept.is_empty() && undecided(combinator).is_some() { return .None }
+            .Some(.Combined { combinator, children: kept })
+        },
+    }
+}
+
+/// How the future ends if every run proposed gets its ack and nothing else comes. When acks arrive
+/// isn't deterministic: this must never decide what user code sees, only what the runtime is told.
+pub fn Results.after_acks(results: Results, future: UnresolvedFuture) -> Option<Outcome> {
     match future {
         .Single(handle) => {
-            let now: Outcome = Outcomes.now(known, handle)
-            if now.is_completed() { return .Completed(now) }
-            .Waiting { remaining: .Single(handle), after_acks: Outcomes.after_acks(known, handle) }
+            let .Some(.Completion(id)) = results.ids.get_view(handle) else { return .None }
+            let .Some(value) = results.unacked.get_view(id) else { return .None }
+            .Some(value.outcome())
         },
-        .Combined { combinator: .FirstCompleted | .Unknown, children } => resolve_race(future, children, known),
-        .Combined { combinator, children } => resolve_all(combinator, children, known),
+        .Combined { combinator, children } => {
+            let all: bool = true
+            for child in children {
+                let .Some(outcome) = results.after_acks(child) else { all = false; continue }
+                if !is_decided_by(combinator, outcome) { continue }
+                // A race that is won is a success, whoever won it.
+                return .Some(match combinator { .FirstCompleted | .Unknown => .Succeeded, _ => outcome })
+            }
+            if all { undecided(combinator) } else { .None }
+        },
     }
-}
-
-/// Any child that completes is something for the SDK to act on.
-priv fn resolve_race<K: Outcomes>(future: UnresolvedFuture, children: Vec<UnresolvedFuture>, known: K) -> Resolution {
-    let combinator: Combinator = if future is .Combined { combinator, .. } { combinator } else { .Unknown }
-    let kept: Vec<UnresolvedFuture> = []
-    let after_acks: Outcome = .Pending
-    for child in children {
-        match child.resolve(known) {
-            .Completed(_) | .Interrupted => return .Interrupted,
-            .Waiting { remaining, after_acks: child_after } => {
-                if child_after.is_completed() { after_acks = .Succeeded }
-                kept.push(remaining.clone())
-            },
-        }
-    }
-    .Waiting { remaining: .Combined { combinator, children: kept }, after_acks }
-}
-
-/// The combinators that may wait for all their children: the ones that completed are dropped,
-/// unless one decides the outcome by itself.
-priv fn resolve_all<K: Outcomes>(combinator: Combinator, children: Vec<UnresolvedFuture>, known: K) -> Resolution {
-    // The outcome of a child that decides, if any, and the outcome when no child does.
-    let decisive: Outcome = match combinator {
-        .FirstSucceededOrAllFailed => .Succeeded,
-        .AllSucceededOrFirstFailed => .Failed,
-        _ => .Pending,
-    }
-    let otherwise: Outcome = if combinator is .FirstSucceededOrAllFailed { .Failed } else { .Succeeded }
-
-    let kept: Vec<UnresolvedFuture> = []
-    let any_decides_after_acks: bool = false
-    let all_complete_after_acks: bool = true
-    for child in children {
-        match child.resolve(known) {
-            .Interrupted => return .Interrupted,
-            .Completed(outcome) => if outcome == decisive { return .Interrupted },
-            .Waiting { remaining, after_acks } => {
-                if after_acks == .Pending { all_complete_after_acks = false }
-                else if after_acks == decisive { any_decides_after_acks = true }
-                kept.push(remaining.clone())
-            },
-        }
-    }
-    if kept.is_empty() { return .Completed(otherwise) }
-    let after_acks: Outcome = if any_decides_after_acks { decisive } else if all_complete_after_acks { otherwise } else { .Pending }
-    .Waiting { remaining: .Combined { combinator, children: kept }, after_acks }
 }

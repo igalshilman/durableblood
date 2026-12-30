@@ -35,8 +35,8 @@ pub enum Fault {
 
     // Replay
     JournalExhausted { expected: MessageType }
-    CommandTypeMismatch { index: i64, recorded: MessageType, issued: MessageType }
-    CommandMismatch { index: i64, ty: MessageType, diff: str }
+    CommandTypeMismatch { index: u32, recorded: MessageType, issued: MessageType }
+    CommandMismatch { index: u32, ty: MessageType, diff: str }
     AwaitNotReplayable { awaited: Vec<str> }
     EphemeralCommandDuringReplay
 
@@ -178,7 +178,7 @@ pub struct Error {
 
 pub fn Error.new(code: u16, move message: str) -> Error { Error { code, message } }
 
-pub fn Error.from_fault(fault: Fault) -> Error { Error { code: fault.code(), message: "$fault" } }
+pub fn Error.of(fault: Fault) -> Error { Error { code: fault.code(), message: "$fault" } }
 
 /// The same error, about `command`.
 pub fn Error.about(move error: Error, move command: CommandMetadata) -> Error {

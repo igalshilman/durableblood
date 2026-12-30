@@ -1,320 +1,258 @@
 /// What replay compares of each command, and how it tells the user what differs.
 namespace restate;
 
+/// In what a command differs from the one recorded in its place.
+pub struct Difference {
+    /// Whether the bytes user code serialized may differ.
+    priv ignore_payload: bool,
+    priv found: bool = false,
+    /// A line for each field that differs.
+    priv text: str = "",
+}
+
+pub fn Difference.field<T: FieldText + std.Eq>(mut d: Difference, name: str, recorded: T, issued: T) {
+    if recorded == issued { return }
+    d.found = true
+    d.text.push("\n   $name: ${FieldText.text(recorded)} != ${FieldText.text(issued)}")
+}
+
+/// A field with bytes of user code. That there are some, and not a failure, has to be the same even
+/// when the bytes needn't.
+pub fn Difference.payload<T: FieldText + Payload + std.Eq>(mut d: Difference, name: str, recorded: T, issued: T) {
+    let found_before: bool = d.found
+    d.field(name, recorded, issued)
+    if d.ignore_payload && Payload.is_bytes(recorded) && Payload.is_bytes(issued) { d.found = found_before }
+}
+
+/// A field whose difference isn't told.
+pub fn Difference.unnamed(mut d: Difference, is_same: bool) { if !is_same { d.found = true } }
+
 impl Command for restate.pb.InputCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(_recorded: Self, _issued: Self, _ignore_payload: bool) -> bool {
-        true
-    }
-    fn describe_difference(_recorded: Self, _issued: Self, mut _out: str) {}
+    /// The runtime made it: the handler only asks for it.
+    fn compare(_recorded: Self, _issued: Self, mut _d: Difference) {}
 }
 
 impl Command for restate.pb.OutputCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.name == issued.name
-            && (recorded.result == issued.result || (recorded.result is .Some(.Value(_)) && issued.result is .Some(.Value(_))))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        if recorded.result != issued.result { difference(mut out, "result", output_text(recorded.result), output_text(issued.result)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.payload("result", recorded.result, issued.result)
     }
 }
 
 impl Command for restate.pb.GetLazyStateCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        bytes_difference(mut out, "key", recorded.key, issued.key)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
-    }
-}
-
-impl Command for restate.pb.SetStateCommandMessage {
-    fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.name == issued.name
-            && recorded.key == issued.key
-            && (recorded.value == issued.value || (recorded.value is .Some(_) && issued.value is .Some(_)))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        bytes_difference(mut out, "key", recorded.key, issued.key)
-        if recorded.value != issued.value { difference(mut out, "value", optional_value_text(recorded.value), optional_value_text(issued.value)) }
-    }
-}
-
-impl Command for restate.pb.ClearStateCommandMessage {
-    fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        bytes_difference(mut out, "key", recorded.key, issued.key)
-    }
-}
-
-impl Command for restate.pb.ClearAllStateCommandMessage {
-    fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(_recorded: Self, _issued: Self, mut _out: str) {}
 }
 
 impl Command for restate.pb.GetLazyStateKeysCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
 impl Command for restate.pb.GetEagerStateCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.name == issued.name
-            && recorded.key == issued.key
-            && (recorded.result == issued.result || (recorded.result is .Some(.Value(_)) && issued.result is .Some(.Value(_))))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        bytes_difference(mut out, "key", recorded.key, issued.key)
-        if recorded.result != issued.result { difference(mut out, "result", eager_state_text(recorded.result), eager_state_text(issued.result)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        // The result is the journal's to tell.
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
     }
 }
 
 impl Command for restate.pb.GetEagerStateKeysCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
     }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        if recorded.value != issued.value { difference(mut out, "value", state_keys_text(recorded.value), state_keys_text(issued.value)) }
+}
+
+impl Command for restate.pb.SetStateCommandMessage {
+    fn name(m: Self) -> str { m.name.clone() }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+        d.payload("value", recorded.value, issued.value)
+    }
+}
+
+impl Command for restate.pb.ClearStateCommandMessage {
+    fn name(m: Self) -> str { m.name.clone() }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+    }
+}
+
+impl Command for restate.pb.ClearAllStateCommandMessage {
+    fn name(m: Self) -> str { m.name.clone() }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
     }
 }
 
 impl Command for restate.pb.GetPromiseCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "key", recorded.key, issued.key)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
 impl Command for restate.pb.PeekPromiseCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "key", recorded.key, issued.key)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
 impl Command for restate.pb.CompletePromiseCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.name == issued.name
-            && recorded.key == issued.key
-            && recorded.result_completion_id == issued.result_completion_id
-            && (recorded.completion == issued.completion || (recorded.completion is .Some(.CompletionValue(_)) && issued.completion is .Some(.CompletionValue(_))))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "key", recorded.key, issued.key)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
-        if recorded.completion != issued.completion { difference(mut out, "completion", completion_text(recorded.completion), completion_text(issued.completion)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("key", recorded.key, issued.key)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+        d.payload("completion", recorded.completion, issued.completion)
     }
 }
 
 impl Command for restate.pb.SleepCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
         // The wake up time depends on when the handler ran.
-        recorded.name == issued.name
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "name", recorded.name, issued.name)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+        d.field("name", recorded.name, issued.name)
     }
 }
 
 impl Command for restate.pb.CallCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        recorded.service_name == issued.service_name
-            && recorded.handler_name == issued.handler_name
-            && (ignore_payload || recorded.parameter == issued.parameter)
-            && recorded.headers == issued.headers
-            && recorded.key == issued.key
-            && recorded.idempotency_key == issued.idempotency_key
-            && recorded.r#scope == issued.r#scope
-            && recorded.limit_key == issued.limit_key
-            && recorded.affinity == issued.affinity
-            && recorded.invocation_id_notification_idx == issued.invocation_id_notification_idx
-            && recorded.result_completion_id == issued.result_completion_id
-            && recorded.name == issued.name
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "service_name", recorded.service_name, issued.service_name)
-        text_difference(mut out, "handler_name", recorded.handler_name, issued.handler_name)
-        bytes_difference(mut out, "parameter", recorded.parameter, issued.parameter)
-        text_difference(mut out, "key", recorded.key, issued.key)
-        if recorded.headers != issued.headers { difference(mut out, "headers", headers_text(recorded.headers), headers_text(issued.headers)) }
-        text_difference(mut out, "name", recorded.name, issued.name)
-        option_difference(mut out, "idempotency_key", recorded.idempotency_key, issued.idempotency_key)
-        option_difference(mut out, "scope", recorded.r#scope, issued.r#scope)
-        option_difference(mut out, "limit_key", recorded.limit_key, issued.limit_key)
-        if recorded.affinity != issued.affinity { difference(mut out, "affinity", affinity_text(recorded.affinity), affinity_text(issued.affinity)) }
-        number_difference(mut out, "invocation_id_notification_idx", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.field("service_name", recorded.service_name, issued.service_name)
+        d.field("handler_name", recorded.handler_name, issued.handler_name)
+        d.payload("parameter", recorded.parameter, issued.parameter)
+        d.field("key", recorded.key, issued.key)
+        d.field("headers", recorded.headers, issued.headers)
+        d.field("name", recorded.name, issued.name)
+        d.field("idempotency_key", recorded.idempotency_key, issued.idempotency_key)
+        d.field("scope", recorded.r#scope, issued.r#scope)
+        d.field("limit_key", recorded.limit_key, issued.limit_key)
+        d.field("affinity", recorded.affinity, issued.affinity)
+        d.field("invocation_id_notification_idx", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
 impl Command for restate.pb.OneWayCallCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        recorded.service_name == issued.service_name
-            && recorded.handler_name == issued.handler_name
-            && (ignore_payload || recorded.parameter == issued.parameter)
-            && recorded.headers == issued.headers
-            && recorded.key == issued.key
-            && recorded.idempotency_key == issued.idempotency_key
-            && recorded.r#scope == issued.r#scope
-            && recorded.limit_key == issued.limit_key
-            && recorded.affinity == issued.affinity
-            && recorded.invocation_id_notification_idx == issued.invocation_id_notification_idx
-            // The invoke time depends on when the handler ran.
-            && recorded.name == issued.name
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "service_name", recorded.service_name, issued.service_name)
-        text_difference(mut out, "handler_name", recorded.handler_name, issued.handler_name)
-        bytes_difference(mut out, "parameter", recorded.parameter, issued.parameter)
-        text_difference(mut out, "key", recorded.key, issued.key)
-        if recorded.headers != issued.headers { difference(mut out, "headers", headers_text(recorded.headers), headers_text(issued.headers)) }
-        text_difference(mut out, "name", recorded.name, issued.name)
-        option_difference(mut out, "idempotency_key", recorded.idempotency_key, issued.idempotency_key)
-        option_difference(mut out, "scope", recorded.r#scope, issued.r#scope)
-        option_difference(mut out, "limit_key", recorded.limit_key, issued.limit_key)
-        if recorded.affinity != issued.affinity { difference(mut out, "affinity", affinity_text(recorded.affinity), affinity_text(issued.affinity)) }
-        number_difference(mut out, "invocation_id_notification_idx", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        // The invoke time depends on when the handler ran.
+        d.field("service_name", recorded.service_name, issued.service_name)
+        d.field("handler_name", recorded.handler_name, issued.handler_name)
+        d.payload("parameter", recorded.parameter, issued.parameter)
+        d.field("key", recorded.key, issued.key)
+        d.field("headers", recorded.headers, issued.headers)
+        d.field("name", recorded.name, issued.name)
+        d.field("idempotency_key", recorded.idempotency_key, issued.idempotency_key)
+        d.field("scope", recorded.r#scope, issued.r#scope)
+        d.field("limit_key", recorded.limit_key, issued.limit_key)
+        d.field("affinity", recorded.affinity, issued.affinity)
+        d.field("invocation_id_notification_idx", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)
     }
 }
 
 impl Command for restate.pb.SendSignalCommandMessage {
     fn name(m: Self) -> str { m.entry_name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.entry_name == issued.entry_name
-            && recorded.target_invocation_id == issued.target_invocation_id
-            && recorded.signal_id == issued.signal_id
-            && (recorded.result == issued.result || (recorded.result is .Some(.Value(_)) && issued.result is .Some(.Value(_))))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "target_invocation_id", recorded.target_invocation_id, issued.target_invocation_id)
-        if recorded.signal_id != issued.signal_id { difference(mut out, "signal_id", signal_id_text(recorded.signal_id), signal_id_text(issued.signal_id)) }
-        if recorded.result != issued.result { difference(mut out, "result", signal_result_text(recorded.result), signal_result_text(issued.result)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.entry_name == issued.entry_name)
+        d.field("target_invocation_id", recorded.target_invocation_id, issued.target_invocation_id)
+        d.field("signal_id", recorded.signal_id, issued.signal_id)
+        d.payload("result", recorded.result, issued.result)
     }
 }
 
 impl Command for restate.pb.RunCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "name", recorded.name, issued.name)
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.field("name", recorded.name, issued.name)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
 impl Command for restate.pb.AttachInvocationCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
-        if recorded.target != issued.target { difference(mut out, "target", attach_target_text(recorded.target), attach_target_text(issued.target)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+        d.field("target", recorded.target, issued.target)
     }
 }
 
 impl Command for restate.pb.GetInvocationOutputCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, _ignore_payload: bool) -> bool {
-        recorded == issued
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        number_difference(mut out, "result_completion_id", recorded.result_completion_id, issued.result_completion_id)
-        if recorded.target != issued.target { difference(mut out, "target", output_target_text(recorded.target), output_target_text(issued.target)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
+        d.field("target", recorded.target, issued.target)
     }
 }
 
 impl Command for restate.pb.CompleteAwakeableCommandMessage {
     fn name(m: Self) -> str { m.name.clone() }
-    fn matches(recorded: Self, issued: Self, ignore_payload: bool) -> bool {
-        if !ignore_payload { return recorded == issued }
-        recorded.name == issued.name
-            && recorded.awakeable_id == issued.awakeable_id
-            && (recorded.result == issued.result || (recorded.result is .Some(.Value(_)) && issued.result is .Some(.Value(_))))
-    }
-    fn describe_difference(recorded: Self, issued: Self, mut out: str) {
-        text_difference(mut out, "awakeable_id", recorded.awakeable_id, issued.awakeable_id)
-        if recorded.result != issued.result { difference(mut out, "result", awakeable_result_text(recorded.result), awakeable_result_text(issued.result)) }
+    fn compare(recorded: Self, issued: Self, mut d: Difference) {
+        d.unnamed(recorded.name == issued.name)
+        d.field("awakeable_id", recorded.awakeable_id, issued.awakeable_id)
+        d.payload("result", recorded.result, issued.result)
     }
 }
 
-// --- Lines of a difference
+// --- Fields as text
 
-priv fn difference(mut out: str, field: str, recorded: str, issued: str) {
-    out.push("\n   $field: $recorded != $issued")
+/// A field, as an error shows it.
+priv trait FieldText { fn text(v: Self) -> str; }
+
+/// A field that may hold the bytes user code serialized.
+priv trait Payload { fn is_bytes(v: Self) -> bool; }
+
+impl<T: FieldText> FieldText for Option<T> {
+    fn text(v: Self) -> str { match v { .Some(given) => FieldText.text(given), .None => "<empty>" } }
+}
+impl<T: Payload> Payload for Option<T> {
+    fn is_bytes(v: Self) -> bool { v is .Some(given) && Payload.is_bytes(given) }
 }
 
-priv fn text_difference(mut out: str, field: str, recorded: str, issued: str) {
-    if recorded != issued { difference(mut out, field, recorded, issued) }
+impl FieldText for str { fn text(v: Self) -> str { v.clone() } }
+impl FieldText for u32 { fn text(v: Self) -> str { "$v" } }
+
+/// Bytes in quotes, when they are text.
+priv fn quoted(bytes: [u8]) -> Option<str> {
+    if bytes.is_valid_utf8() { .Some("'${std.text.from_utf8_lossy(bytes)}'") } else { .None }
 }
 
-priv fn number_difference(mut out: str, field: str, recorded: u32, issued: u32) {
-    if recorded != issued { difference(mut out, field, "$recorded", "$issued") }
+/// Quoted, or a list of numbers.
+impl FieldText for Vec<u8> {
+    fn text(v: Self) -> str { quoted(v.view_of()) ?? "[${std.text.join(v.map { byte => "$byte" }, ", ")}]" }
 }
+impl Payload for Vec<u8> { fn is_bytes(_v: Self) -> bool { true } }
 
-priv fn option_difference(mut out: str, field: str, recorded: Option<str>, issued: Option<str>) {
-    if recorded != issued { difference(mut out, field, recorded.clone() ?? "<empty>", issued.clone() ?? "<empty>") }
+/// Quoted, or a byte string literal.
+impl FieldText for restate.pb.Value {
+    fn text(v: Self) -> str { quoted(v.content.view_of()) ?? byte_literal(v.content) }
 }
+impl Payload for restate.pb.Value { fn is_bytes(_v: Self) -> bool { true } }
 
-priv fn bytes_difference(mut out: str, field: str, recorded: Vec<u8>, issued: Vec<u8>) {
-    if recorded != issued { difference(mut out, field, bytes_text(recorded.view_of()), bytes_text(issued.view_of())) }
-}
-
-/// Quoted when it is text, a list of numbers otherwise.
-priv fn bytes_text(bytes: [u8]) -> str {
-    if bytes.is_valid_utf8() { return "'${std.text.from_utf8_lossy(bytes)}'" }
-    let out: str = "["
-    for i in 0..bytes.len() {
-        if i > 0 { out.push(", ") }
-        out.push_u64(bytes[i].to_u64())
-    }
-    out.push("]")
-    out
-}
-
-/// Quoted when it is text, a byte string literal otherwise.
-priv fn value_text(value: restate.pb.Value) -> str {
-    let bytes: [u8] = value.content.view_of()
-    if bytes.is_valid_utf8() { return "'${std.text.from_utf8_lossy(bytes)}'" }
+priv fn byte_literal(bytes: Vec<u8>) -> str {
     let out: str = "b\""
-    for i in 0..bytes.len() {
-        let byte: u8 = bytes[i]
+    for byte in bytes {
         if byte == '\n' { out.push("\\n") }
         else if byte == '\r' { out.push("\\r") }
         else if byte == '\t' { out.push("\\t") }
@@ -327,73 +265,54 @@ priv fn value_text(value: restate.pb.Value) -> str {
     out
 }
 
-priv fn failure_text(failure: restate.pb.Failure) -> str { "error [${failure.code}] '${failure.message}'" }
+impl FieldText for restate.pb.Failure { fn text(v: Self) -> str { "error [${v.code}] '${v.message}'" } }
 
-priv fn optional_value_text(value: Option<restate.pb.Value>) -> str {
-    match value { .None => "<empty>", .Some(v) => value_text(v) }
+impl FieldText for restate.pb.OutputCommandMessage_Result {
+    fn text(v: Self) -> str { match v { .Value(value) => FieldText.text(value), .Failure(failure) => FieldText.text(failure) } }
+}
+impl Payload for restate.pb.OutputCommandMessage_Result { fn is_bytes(v: Self) -> bool { v is .Value(_) } }
+
+impl FieldText for restate.pb.CompleteAwakeableCommandMessage_Result {
+    fn text(v: Self) -> str { match v { .Value(value) => FieldText.text(value), .Failure(failure) => FieldText.text(failure) } }
+}
+impl Payload for restate.pb.CompleteAwakeableCommandMessage_Result { fn is_bytes(v: Self) -> bool { v is .Value(_) } }
+
+impl FieldText for restate.pb.CompletePromiseCommandMessage_Completion {
+    fn text(v: Self) -> str { match v { .CompletionValue(value) => FieldText.text(value), .CompletionFailure(failure) => FieldText.text(failure) } }
+}
+impl Payload for restate.pb.CompletePromiseCommandMessage_Completion { fn is_bytes(v: Self) -> bool { v is .CompletionValue(_) } }
+
+impl FieldText for restate.pb.SendSignalCommandMessage_Result {
+    fn text(v: Self) -> str { match v { .Void(_) => "void", .Value(value) => FieldText.text(value), .Failure(failure) => FieldText.text(failure) } }
+}
+impl Payload for restate.pb.SendSignalCommandMessage_Result { fn is_bytes(v: Self) -> bool { v is .Value(_) } }
+
+impl FieldText for restate.pb.SendSignalCommandMessage_SignalId {
+    fn text(v: Self) -> str { match v { .Idx(id) => "$id", .Name(name) => name.clone() } }
 }
 
-priv fn output_text(result: Option<restate.pb.OutputCommandMessage_Result>) -> str {
-    match result { .None => "<empty>", .Some(.Value(v)) => value_text(v), .Some(.Failure(f)) => failure_text(f) }
+impl FieldText for restate.pb.AttachInvocationCommandMessage_Target {
+    fn text(v: Self) -> str {
+        match v { .InvocationId(id) => id.clone(), .IdempotentRequestTarget(_) => "IdempotentRequestTarget", .WorkflowTarget(_) => "WorkflowTarget" }
+    }
 }
-
-priv fn eager_state_text(result: Option<restate.pb.GetEagerStateCommandMessage_Result>) -> str {
-    match result { .None => "<empty>", .Some(.Void(_)) => "void", .Some(.Value(v)) => value_text(v) }
-}
-
-priv fn completion_text(completion: Option<restate.pb.CompletePromiseCommandMessage_Completion>) -> str {
-    match completion { .None => "<empty>", .Some(.CompletionValue(v)) => value_text(v), .Some(.CompletionFailure(f)) => failure_text(f) }
-}
-
-priv fn signal_result_text(result: Option<restate.pb.SendSignalCommandMessage_Result>) -> str {
-    match result { .None => "<empty>", .Some(.Void(_)) => "void", .Some(.Value(v)) => value_text(v), .Some(.Failure(f)) => failure_text(f) }
-}
-
-priv fn awakeable_result_text(result: Option<restate.pb.CompleteAwakeableCommandMessage_Result>) -> str {
-    match result { .None => "<empty>", .Some(.Value(v)) => value_text(v), .Some(.Failure(f)) => failure_text(f) }
-}
-
-priv fn signal_id_text(id: Option<restate.pb.SendSignalCommandMessage_SignalId>) -> str {
-    match id { .None => "<empty>", .Some(.Idx(idx)) => "$idx", .Some(.Name(name)) => name.clone() }
-}
-
-priv fn attach_target_text(target: Option<restate.pb.AttachInvocationCommandMessage_Target>) -> str {
-    match target {
-        .None => "<empty>",
-        .Some(.InvocationId(id)) => id.clone(),
-        .Some(.IdempotentRequestTarget(_)) => "IdempotentRequestTarget",
-        .Some(.WorkflowTarget(_)) => "WorkflowTarget",
+impl FieldText for restate.pb.GetInvocationOutputCommandMessage_Target {
+    fn text(v: Self) -> str {
+        match v { .InvocationId(id) => id.clone(), .IdempotentRequestTarget(_) => "IdempotentRequestTarget", .WorkflowTarget(_) => "WorkflowTarget" }
     }
 }
 
-priv fn output_target_text(target: Option<restate.pb.GetInvocationOutputCommandMessage_Target>) -> str {
-    match target {
-        .None => "<empty>",
-        .Some(.InvocationId(id)) => id.clone(),
-        .Some(.IdempotentRequestTarget(_)) => "IdempotentRequestTarget",
-        .Some(.WorkflowTarget(_)) => "WorkflowTarget",
+impl FieldText for restate.pb.DeploymentAffinity {
+    fn text(v: Self) -> str {
+        match v {
+            .None => "DEPLOYMENT_AFFINITY_NONE",
+            .Preferred => "DEPLOYMENT_AFFINITY_PREFERRED",
+            .Required => "DEPLOYMENT_AFFINITY_REQUIRED",
+            .Unknown(n) => "<unknown $n>",
+        }
     }
 }
 
-priv fn affinity_text(affinity: restate.pb.DeploymentAffinity) -> str {
-    match affinity {
-        .None => "DEPLOYMENT_AFFINITY_NONE",
-        .Preferred => "DEPLOYMENT_AFFINITY_PREFERRED",
-        .Required => "DEPLOYMENT_AFFINITY_REQUIRED",
-        .Unknown(n) => "<unknown $n>",
-    }
-}
-
-priv fn headers_text(headers: Vec<restate.pb.Header>) -> str {
-    std.text.join(headers.map { h => "${h.key}: ${h.value}" }, ", ")
-}
-
-priv fn state_keys_text(keys: Option<restate.pb.StateKeys>) -> str {
-    match keys {
-        .None => "<empty>",
-        .Some(list) => {
-            let quoted: Vec<str> = list.keys.map { key => "'${std.text.from_utf8_lossy(key.view_of())}'" }
-            "[${std.text.join(quoted, ", ")}]"
-        },
-    }
+impl FieldText for Vec<restate.pb.Header> {
+    fn text(v: Self) -> str { std.text.join(v.map { h => "${h.key}: ${h.value}" }, ", ") }
 }

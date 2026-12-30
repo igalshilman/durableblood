@@ -1,102 +1,145 @@
-/// Resolving futures, against what the combinators mean, over every tree up to two levels deep and
-/// everything that can be known of its results.
+/// Resolving futures, against what the combinators mean: over every tree up to two levels deep, and
+/// every way its results can arrive.
 namespace restate;
 
-/// What is known of a handle. The last two are of runs whose ack is on the way.
+/// What becomes of a handle. The last two are of runs whose ack is on the way.
 @derive(Copy, Eq, Show)
-priv enum Known { Pending, Succeeded, Failed, AckedSuccess, AckedFailure }
+priv enum Fate { Pending, Succeeded, Failed, AckedSuccess, AckedFailure }
 
-priv const EVERY_KNOWN: [Known; 5] = [.Pending, .Succeeded, .Failed, .AckedSuccess, .AckedFailure]
+priv const EVERY_FATE: [Fate; 5] = [.Pending, .Succeeded, .Failed, .AckedSuccess, .AckedFailure]
 
-/// What is known of handles 0, 1 and 2.
-@derive(Copy)
-priv struct Knowledge { priv known: [Known; 3] }
-
-priv fn now_of(known: Known) -> Outcome { match known { .Succeeded => .Succeeded, .Failed => .Failed, _ => .Pending } }
-priv fn later_of(known: Known) -> Outcome { match known { .AckedSuccess => .Succeeded, .AckedFailure => .Failed, _ => .Pending } }
-
-impl Outcomes for Knowledge {
-    fn now(known: Self, handle: NotificationHandle) -> Outcome { now_of(known.known[handle.raw.to_u64()]) }
-    fn after_acks(known: Self, handle: NotificationHandle) -> Outcome { later_of(known.known[handle.raw.to_u64()]) }
+/// Of handles 17, 18 and 19: what becomes of them, and with which delivery, 0 for none.
+@derive(Copy, Show)
+priv struct Timeline {
+    priv fates: [Fate; 3],
+    priv at: [u64; 3],
+    priv arrived: u64,
+    /// How many deliveries earlier awaits looked at.
+    priv seen: u64 = 0,
 }
 
-priv fn acked(world: Knowledge) -> Knowledge {
-    let w: Knowledge = world
+/// How the handle ended with the first `by` deliveries.
+priv fn ended(world: Timeline, handle: NotificationHandle, by: u64) -> Option<Outcome> {
+    let i: u64 = handle.raw.to_u64() - 17
+    if world.at[i] == 0 || world.at[i] > by { return .None }
+    .Some(if world.fates[i] is .Succeeded | .AckedSuccess { .Succeeded } else { .Failed })
+}
+
+/// The timeline in which every ack arrives, after the rest.
+priv fn acked(world: Timeline) -> Timeline {
+    let next: Timeline = world
     for i in 0..3 {
-        if w.known[i] == .AckedSuccess { w.known[i] = .Succeeded }
-        if w.known[i] == .AckedFailure { w.known[i] = .Failed }
+        if next.fates[i] is .AckedSuccess | .AckedFailure { next.arrived += 1; next.at[i] = next.arrived }
     }
-    w
+    next
 }
 
-/// The definition: what a future is worth with the results there are now. Of a race that has more
+priv fn results_of(world: Timeline) -> Results {
+    let results = Results.new(.Queued)
+    for i in 1..4 { let _ = results.new_handle(.Completion(i.to_u32())) }
+    let failure: Value = .Failure(TerminalFailure { code: 500, message: "" })
+    for now in 1..world.arrived + 1 {
+        for i in 0..3 {
+            if world.at[i] == now { results.deliver(.Completion(i.to_u32() + 1), if world.fates[i] is .Succeeded { .Void } else { failure.clone() }) }
+        }
+    }
+    for i in 0..3 {
+        if world.fates[i] is .AckedSuccess | .AckedFailure {
+            results.hold_until_acked(i.to_u32() + 1, if world.fates[i] is .AckedSuccess { .Void } else { failure.clone() })
+        }
+    }
+    results.seen = world.seen
+    results
+}
+
+/// The definition: what a future is worth with the first `by` deliveries. Of a race that has more
 /// than one winner it picks the first in order, which the SDK is free to do otherwise.
-priv fn meaning(future: UnresolvedFuture, world: Knowledge) -> Outcome {
-    match future {
-        .Single(handle) => Outcomes.now(world, handle),
-        .Combined { combinator, children } => {
-            let succeeded: u64 = 0
-            let failed: u64 = 0
-            let first: Outcome = .Pending
-            for child in children {
-                let outcome: Outcome = meaning(child, world)
-                if outcome == .Succeeded { succeeded += 1 }
-                if outcome == .Failed { failed += 1 }
-                if first == .Pending { first = outcome }
-            }
-            let all: bool = succeeded + failed == children.len()
-            match combinator {
-                .FirstCompleted | .Unknown => first,
-                .AllCompleted => if all { .Succeeded } else { .Pending },
-                .FirstSucceededOrAllFailed => if succeeded > 0 { .Succeeded } else if all { .Failed } else { .Pending },
-                .AllSucceededOrFirstFailed => if failed > 0 { .Failed } else if all { .Succeeded } else { .Pending },
-            }
-        },
+priv fn meaning(future: UnresolvedFuture, world: Timeline, by: u64) -> Option<Outcome> {
+    if future is .Single(handle) { return ended(world, handle, by) }
+    let .Combined { combinator, children } = future else { return .None }
+    let succeeded: u64 = 0
+    let failed: u64 = 0
+    let first: Option<Outcome> = .None
+    for child in children {
+        let outcome: Option<Outcome> = meaning(child, world, by)
+        if outcome is .Some(.Succeeded) { succeeded += 1 }
+        if outcome is .Some(.Failed) { failed += 1 }
+        if first.is_none() { first = outcome }
+    }
+    let all: bool = succeeded + failed == children.len()
+    match combinator {
+        .FirstCompleted | .Unknown => first,
+        .AllCompleted => if all { .Some(.Succeeded) } else { .None },
+        .FirstSucceededOrAllFailed => if succeeded > 0 { .Some(.Succeeded) } else if all { .Some(.Failed) } else { .None },
+        .AllSucceededOrFirstFailed => if failed > 0 { .Some(.Failed) } else if all { .Some(.Succeeded) } else { .None },
     }
 }
 
-/// Whether some combinator in the tree completed.
-priv fn any_part_completed(future: UnresolvedFuture, world: Knowledge) -> bool {
-    let .Combined { children, .. } = future else { return false }
-    meaning(future, world).is_completed() || children.any { child => any_part_completed(child, world) }
-}
-
-/// Whether some race in the tree was won. The SDK has to pick the winner among the results of that
-/// moment, or a replay could pick another. That a part which waits for all its children is done
-/// matters to nobody, as long as the whole isn't.
-priv fn any_race_won(future: UnresolvedFuture, world: Knowledge) -> bool {
+/// Whether some combination in the tree was decided by one of its children. The SDK has to act on it
+/// among the results of that moment, or a replay could decide otherwise. That one which waits for
+/// all its children is done matters to nobody, as long as the whole isn't.
+priv fn is_part_decided(future: UnresolvedFuture, world: Timeline, by: u64) -> bool {
     let .Combined { combinator, children } = future else { return false }
-    ((combinator is .FirstCompleted || combinator is .Unknown) && meaning(future, world).is_completed())
-        || children.any { child => any_race_won(child, world) }
-}
-
-/// Whether the leaves of the tree all wait.
-priv fn only_waits(future: UnresolvedFuture, world: Knowledge) -> bool {
-    future.handles().all { handle => Outcomes.now(world, handle) == .Pending }
-}
-
-/// The law `resolve` breaks, if any.
-priv fn broken_by(future: UnresolvedFuture, world: Knowledge) -> Option<str> {
-    let means: Outcome = meaning(future, world)
-    match future.resolve(world) {
-        .Completed(outcome) => if outcome != means { .Some("completes with another outcome") } else { .None },
-        .Interrupted => if !any_part_completed(future, world) { .Some("wakes the SDK for nothing") } else { .None },
-        .Waiting { remaining, after_acks } => {
-            // The one that would leave a handler hanging.
-            if means.is_completed() || any_race_won(future, world) { return .Some("waits for what is there") }
-            if !only_waits(remaining, world) { return .Some("keeps what completed") }
-            if after_acks.is_completed() && future.resolve(acked(world)) is .Waiting { .. } { return .Some("counts on acks in vain") }
-            // Whatever comes next, what remains is worth what the whole is.
-            let changed: bool = false
-            for a in 0..3 { for b in 0..3 {
-                let next: Knowledge = world
-                if now_of(next.known[0]) == .Pending { next.known[0] = EVERY_KNOWN[a] }
-                if now_of(next.known[1]) == .Pending { next.known[1] = EVERY_KNOWN[b] }
-                if meaning(remaining, next) != meaning(future, next) { changed = true }
-            } }
-            if changed { .Some("means something else once simplified") } else { .None }
-        },
+    children.any { child =>
+        let outcome: Option<Outcome> = meaning(child, world, by)
+        is_part_decided(child, world, by) || match combinator {
+            .FirstCompleted | .Unknown => outcome.is_some(),
+            .AllCompleted => false,
+            .FirstSucceededOrAllFailed => outcome is .Some(.Succeeded),
+            .AllSucceededOrFirstFailed => outcome is .Some(.Failed),
+        }
     }
+}
+
+/// Whether the SDK has something to do about the future.
+priv fn wakes(future: UnresolvedFuture, world: Timeline, by: u64) -> bool {
+    meaning(future, world, by).is_some() || is_part_decided(future, world, by)
+}
+
+/// The law `look_for` breaks, if any.
+priv fn broken_by(future: UnresolvedFuture, world: Timeline, move given: Results) -> Option<str> {
+    let results: Results = given
+    let due: Option<u64> = .None
+    for by in world.seen..world.arrived + 1 { if due.is_none() && wakes(future, world, by) { due = .Some(by) } }
+    let remaining: Option<UnresolvedFuture> = results.look_for(future)
+    let .Some(rest) = remaining else {
+        // Too early, and the handler is woken for nothing. Too late, and it sees what the attempt
+        // before didn't.
+        return if due != .Some(results.seen) { .Some("looks at ${results.seen} deliveries instead of $due") } else { .None }
+    }
+    // The one that would leave a handler hanging.
+    if due.is_some() { return .Some("waits for what is there") }
+    if results.seen != world.arrived { return .Some("waits before it looked at everything") }
+    if rest.handles().any({ handle => ended(world, handle, world.arrived).is_some() }) { return .Some("keeps what completed") }
+    if results.after_acks(rest).is_some() && !wakes(future, acked(world), acked(world).arrived) { return .Some("counts on acks in vain") }
+    // Whatever comes next, what remains is worth what the whole is.
+    let changed: bool = false
+    for a in 0..3 { for b in 0..3 {
+        let next: Timeline = world
+        if a > 0 && next.at[0] == 0 { next.arrived += 1; next.at[0] = next.arrived; next.fates[0] = EVERY_FATE[a] }
+        if b > 0 && next.at[1] == 0 { next.arrived += 1; next.at[1] = next.arrived; next.fates[1] = EVERY_FATE[b] }
+        if meaning(rest, next, next.arrived) != meaning(future, next, next.arrived) { changed = true }
+        if wakes(rest, next, next.arrived) != wakes(future, next, next.arrived) { changed = true }
+    } }
+    if changed { .Some("means something else once simplified") } else { .None }
+}
+
+/// Every timeline of the first `handles`: what becomes of each, and in which order it arrives.
+priv fn every_timeline(handles: u64) -> Vec<Timeline> {
+    let out: Vec<Timeline> = []
+    let orders: [[u64; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    let third: u64 = if handles == 3 { 5 } else { 1 }
+    for a in 0..5 { for b in 0..5 { for c in 0..third { for o in 0..6 {
+        let world = Timeline { fates: [EVERY_FATE[a], EVERY_FATE[b], EVERY_FATE[c]], at: [0, 0, 0], arrived: 0 }
+        for i in 0..3 {
+            let who: u64 = orders[o][i]
+            if world.fates[who] is .Succeeded | .Failed { world.arrived += 1; world.at[who] = world.arrived }
+        }
+        // The other orders of the same few arrivals.
+        if out.any({ other => other.fates == world.fates && other.at == world.at }) { continue }
+        for seen in 0..world.arrived + 1 { world.seen = seen; out.push(world) }
+    } } } }
+    out
 }
 
 priv const EVERY_COMBINATOR: [Combinator; 5] = [.FirstCompleted, .AllCompleted, .FirstSucceededOrAllFailed, .AllSucceededOrFirstFailed, .Unknown]
@@ -115,38 +158,58 @@ priv fn combine(children: Vec<UnresolvedFuture>, mut out: Vec<UnresolvedFuture>)
 
 priv fn single(raw: u32) -> UnresolvedFuture { .Single(NotificationHandle { raw }) }
 
-/// The first tree and world that break a law, shown, and how many held.
-priv fn first_broken(trees: Vec<UnresolvedFuture>, handles: u64, mut held: u64) -> Option<str> {
-    let third: u64 = if handles == 3 { 5 } else { 1 }
-    for tree in trees {
-        for a in 0..5 { for b in 0..5 { for c in 0..third {
-            let world = Knowledge { known: [EVERY_KNOWN[a], EVERY_KNOWN[b], EVERY_KNOWN[c]] }
-            if broken_by(tree, world) is .Some(law) {
-                return .Some("$tree $law, given ${EVERY_KNOWN[a]}, ${EVERY_KNOWN[b]}, ${EVERY_KNOWN[c]}")
-            }
+/// The first tree and timeline that break a law, shown, and how many held.
+priv fn first_broken(trees: Vec<UnresolvedFuture>, worlds: Vec<Timeline>, mut held: u64) -> Option<str> {
+    for world in worlds {
+        let results: Results = results_of(world)
+        for tree in trees {
+            if broken_by(tree, world, results.clone()) is .Some(law) { return .Some("$tree $law, given $world") }
             held += 1
-        } } }
+        }
     }
     .None
 }
 
-test "resolving does what the combinators mean, for every tree of two levels" {
-    let leaves: Vec<UnresolvedFuture> = [single(0), single(1)]
+test "awaiting does what the combinators mean, for every tree of two levels" {
+    let leaves: Vec<UnresolvedFuture> = [single(17), single(18)]
     let shallow: Vec<UnresolvedFuture> = leaves.clone()
     combine(leaves, mut shallow)
     let deep: Vec<UnresolvedFuture> = []
     combine(shallow, mut deep)
+    let worlds: Vec<Timeline> = every_timeline(2)
     let held: u64 = 0
-    assert (first_broken(deep, 2, mut held) ?? "nothing breaks") == "nothing breaks"
-    assert held == 25 * 5 * (1 + 37 + 37 * 37)
+    assert (first_broken(deep, worlds, mut held) ?? "nothing breaks") == "nothing breaks"
+    // 9 without arrivals, 12 with one and 4 with two, in both orders; each from every point.
+    assert held == (9 + 12 * 2 + 4 * 2 * 3) * 5 * (1 + 37 + 37 * 37)
 }
 
-test "resolving does what the combinators mean, for every three children" {
+test "awaiting does what the combinators mean, for every three children" {
     let trees: Vec<UnresolvedFuture> = []
-    for c in 0..5 { for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    for c in 0..5 { for x in 17..20 { for y in 17..20 { for z in 17..20 {
         trees.push(.Combined { combinator: EVERY_COMBINATOR[c], children: [single(x.to_u32()), single(y.to_u32()), single(z.to_u32())] })
     } } } }
     let held: u64 = 0
-    assert (first_broken(trees, 3, mut held) ?? "nothing breaks") == "nothing breaks"
-    assert held == 125 * 5 * 27
+    assert (first_broken(trees, every_timeline(3), mut held) ?? "nothing breaks") == "nothing breaks"
+    // Timelines with 0 to 3 arrivals, in every order and from every point.
+    assert held == (27 + 54 * 2 + 36 * 2 * 3 + 8 * 6 * 4) * 5 * 27
+}
+
+/// Resolving the whole tree again for each delivery took minutes for this (sdk-shared-core#122).
+test "an await takes as long as what it awaits, not times what arrived" {
+    let results = Results.new(.Queued)
+    let all: Vec<UnresolvedFuture> = []
+    for i in 1..50_001 {
+        all.push(.Single(results.new_handle(.Completion(i.to_u32()))))
+        results.deliver(.Completion(i.to_u32()), .Void)
+    }
+    let last: UnresolvedFuture = all[all.len() - 1].clone()
+    assert results.look_for(UnresolvedFuture.all_completed([UnresolvedFuture.first_completed([]), last])).is_some()
+    results.seen = 0
+    assert results.look_for(UnresolvedFuture.all_completed(all)).is_none()
+    assert results.seen == 50_000
+    for i in 17..50_017 {
+        let handle = NotificationHandle { raw: i.to_u32() }
+        assert results.look_for(.Single(handle)).is_none()
+        assert results.take(handle) == .Some(.Void)
+    }
 }

@@ -4,42 +4,37 @@
 namespace restate;
 
 priv fn print_vm(vm: CoreVm, mut out: str) {
-    let CoreVm { decoder, cx, phase, children } = vm
-    let Context { options: _, start, journal, input_closed } = cx
-    let Journal { command_index, last_type, last_name, next_completion, next_signal } = journal
-    out.push("$command_index ${last_type.id()} $last_name $next_completion $next_signal $input_closed ${decoder.has_partial_frame()}")
-    // The rest of it is told by the attempt it started.
-    if start is .Some(info) { out.push(" ${info.known_entries} ${info.retry_count_since_last_stored_entry}") }
-    for child in children { out.push(" child ${child.handle} ${child.invocation_id}") }
+    let CoreVm {
+        options: _, decoder, input_closed, start, phase, journal, results, state, runs_to_execute, runs_executing, ephemeral,
+        last_ephemeral, callees,
+    } = vm
+    // What is left in a VM that is done makes no difference.
     match phase {
-        .Idle => out.push("|idle"),
-        .Preflight(preflight) => {
-            let Preflight { received, commands, results, state } = preflight
-            out.push("|preflight $received")
-            print_commands(commands, mut out)
-            print_results(results, mut out)
-            print_state(state, mut out)
-        },
-        .Replaying(replay) => {
-            let Replay { commands, runs, results, state } = replay
-            out.push("|replaying")
-            print_commands(commands, mut out)
-            print_runs(runs, mut out)
-            print_results(results, mut out)
-            print_state(state, mut out)
-        },
-        .Processing(live) => {
-            let Live { on_first_entry, runs, results, state, ephemeral } = live
-            let EphemeralCommands { last_id, commands } = ephemeral
-            out.push("|processing $on_first_entry $last_id")
-            for command in commands { out.push(" ${command.id} ${command.result}") }
-            print_runs(runs, mut out)
-            print_results(results, mut out)
-            print_state(state, mut out)
-        },
-        .Closed => out.push("|closed"),
-        .Failed(error) => out.push("|failed ${error.code} ${error.message}"),
+        .Closed => { out.push("closed $input_closed"); return },
+        .Failed(error) => { out.push("failed $input_closed ${error.code} ${error.message}"); return },
+        .Idle => out.push("idle"),
+        .Preflight => out.push("preflight"),
+        .Replaying => out.push("replaying"),
+        .Processing => out.push("processing"),
     }
+    // The rest of the start is told by the attempt it started.
+    out.push(" $input_closed ${decoder.has_partial_frame()} ${start.known_entries} ${start.retry_count_since_last_stored_entry}")
+    print_journal(journal, mut out)
+    print_results(results, mut out)
+    let EagerState { is_partial, keys } = state
+    out.push(" state $is_partial")
+    keys.for_each { key, kept => out.push(match kept { .Value(value) => " $key=$value", .Nothing => " $key", .Written => " $key=?" }) }
+    runs_to_execute.for_each { handle, _command => out.push(" run $handle") }
+    runs_executing.for_each { handle, _command => out.push(" executing $handle") }
+    out.push(" ephemeral $last_ephemeral")
+    ephemeral.for_each { id, result => out.push(" ${id.raw}=$result") }
+    callees.for_each { handle, id => out.push(" callee $handle=$id") }
+}
+
+priv fn print_journal(journal: Journal, mut out: str) {
+    let Journal { recorded, issued, last, next_completion, next_signal } = journal
+    out.push(" $issued $last $next_completion $next_signal")
+    for i in issued.to_u64()..recorded.len() { print_raw(recorded[i], mut out) }
 }
 
 priv fn print_commands(commands: std.VecDeque<RawMessage<MessageType>>, mut out: str) {
@@ -50,47 +45,10 @@ priv fn print_raw(raw: RawMessage<MessageType>, mut out: str) {
     out.push(" ${raw.header.ty.id()}:${std.enc.hex_str(raw.payload.view_of())}")
 }
 
-priv fn print_runs(runs: Runs, mut out: str) {
-    let Runs { pending } = runs
-    for run in pending { out.push(" run ${run.handle} ${run.is_executing}") }
-}
-
-priv fn print_id(id: NotificationId, mut out: str) {
-    match id {
-        .Completion(n) => out.push(" c$n"),
-        .Signal(n) => out.push(" s$n"),
-        .NamedSignal(name) => out.push(" n$name"),
-    }
-}
-
-/// Maps have no order: ids are looked up one by one instead.
-priv fn print_results(results: AsyncResults, mut out: str) {
-    let AsyncResults { queued, ready, delivery: _, unacked_runs, ids, next_handle } = results
-    out.push(" next $next_handle queued")
-    for i in 0..queued.len() {
-        if queued.get(i) is .Some(notification) { print_id(notification.id, mut out); out.push("${notification.result}") }
-    }
-    out.push(" ids")
-    let found: u64 = 0
-    for raw in 0..next_handle {
-        if ids.get_view(NotificationHandle { raw }) is .Some(id) { out.push(" $raw"); print_id(id, mut out); found += 1 }
-    }
-    assert found == ids.len()
-    out.push(" ready")
-    let listed: u64 = 0
-    // No scenario comes near these ids; one that did would fail the count.
-    for n in 0..40 {
-        let raw: u32 = n.to_u32()
-        if ready.get_view(.Completion(raw)) is .Some(values) { out.push(" c$raw$values"); listed += 1 }
-        if ready.get_view(.Signal(raw)) is .Some(values) { out.push(" s$raw$values"); listed += 1 }
-        if unacked_runs.get_view(raw) is .Some(value) { out.push(" u$raw$value"); listed += 1 }
-    }
-    if ready.get_view(.NamedSignal("signal")) is .Some(values) { out.push(" n$values"); listed += 1 }
-    assert listed == ready.len() + unacked_runs.len()
-}
-
-priv fn print_state(state: EagerState, mut out: str) {
-    let EagerState { is_partial, values } = state
-    out.push(" state $is_partial")
-    values.for_each { key, value => out.push(" $key=$value") }
+priv fn print_results(results: Results, mut out: str) {
+    let Results { delivery: _, arrived, seen, deliveries, unacked, ids, next_handle } = results
+    out.push(" $seen/$arrived $next_handle")
+    deliveries.for_each { id, waiting => { out.push(" $id"); for one in waiting { out.push("@${one.at}=${one.value}") } } }
+    unacked.for_each { id, value => out.push(" unacked $id=$value") }
+    ids.for_each { handle, id => out.push(" $handle=$id") }
 }
