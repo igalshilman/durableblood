@@ -1,0 +1,38 @@
+/// The model is a script here: what it says next follows from the history, as everything has to.
+namespace agent;
+
+priv layer World(says: Option<bool>): durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(ASK_MODEL) { history, _ => script(history) }
+        call.on(USE_TOOL) { what, _ => "${what.tool} gave ${what.input}" }
+        call.on(ASK_PERSON) { _, _ => durable.Nothing {} }
+        if call.input_of(ASK_PERSON) is .Some(question) && says is .Some(yes) { call.completes(APPROVAL, question.approval, yes) }
+    }
+}
+
+/// First two tools at once, one of which does harm; then an answer.
+priv fn script(history: Vec<Message>) -> Reply {
+    if history[history.len() - 1].role == .Tool { return Reply { text: "done", uses: [] } }
+    if history[history.len() - 1].text == "loop" { return Reply { text: "loop", uses: [Use { tool: "read", input: "loop" }] } }
+    Reply { text: "let me see", uses: [SEARCH, DELETE] }
+}
+
+priv const SEARCH: Use = Use { tool: "search", input: "old files" }
+priv const DELETE: Use = Use { tool: "delete", input: "old files" }
+
+priv fn all_stories(text: str) -> durable.Stories<str> needs { durable.Handlers, durable.Actions, durable.Model } {
+    durable.explore(SAY.of("chat"), text, durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+}
+
+test "nothing does harm without a yes" {
+    for says in [Option.Some(true), .Some(false), .None] {
+        provide { durable.Journal.Model, Agent.Handlers, World(says) } {
+            let stories: durable.Stories<str> = all_stories("clean up")
+            stories.expect_always("a person was asked, and said yes") { end => !end.performed(USE_TOOL).contains(DELETE) || says == .Some(true) && !end.performed(ASK_PERSON).is_empty() }
+            stories.expect_always("a cancelled chat ends there") { end => !end.was_cancelled() || end.outcome == .Failed(durable.CANCELLED) }
+            stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome == .Returned("done")) == end.state(HISTORY.of("chat")).is_some() }
+            stories.expect_sometimes("it is deleted") { end => says != .Some(true) || end.performed(USE_TOOL).contains(DELETE) }
+            stories.expect_sometimes("it is done in the same way when a tool fails") { end => end.outcome == .Returned("done") && end.story().contains("use tool fails for good") }
+        }
+    }
+}

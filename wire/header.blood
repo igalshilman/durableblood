@@ -220,12 +220,6 @@ pub fn MessageType.is_notification(ty: MessageType) -> bool {
     NOTIFICATION_IDS_FROM <= id && id < CUSTOM_IDS_FROM
 }
 
-/// Whether the header of this type carries the `requires_ack` flag: every command, which the
-/// runtime then acks once stored, and the run completion proposal.
-pub fn MessageType.allows_ack(ty: MessageType) -> bool {
-    ty.is_command() || ty is .ProposeRunCompletion
-}
-
 /// A command is shown the way users know it ("get state"), any other type by its name.
 impl std.Show for MessageType {
     fn show(ty: Self, mut out: str) {
@@ -252,9 +246,4 @@ pub fn pack_header(type_id: u16, flags: u16, length: u32) -> u64 {
 pub fn MessageHeader.unpack<T: MessageRegistry>(wire: u64) -> MessageHeader<T> fails { Fault } {
     let ty: T = MessageRegistry.from_id((wire >> 48).to_u16())?
     MessageHeader { ty, flags: (wire >> 32).to_u16(), length: wire.to_u32() }
-}
-
-/// Whether the sender asks for an ack; `.None` for a type that doesn't carry the flag.
-pub fn MessageHeader.requested_ack(header: MessageHeader<MessageType>) -> Option<bool> {
-    if header.ty.allows_ack() { .Some((header.flags & REQUESTED_ACK_FLAG) != 0) } else { .None }
 }

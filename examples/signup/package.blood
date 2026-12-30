@@ -1,0 +1,7 @@
+Package {
+    name: "signup"
+    entry: "signup.main"
+    deps: [
+        Dep { name: "durable", source: .Path { path: "../../sdk" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

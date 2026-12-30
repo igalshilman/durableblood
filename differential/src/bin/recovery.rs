@@ -265,13 +265,22 @@ fn call(vm: &mut CoreExplicitRecoveryVM, line: &str) -> VMResult<String> {
             let puts = vec![put("p1", "0123456789"), put("p2", "abc"), put("p3", "")];
             let head = Bytes::from_static(b"3");
             let budget = w[2].parse().unwrap();
-            ok(begin_commit(vm, scope(w[1]), puts, &["old".into()], "head", head, budget)?)
+            ok(begin_commit(
+                vm,
+                scope(w[1]),
+                puts,
+                &["old".into()],
+                "head",
+                head,
+                budget,
+            )?)
         }
         "endcommit" => h(end_commit(vm)?),
         "end" => ok(vm.end(value(w[1]))?),
         // code, message, stacktrace, delay, whether to pause, metadata
         "err" => {
-            let mut e = Error::new(w[1].parse::<u16>().unwrap(), text(w[2])).with_stacktrace(text(w[3]));
+            let mut e =
+                Error::new(w[1].parse::<u16>().unwrap(), text(w[2])).with_stacktrace(text(w[3]));
             if w[4] != "-" {
                 e = e.with_next_retry_delay_override(Duration::from_millis(w[4].parse().unwrap()));
             }
@@ -343,7 +352,11 @@ fn start(rng: &mut Rng, w: &mut World) -> Vec<u8> {
     for (scope, key) in [(1, "a"), (1, "b"), (2, "a"), (3, "a"), (4, "é"), (4, "b")] {
         if rng.percent(35) {
             state_map.push(pb::start_message::StateEntry {
-                scope: if rng.percent(1) { rng.below(9) as i32 } else { scope },
+                scope: if rng.percent(1) {
+                    rng.below(9) as i32
+                } else {
+                    scope
+                },
                 key: Bytes::from_static(key.as_bytes()),
                 value: rng
                     .percent(75)
@@ -390,7 +403,10 @@ fn answer(rng: &mut Rng, result_id: u32, of: Owed) -> Vec<u8> {
     let void = R::Void(pb::Void {});
     let keys = |keys: &[&'static str]| {
         R::StateKeys(pb::StateKeys {
-            keys: keys.iter().map(|k| Bytes::from_static(k.as_bytes())).collect(),
+            keys: keys
+                .iter()
+                .map(|k| Bytes::from_static(k.as_bytes()))
+                .collect(),
         })
     };
     let n = rng.below(3);
@@ -515,7 +531,17 @@ fn random_value(rng: &mut Rng) -> &'static str {
 }
 
 /// The next bytes of the runtime, sometimes only a part of them.
-fn deliver(rng: &mut Rng, w: &mut World, bytes: Vec<u8>) -> String {
+fn deliver(rng: &mut Rng, w: &mut World, mut bytes: Vec<u8>) -> String {
+    if bytes.len() > 1 && rng.percent(2) {
+        let i = rng.below(bytes.len());
+        match rng.below(3) {
+            0 => bytes[i] ^= 1 << rng.below(8),
+            1 => bytes[i] = rng.below(256) as u8,
+            _ => {
+                bytes.remove(i);
+            }
+        }
+    }
     w.rest.extend(bytes);
     let mut n = w.rest.len();
     if rng.percent(10) {
@@ -635,7 +661,11 @@ fn random_call(rng: &mut Rng, o: &str) -> String {
     } else {
         rng.pick(&["-", "-", "-", "limit", "''"])
     };
-    let at = if rng.percent(1) { "max" } else { rng.pick(&["-", "0", "1234"]) };
+    let at = if rng.percent(1) {
+        "max"
+    } else {
+        rng.pick(&["-", "0", "1234"])
+    };
     format!(
         "{} Svc h {} {} {scope} {limit} {} {} {at} {o}",
         rng.pick(&["call", "send"]),
@@ -647,7 +677,11 @@ fn random_call(rng: &mut Rng, o: &str) -> String {
 }
 
 fn random_signal(rng: &mut Rng, o: &str, want: usize) -> String {
-    let value = if rng.percent(30) { "-" } else { random_value(rng) };
+    let value = if rng.percent(30) {
+        "-"
+    } else {
+        random_value(rng)
+    };
     let name = rng.pick(&["go", "''"]);
     format!("sigsend {} {name} {value} {o} {want}", random_id(rng))
 }
@@ -655,7 +689,11 @@ fn random_signal(rng: &mut Rng, o: &str, want: usize) -> String {
 fn random_span(rng: &mut Rng, w: &World) -> String {
     let some = 1 + rng.below(w.spans.max(1) as usize);
     if w.spans > 0 && rng.percent(35) {
-        let value = if rng.percent(50) { "-" } else { random_value(rng) };
+        let value = if rng.percent(50) {
+            "-"
+        } else {
+            random_value(rng)
+        };
         return format!("spanend {some} {value}");
     }
     let parent = if w.spans > 0 && rng.percent(50) {
@@ -736,7 +774,11 @@ fn script(rng: &mut Rng) -> String {
             }
             Err(e) => {
                 let invalid = if e.is_invalid_input() { "i" } else { "" };
-                format!("E{}{invalid} {}", e.code(), e.message().replace('\n', "\\n"))
+                format!(
+                    "E{}{invalid} {}",
+                    e.code(),
+                    e.message().replace('\n', "\\n")
+                )
             }
         };
         let output = vm.take_output();

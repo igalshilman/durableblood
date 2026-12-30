@@ -6,8 +6,9 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
     let ty: MessageType = raw.header.ty
     match ty {
         .Start => {
+            let message: restate.pb.StartMessage = raw.decode_to<restate.pb.StartMessage>(0)?
             if vm.phase() != .WaitingStart { fail unexpected_fault(vm, "NewStartMessage") }
-            start(mut vm, raw.decode_to<restate.pb.StartMessage>(0)?)?
+            start(mut vm, message)?
         },
         .ProposeRunCompletionAck => if expects(vm, vm.phase() == .Processing, "NewProposeRunCompletionAckMessage")? {
             vm.inbox.ack(raw.decode_to<restate.pb.ProposeRunCompletionAckMessage>(0)?.completion_id)?
@@ -23,7 +24,7 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
         },
         _ if ty.is_command() => {
             if vm.phase() != .WaitingReplayEntries { fail .UnexpectedEntryMessage }
-            vm.journal.recorded.push(raw)
+            vm.journal.record(raw)
         },
         _ if ty.is_notification() => if expects(vm, handler_runs(vm) || vm.phase() == .WaitingReplayEntries, "NewNotificationMessage")? {
             let Notification { id, result } = raw.decode_notification()?
@@ -41,11 +42,11 @@ priv fn expects(vm: CoreVm, ready: bool, event: str) -> bool fails { Fault } {
 }
 
 priv fn start(mut vm: CoreVm, move message: restate.pb.StartMessage) fails { Fault } {
-    if message.known_entries == 0 { fail .KnownEntriesIsZero }
     vm.start = message
     vm.state = EagerState.new(vm.start.partial_state)
     for entry in move std.mem.take(mut vm.start.state_map) {
         let key: str = std.bytes.to_str(entry.key.view_of()) catch { bad => fail .BadEagerStateKey { at: bad.at } }
         vm.state.set(key, entry.value)
     }
+    if vm.start.known_entries == 0 { fail .KnownEntriesIsZero }
 }

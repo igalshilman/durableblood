@@ -134,3 +134,17 @@ index efafc7f..9de3e67 100644
  
                  let handle = process_get_entry_keys_during_replay(
                      context,
+diff --git a/src/error.rs b/src/error.rs
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -35,8 +35,9 @@ impl CommandMetadata {
+         index: u32,
+         ty: MessageType,
+     ) -> Self {
++        let name = name.into();
+         Self {
+-            name: Some(name.into()),
++            name: (!name.is_empty()).then_some(name),
+             index,
+             ty,
+         }

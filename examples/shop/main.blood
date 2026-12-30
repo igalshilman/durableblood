@@ -6,7 +6,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 /// The world, in small: a real shop would call its bank here, and give it the key `once`.
-priv layer Shop.Actions: durable.Actions needs { std.sys.Stdio } {
+pub layer Shop.Actions: durable.Actions needs { std.sys.Stdio } {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
         call.on(CHARGE) { order, once =>
             if order.item == "nothing" { fail .ForGood(durable.Failure { message: "no money", code: 402 }) }

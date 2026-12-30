@@ -1,0 +1,212 @@
+/// Every field of every command that replay compares, one at a time.
+namespace restate;
+
+/// `changed` is `recorded` with another value in one field, `field`: a different command, whichever of the
+/// two is in the journal. `field` is what the error calls it, empty when it doesn't.
+priv fn expect_different<M: Message + Command>(recorded: M, field: str, changed: M) needs { std.test.Asserts } {
+    for ignore_payload in [false, true] {
+        for is_reversed in [false, true] {
+            let told: Option<str> = if is_reversed { difference_of(changed, recorded, ignore_payload) } else { difference_of(recorded, changed, ignore_payload) }
+            let is_told: bool = told is .Some(diff) && if field.is_empty() { diff.is_empty() } else { diff.starts_with("\n   $field: ") }
+            if !is_told { std.test.fail_msg("${type_of(recorded)}: the ${if field.is_empty() { "name" } else { field }} may change: ${told ?? "the same"}") }
+        }
+    }
+}
+
+/// The same, for bytes of user code: the same command when those aren't checked.
+priv fn expect_other_payload<M: Message + Command>(recorded: M, field: str, changed: M) needs { std.test.Asserts } {
+    let told: Option<str> = difference_of(recorded, changed, false)
+    if !(told is .Some(diff) && diff.starts_with("\n   $field: ")) { std.test.fail_msg("${type_of(recorded)}: the $field may change") }
+    expect_same(recorded, changed, true)
+}
+
+/// What an attempt can't know, or do in the same way.
+priv fn expect_same<M: Message + Command>(recorded: M, changed: M, ignore_payload: bool = false) needs { std.test.Asserts } {
+    if difference_of(recorded, changed, ignore_payload) is .Some(diff) { std.test.fail_msg("${type_of(recorded)} is another:$diff") }
+}
+
+/// `.None` when the command repeats the recorded one.
+priv fn difference_of<M: Message + Command>(recorded: M, issued: M, ignore_payload: bool) -> Option<str> {
+    let raw = try as_recorded(recorded)
+    let .Ok(stored) = raw else { return .Some("unreadable") }
+    let journal = Journal {}
+    journal.record(stored)
+    let outcome = try issue_to(mut journal, issued, ignore_payload)
+    match outcome { .Ok(_) => .None, .Err(.CommandMismatch { diff, .. }) => .Some(diff.clone()), .Err(_) => .Some("another error") }
+}
+
+test "what makes another Output" {
+    let one = restate.pb.OutputCommandMessage { result: .Some(.Value(restate.pb.Value { content: [1] })) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.OutputCommandMessage { name: "other", ..one.clone() })
+    expect_other_payload(one, "result", restate.pb.OutputCommandMessage { result: .Some(.Value(restate.pb.Value { content: [2] })), ..one.clone() })
+    expect_different(one, "result", restate.pb.OutputCommandMessage { result: .Some(.Failure(restate.pb.Failure { code: 500, message: "bad" })), ..one.clone() })
+}
+
+test "what makes another GetLazyState" {
+    let one = restate.pb.GetLazyStateCommandMessage { key: [1], result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetLazyStateCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.GetLazyStateCommandMessage { key: [2], ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.GetLazyStateCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another GetLazyStateKeys" {
+    let one = restate.pb.GetLazyStateKeysCommandMessage { result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetLazyStateKeysCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.GetLazyStateKeysCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another GetEagerState" {
+    let one = restate.pb.GetEagerStateCommandMessage { key: [1], result: .Some(.Value(restate.pb.Value { content: [1] })) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetEagerStateCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.GetEagerStateCommandMessage { key: [2], ..one.clone() })
+    expect_same(one, restate.pb.GetEagerStateCommandMessage { result: .None, ..one.clone() })
+}
+
+test "what makes another GetEagerStateKeys" {
+    let one = restate.pb.GetEagerStateKeysCommandMessage { value: .Some(restate.pb.StateKeys {}) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetEagerStateKeysCommandMessage { name: "other", ..one.clone() })
+    expect_same(one, restate.pb.GetEagerStateKeysCommandMessage { value: .None, ..one.clone() })
+}
+
+test "what makes another SetState" {
+    let one = restate.pb.SetStateCommandMessage { key: [1], value: .Some(restate.pb.Value { content: [1] }) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.SetStateCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.SetStateCommandMessage { key: [2], ..one.clone() })
+    expect_other_payload(one, "value", restate.pb.SetStateCommandMessage { value: .Some(restate.pb.Value { content: [2] }), ..one.clone() })
+}
+
+test "what makes another ClearState" {
+    let one = restate.pb.ClearStateCommandMessage { key: [1] }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.ClearStateCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.ClearStateCommandMessage { key: [2], ..one.clone() })
+}
+
+test "what makes another ClearAllState" {
+    let one = restate.pb.ClearAllStateCommandMessage {}
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.ClearAllStateCommandMessage { name: "other", ..one.clone() })
+}
+
+test "what makes another GetPromise" {
+    let one = restate.pb.GetPromiseCommandMessage { key: "k", result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetPromiseCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.GetPromiseCommandMessage { key: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.GetPromiseCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another PeekPromise" {
+    let one = restate.pb.PeekPromiseCommandMessage { key: "k", result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.PeekPromiseCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.PeekPromiseCommandMessage { key: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.PeekPromiseCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another CompletePromise" {
+    let one = restate.pb.CompletePromiseCommandMessage { key: "k", completion: .Some(.CompletionValue(restate.pb.Value { content: [1] })), result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.CompletePromiseCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "key", restate.pb.CompletePromiseCommandMessage { key: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.CompletePromiseCommandMessage { result_completion_id: 9, ..one.clone() })
+    expect_other_payload(one, "completion", restate.pb.CompletePromiseCommandMessage { completion: .Some(.CompletionValue(restate.pb.Value { content: [2] })), ..one.clone() })
+    expect_different(one, "completion", restate.pb.CompletePromiseCommandMessage { completion: .Some(.CompletionFailure(restate.pb.Failure { code: 500, message: "bad" })), ..one.clone() })
+}
+
+test "what makes another Sleep" {
+    let one = restate.pb.SleepCommandMessage { wake_up_time: 5, result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "name", restate.pb.SleepCommandMessage { name: "other", ..one.clone() })
+    expect_same(one, restate.pb.SleepCommandMessage { wake_up_time: 6, ..one.clone() })
+}
+
+test "what makes another Call" {
+    let one = restate.pb.CallCommandMessage { service_name: "s", handler_name: "h", parameter: [1], key: "k", headers: [restate.pb.Header { key: "a", value: "1" }], idempotency_key: .Some("i"), r#scope: .Some("tenant"), limit_key: .Some("l"), invocation_id_notification_idx: 1, result_completion_id: 2 }
+    expect_same(one, one)
+    expect_different(one, "service_name", restate.pb.CallCommandMessage { service_name: "other", ..one.clone() })
+    expect_different(one, "handler_name", restate.pb.CallCommandMessage { handler_name: "other", ..one.clone() })
+    expect_other_payload(one, "parameter", restate.pb.CallCommandMessage { parameter: [2], ..one.clone() })
+    expect_different(one, "key", restate.pb.CallCommandMessage { key: "other", ..one.clone() })
+    expect_different(one, "headers", restate.pb.CallCommandMessage { headers: [restate.pb.Header { key: "a", value: "2" }], ..one.clone() })
+    expect_different(one, "headers", restate.pb.CallCommandMessage { headers: [], ..one.clone() })
+    expect_different(one, "name", restate.pb.CallCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "idempotency_key", restate.pb.CallCommandMessage { idempotency_key: .None, ..one.clone() })
+    expect_different(one, "scope", restate.pb.CallCommandMessage { r#scope: .Some("other"), ..one.clone() })
+    expect_different(one, "limit_key", restate.pb.CallCommandMessage { limit_key: .Some("other"), ..one.clone() })
+    expect_different(one, "affinity", restate.pb.CallCommandMessage { affinity: .Required, ..one.clone() })
+    expect_different(one, "invocation_id_notification_idx", restate.pb.CallCommandMessage { invocation_id_notification_idx: 9, ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.CallCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another OneWayCall" {
+    let one = restate.pb.OneWayCallCommandMessage { service_name: "s", handler_name: "h", parameter: [1], key: "k", headers: [restate.pb.Header { key: "a", value: "1" }], idempotency_key: .Some("i"), r#scope: .Some("tenant"), limit_key: .Some("l"), invocation_id_notification_idx: 1, invoke_time: 5 }
+    expect_same(one, one)
+    expect_different(one, "service_name", restate.pb.OneWayCallCommandMessage { service_name: "other", ..one.clone() })
+    expect_different(one, "handler_name", restate.pb.OneWayCallCommandMessage { handler_name: "other", ..one.clone() })
+    expect_other_payload(one, "parameter", restate.pb.OneWayCallCommandMessage { parameter: [2], ..one.clone() })
+    expect_different(one, "key", restate.pb.OneWayCallCommandMessage { key: "other", ..one.clone() })
+    expect_different(one, "headers", restate.pb.OneWayCallCommandMessage { headers: [restate.pb.Header { key: "a", value: "2" }], ..one.clone() })
+    expect_different(one, "headers", restate.pb.OneWayCallCommandMessage { headers: [], ..one.clone() })
+    expect_different(one, "name", restate.pb.OneWayCallCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "idempotency_key", restate.pb.OneWayCallCommandMessage { idempotency_key: .None, ..one.clone() })
+    expect_different(one, "scope", restate.pb.OneWayCallCommandMessage { r#scope: .Some("other"), ..one.clone() })
+    expect_different(one, "limit_key", restate.pb.OneWayCallCommandMessage { limit_key: .Some("other"), ..one.clone() })
+    expect_different(one, "affinity", restate.pb.OneWayCallCommandMessage { affinity: .Required, ..one.clone() })
+    expect_different(one, "invocation_id_notification_idx", restate.pb.OneWayCallCommandMessage { invocation_id_notification_idx: 9, ..one.clone() })
+    expect_same(one, restate.pb.OneWayCallCommandMessage { invoke_time: 6, ..one.clone() })
+}
+
+test "what makes another SendSignal" {
+    let one = restate.pb.SendSignalCommandMessage { target_invocation_id: "inv_1", signal_id: .Some(.Name("n")), result: .Some(.Value(restate.pb.Value { content: [1] })) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.SendSignalCommandMessage { entry_name: "other", ..one.clone() })
+    expect_different(one, "target_invocation_id", restate.pb.SendSignalCommandMessage { target_invocation_id: "inv_2", ..one.clone() })
+    expect_different(one, "signal_id", restate.pb.SendSignalCommandMessage { signal_id: .Some(.Name("other")), ..one.clone() })
+    expect_different(one, "signal_id", restate.pb.SendSignalCommandMessage { signal_id: .Some(.Idx(17)), ..one.clone() })
+    expect_other_payload(one, "result", restate.pb.SendSignalCommandMessage { result: .Some(.Value(restate.pb.Value { content: [2] })), ..one.clone() })
+    expect_different(one, "result", restate.pb.SendSignalCommandMessage { result: .Some(.Void(restate.pb.Void {})), ..one.clone() })
+    expect_different(one, "result", restate.pb.SendSignalCommandMessage { result: .Some(.Failure(restate.pb.Failure { code: 500, message: "bad" })), ..one.clone() })
+}
+
+test "what makes another Run" {
+    let one = restate.pb.RunCommandMessage { result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "name", restate.pb.RunCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.RunCommandMessage { result_completion_id: 9, ..one.clone() })
+}
+
+test "what makes another AttachInvocation" {
+    let one = restate.pb.AttachInvocationCommandMessage { target: .Some(.InvocationId("inv_1")), result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.AttachInvocationCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.AttachInvocationCommandMessage { result_completion_id: 9, ..one.clone() })
+    expect_different(one, "target", restate.pb.AttachInvocationCommandMessage { target: .Some(.InvocationId("inv_2")), ..one.clone() })
+    expect_different(one, "target", restate.pb.AttachInvocationCommandMessage { target: .Some(.WorkflowTarget(restate.pb.WorkflowTarget { workflow_name: "w", workflow_key: "k" })), ..one.clone() })
+    expect_different(one, "target", restate.pb.AttachInvocationCommandMessage { target: .Some(.IdempotentRequestTarget(restate.pb.IdempotentRequestTarget { service_name: "s", handler_name: "h", idempotency_key: "i" })), ..one.clone() })
+}
+
+test "what makes another GetInvocationOutput" {
+    let one = restate.pb.GetInvocationOutputCommandMessage { target: .Some(.InvocationId("inv_1")), result_completion_id: 1 }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.GetInvocationOutputCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "result_completion_id", restate.pb.GetInvocationOutputCommandMessage { result_completion_id: 9, ..one.clone() })
+    expect_different(one, "target", restate.pb.GetInvocationOutputCommandMessage { target: .Some(.InvocationId("inv_2")), ..one.clone() })
+    expect_different(one, "target", restate.pb.GetInvocationOutputCommandMessage { target: .Some(.WorkflowTarget(restate.pb.WorkflowTarget { workflow_name: "w", workflow_key: "k" })), ..one.clone() })
+    expect_different(one, "target", restate.pb.GetInvocationOutputCommandMessage { target: .Some(.IdempotentRequestTarget(restate.pb.IdempotentRequestTarget { service_name: "s", handler_name: "h", idempotency_key: "i" })), ..one.clone() })
+}
+
+test "what makes another CompleteAwakeable" {
+    let one = restate.pb.CompleteAwakeableCommandMessage { awakeable_id: "a", result: .Some(.Value(restate.pb.Value { content: [1] })) }
+    expect_same(one, one)
+    expect_different(one, "", restate.pb.CompleteAwakeableCommandMessage { name: "other", ..one.clone() })
+    expect_different(one, "awakeable_id", restate.pb.CompleteAwakeableCommandMessage { awakeable_id: "b", ..one.clone() })
+    expect_other_payload(one, "result", restate.pb.CompleteAwakeableCommandMessage { result: .Some(.Value(restate.pb.Value { content: [2] })), ..one.clone() })
+    expect_different(one, "result", restate.pb.CompleteAwakeableCommandMessage { result: .Some(.Failure(restate.pb.Failure { code: 500, message: "bad" })), ..one.clone() })
+}

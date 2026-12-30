@@ -24,7 +24,7 @@ pub const RESERVE: durable.Handler<durable.Nothing, bool> = durable.Handler { se
 pub const ADD: durable.Handler<u64, u64> = durable.Handler { service: "Stock", name: "add", kind: .Exclusive }
 pub const LEFT: durable.Handler<durable.Nothing, u64> = durable.Handler { service: "Stock", name: "left", kind: .Shared }
 
-pub const COUNT: durable.State<u64> = durable.State { name: "count" }
+pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
 
 /// From here on, a person has to approve.

@@ -33,7 +33,7 @@ pub fn CoreVm.phase(vm: CoreVm) -> Phase {
     if vm.is_closed { return .Closed }
     // A start message says that there is an input, at least.
     if vm.start.known_entries == 0 { return .WaitingStart }
-    if vm.journal.recorded.len() + vm.inbox.results.arrived < vm.start.known_entries.to_u64() { return .WaitingReplayEntries }
+    if vm.journal.recorded_count() + vm.inbox.results.arrived < vm.start.known_entries.to_u64() { return .WaitingReplayEntries }
     if vm.journal.is_replaying() { .Replaying } else { .Processing }
 }
 
@@ -81,6 +81,9 @@ priv fn close<M: Message>(mut vm: CoreVm, message: M) needs { Wire } requires vm
 /// Writes a message. Replaying writes nothing: that is a condition here, and most of what replays
 /// can't even get here, for it doesn't declare `Wire`.
 priv fn send<M: Message>(vm: CoreVm, message: M) needs { Wire } requires vm.phase() == .Processing { Wire.send(frame(message).view_of()) }
+
+/// Writes a message that the runtime acks once it is stored.
+priv fn send_requesting_ack<M: Message>(vm: CoreVm, message: M) needs { Wire } requires vm.phase() == .Processing { Wire.send(frame_requesting_ack(message).view_of()) }
 
 /// Ends the attempt, for it asked for `event` in a phase that doesn't have it.
 priv fn refuse(mut vm: CoreVm, move event: str) -> Error needs { Wire } {

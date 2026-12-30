@@ -44,10 +44,15 @@ pub fn Results.deliver(mut results: Results, move id: NotificationId, move value
     results.deliveries.insert(id, deliveries)
 }
 
-/// Adds a result the VM knows by itself: it is there at once, whatever the runtime sends.
+/// Adds a result the VM knows by itself: it is there at once, whatever the runtime sends. But for what
+/// the handler was let to see before: of a completion the first counts.
 pub fn Results.resolve(mut results: Results, completion_id: u32, move value: Value) {
+    if results.deliveries.get_view(.Completion(completion_id)) is .Some(sent) && sent[0].at <= results.seen { return }
     results.deliveries.insert(.Completion(completion_id), [Delivery { at: results.seen, value }])
 }
+
+/// What the handle waits for, until its result is taken.
+pub fn Results.id_of(results: Results, handle: NotificationHandle) -> Option<NotificationId> { results.ids.get_cloned(handle) }
 
 /// The id of the completion the handle waits for, if it waits for one.
 pub fn Results.completion_of(results: Results, handle: NotificationHandle) -> Option<u32> {

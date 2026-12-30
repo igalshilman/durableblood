@@ -7,7 +7,6 @@ pub const UNSUPPORTED_MEDIA_TYPE: u16 = 415
 pub const INTERNAL: u16 = 500
 pub const JOURNAL_MISMATCH: u16 = 570
 pub const PROTOCOL_VIOLATION: u16 = 571
-pub const AWAITING_TWO_ASYNC_RESULTS: u16 = 572
 pub const CLOSED: u16 = 598
 pub const SUSPENDED: u16 = 599
 

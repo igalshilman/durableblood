@@ -20,6 +20,17 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
     }
 }
 
+priv const NOTE: Handler<Nothing, str> = Handler { service: "Echo", name: "note" }
+priv const TELL: Handler<str, Nothing> = Handler { service: "Echo", name: "tell" }
+priv const HEARD: Awakeable<u64> = Awakeable { name: "heard" }
+
+priv layer Notes.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(NOTE) { _ => let ticket: Ticket<u64> = HEARD.create()?; if HEARD.is_id(ticket.id) { "good" } else { "bad" } }?
+        call.on(TELL) { id => HEARD.resolve(id, 1)?; Nothing {} }?
+    }
+}
+
 /// Gives back the key it was performed with.
 priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(PAYMENT) { _, once => once.clone() } } }
 
@@ -62,6 +73,21 @@ test "every attempt draws the same numbers" {
         let numbers: Vec<u64> = std.json.decode<Vec<u64>>("[${tail[tail.len() - 1].split("]")[0]}]")?
         assert numbers.len() == 2 && numbers[0] != numbers[1]
         assert invoke_with("/invoke/Dice/peek", "").contains("\"a key\"")
+    }
+}
+
+/// Restate would try forever: it can't store the completion.
+test "only an id completes an awakeable" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Notes.Handlers } {
+        let bytes: str = "0123456789012345678901234567"
+        for (id, is_one) in [
+            ("sign_1${std.enc.base64_str(std.bytes.of_str(bytes).view_of(), .UrlNoPad)}", true),
+            ("prom_1${std.enc.base64_str(std.bytes.of_str(bytes).view_of(), .UrlNoPad)}", true),
+            ("sign_1${std.enc.base64_str(std.bytes.of_str(bytes[1..]).view_of(), .UrlNoPad)}", false),
+            ("sign_1${bytes}€", false), ("sign_1", false), ("somebody", false), ("", false),
+        ] {
+            assert invoke_with("/invoke/Echo/tell", "\"$id\"").contains("not the id of an awakeable: $id") != is_one
+        }
     }
 }
 

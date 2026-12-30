@@ -1,0 +1,62 @@
+/// A lock that is given to whoever waits longest, and a job that needs it.
+namespace lock;
+
+/// The input is the id of the awakeable that says that it is yours: both name the holder.
+pub const ACQUIRE: durable.Handler<str, durable.Nothing> = durable.Handler { service: "Lock", name: "acquire", kind: .Exclusive }
+/// Also for who doesn't have it, and stops waiting for it.
+pub const RELEASE: durable.Handler<str, durable.Nothing> = durable.Handler { service: "Lock", name: "release", kind: .Exclusive }
+
+pub const YOURS: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "yours" }
+/// The first has it.
+pub const LINE: durable.State<Vec<str>> = durable.State { service: "Lock", name: "line" }
+
+priv fn acquire(who: str) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    // In the line it would block who releases the lock.
+    if !YOURS.is_id(who) { fail .Failed(durable.Failure { message: "not the id of an awakeable: $who", code: 400 }) }
+    let line: Vec<str> = LINE.get()? ?? []
+    line.push(who.clone())
+    if line.len() == 1 { YOURS.resolve(who, durable.Nothing {})? }
+    LINE.set(line)?
+    durable.Nothing {}
+}
+
+priv fn release(who: str) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    let line: Vec<str> = LINE.get()? ?? []
+    let left: Vec<str> = line.filter { other => other != who }
+    if left.is_empty() { LINE.clear()?; return durable.Nothing {} }
+    if left[0] != line[0] { YOURS.resolve(left[0], durable.Nothing {})? }
+    LINE.set(left)?
+    durable.Nothing {}
+}
+
+// --- A job that only one may do at a time
+
+pub const JOB: durable.Handler<str, durable.Nothing> = durable.Handler { service: "Job", name: "run" }
+pub const BEGIN: durable.Action<str, durable.Nothing> = durable.Action { name: "begin" }
+/// Also if it didn't begin.
+pub const FINISH: durable.Action<str, durable.Nothing> = durable.Action { name: "finish", retry: .Forever }
+
+priv fn job(name: str) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    let mine: durable.Ticket<durable.Nothing> = YOURS.create()?
+    ACQUIRE.of("printer").send(mine.id)?
+    let ended = try work(name, mine)
+    if ended is .Err(.Interrupted) { fail .Interrupted }
+    RELEASE.of("printer").send(mine.id)?
+    ended?
+}
+
+priv fn work(name: str, mine: durable.Ticket<durable.Nothing>) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    let _ = durable.first([mine.future.slot()])?
+    let began = try BEGIN.run(name)
+    if began is .Err(.Interrupted) { fail .Interrupted }
+    let _ = FINISH.run(name)?
+    began?
+}
+
+pub layer Lock.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } {
+        call.on(ACQUIRE) { who => acquire(who)? }?
+        call.on(RELEASE) { who => release(who)? }?
+        call.on(JOB) { name => job(name)? }?
+    }
+}

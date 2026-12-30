@@ -4,12 +4,13 @@ namespace durable;
 priv const CHARGE: Action<u64, u64> = Action { name: "charge" }
 priv const SHIP: Action<u64, u64> = Action { name: "ship", retry: .AtMost(2) }
 priv const REFUND: Action<u64, Nothing> = Action { name: "refund", retry: .Forever }
+priv const POLL: Action<u64, u64> = Action { name: "poll" }
 priv const PRICE: Handler<u64, u64> = Handler { service: "Shop", name: "price" }
 priv const ANSWER: Awakeable<u64> = Awakeable { name: "answer" }
-priv const TOTAL: State<u64> = State { name: "total" }
+priv const TOTAL: State<u64> = State { service: "Shop", name: "total" }
 
 /// Which mistake.
-priv const SHOP: Handler<str, u64> = Handler { service: "Shop", name: "shop" }
+priv const SHOP: Handler<str, u64> = Handler { service: "Shop", name: "shop", kind: .Exclusive }
 
 priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
     match how {
@@ -25,7 +26,14 @@ priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
         "asks another" => PRICE.call(3)?,
         "a long timer, then a short one" => durable.first([durable.timer(5)?, durable.timer(3)?])?,
         "a short timer, then a long one" => durable.first([durable.timer(3)?, durable.timer(5)?])?,
+        "a timer that was over long ago" => {
+            let old: Slot = durable.timer(1)?
+            durable.sleep(5)?
+            durable.first([PRICE.start(3)?.slot(), old])?
+        },
+        "two at once, for the first" => durable.first([CHARGE.start(1)?.slot(), CHARGE.start(2)?.slot()])?,
         "never ends" => { while CHARGE.run(1)? == 1 { durable.sleep(1)? }; 0 },
+        "polls" => { for _ in 0..3 { if POLL.run(1)? == 1 { return 1 }; durable.sleep(1)? }; 0 },
         "retries by hand" => CHARGE.run(5) catch { Stop.Failed(_) => CHARGE.run(6)?, _ => ? },
         "counts" => {
             TOTAL.set((TOTAL.get()? ?? 0) + 1)?
@@ -52,11 +60,12 @@ priv layer Shop.World: Actions {
         call.on(SHIP) { _, _ => fail .Retry("no truck") }?
         call.on(REFUND) { _, _ => Nothing {} }
         call.on_call(PRICE) { n => n * 2 }
+        call.on_any(POLL) { _ => [0, 1] }
     }
 }
 
 priv fn stories_of(how: str, bounds: Bounds = Bounds {}) -> Stories<u64> {
-    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP, how, Start { bounds }) }
+    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, Start { bounds }) }
 }
 
 priv const NOTHING_GOES_WRONG: Bounds = Bounds { lost_answers: 0, failures: 0 }
@@ -83,6 +92,13 @@ test "what isn't a mistake" {
     assert stories_of("asks another").endings.all { end => end.outcome is .Returned(6) | .Failed(_) && end.called(PRICE) == [3] }
 }
 
+test "the world may answer one or the other" {
+    let stories: Stories<u64> = stories_of("polls", NOTHING_GOES_WRONG)
+    assert stories.endings.len() == 4
+    for tries in 1..=3 { stories.expect_sometimes("after $tries") { end => end.outcome == .Returned(1) && end.performed(POLL).len() == tries } }
+    stories.expect_sometimes("never") { end => end.outcome == .Returned(0) && end.time() == 3 }
+}
+
 test "a call can fail" {
     stories_of("asks another").expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
 }
@@ -94,8 +110,18 @@ test "time passes between setting two timers" {
     stories_of("a short timer, then a long one").expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
 }
 
+test "a timer is over, whether somebody looks or not" {
+    stories_of("a timer that was over long ago").expect_always("nothing is faster") { end => end.outcome == .Returned(1) }
+}
+
+test "who waits for the first of two actions doesn't know about the second" {
+    let stories: Stories<u64> = stories_of("two at once, for the first", NOTHING_GOES_WRONG)
+    stories.expect_sometimes("both are done") { end => end.performed(CHARGE) == [1, 2] && end.outcome == .Returned(0) }
+    stories.expect_sometimes("the attempt ends in between") { end => end.performed(CHARGE) == [1] && end.outcome == .Returned(0) }
+}
+
 test "state is kept, and nothing is written twice" {
-    stories_of("counts").expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL) == .Some(2) }
+    stories_of("counts").expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL.of("a")) == .Some(2) }
 }
 
 test "an answer that gets lost has the action tried again" {
@@ -121,13 +147,13 @@ priv layer Fickle.Handlers: Handlers needs { Journal } {
 }
 
 test "a handler that isn't deterministic" {
-    let told: str = provide { Journal.Model, Fickle.Handlers, Shop.World } { explore(SHOP, "", Start { bounds: NOTHING_GOES_WRONG }).counterexample({ _ => true }) ?? "" }
-    assert told.ends_with("WRONG: the handler isn't deterministic: in a replay it did `charge(2)`, and before `charge(1)`")
+    let told: str = provide { Journal.Model, Fickle.Handlers, Shop.World } { explore(SHOP.of("a"), "", Start { bounds: NOTHING_GOES_WRONG }).counterexample({ _ => true }) ?? "" }
+    assert told.ends_with("WRONG: the handler isn't deterministic: in a replay it did `charge(3)`, and before `charge(2)`")
 }
 
 test "what the test forgot" {
     provide { Journal.Model, Shop.Handlers, Shop.World } {
         let unserved: str = explore(PRICE, 1).counterexample({ _ => true }) ?? ""
-        assert unserved.ends_with("WRONG: isn't served: `Handlers` has no call.on for it")
+        assert unserved.ends_with("WRONG: isn't served: `Handlers` has no call.on for Shop/price")
     }
 }

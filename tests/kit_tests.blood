@@ -119,6 +119,48 @@ test "what the attempt knows stands, whatever the runtime sends" {
     }
 }
 
+test "a start that makes no sense is refused" {
+    provide { Tape } {
+        let nothing = new_vm()?
+        from_runtime(mut nothing, start_message(0))
+        assert (try nothing.is_ready_to_execute()) is .Err(error) && error.message.contains("Known entries is zero")
+        let unreadable = new_vm()?
+        let entry = restate.pb.StartMessage_StateEntry { key: [0xff], value: [1] }
+        from_runtime(mut unreadable, restate.pb.StartMessage { state_map: [entry], ..start_message(1) })
+        assert (try unreadable.is_ready_to_execute()) is .Err(error) && error.code == INTERNAL
+    }
+}
+
+test "a scope is there, or it isn't empty" {
+    provide { Tape } {
+        let scopes: Vec<Option<str>> = [.None, .Some("tenant"), .Some("")]
+        for r#scope in scopes {
+            for target in [
+                AttachTarget.Workflow { name: "w", key: "k", r#scope: r#scope.clone() },
+                .IdempotentRequest { service_name: "s", service_key: .None, handler_name: "h", idempotency_key: "i", r#scope: r#scope.clone() },
+            ] {
+                let vm = processing_vm()?
+                assert (try vm.sys_attach_invocation(target)).is_err() == (r#scope == .Some(""))
+                let other = processing_vm()?
+                assert (try other.sys_get_invocation_output(target)).is_err() == (r#scope == .Some(""))
+            }
+        }
+    }
+}
+
+test "nothing is there to take once the attempt is over" {
+    provide { Tape } {
+        for fails in [false, true] {
+            let vm = processing_vm()?
+            vm.sys_state_set("key", [7])?
+            let read: NotificationHandle = vm.sys_state_get("key")?
+            assert vm.is_completed(read)
+            if fails { vm.notify_error(Error.new(500, "broken")) } else { vm.sys_end()? }
+            assert !vm.is_completed(read)
+        }
+    }
+}
+
 test "an attempt that suspended is over, and didn't fail" {
     provide { Wire.Buffer } {
         let vm = processing_vm()?

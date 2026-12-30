@@ -10,8 +10,8 @@ The behavior is Rust's; the design leans on what Blood can prove:
 - **Effects.** Writing to the runtime is `needs { restate.Wire }`. Replaying the journal and reading
   the input don't declare it, so the compiler proves that they write nothing.
 - **One log.** Replaying isn't a mode but a place in the journal: a command is compared where the journal
-  has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and sending
-  is `requires vm.phase() == .Processing`.
+  has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and a command
+  is sent by a function that `requires vm.phase() == .Processing`.
 - **Slices.** What the handler issues (`log/`) and what comes back to it (`inbox/`) are values without
   effects, that don't know the VM: `make lint` sees to it. An await decides what to do and says so in a
   value, `Step`. The VM (`vm/`) is the shell around them, and the only place that writes. So most rules are
@@ -20,18 +20,18 @@ The behavior is Rust's; the design leans on what Blood can prove:
   write it doesn't compile (`recovery/actions.blood`).
 - **Awaiting.** What a future waits for is worked out by one function without effects, in one pass
   (`inbox/future.blood`), and compared with what the combinators mean over every small tree and order.
-- **Faults.** Everything the VM can fail with is one closed enum, with its code and text in one place
-  (`core/error.blood`).
+- **Faults.** Everything a VM can fail with is a closed enum of its own, with codes and texts in one place
+  (`core/error.blood`, `recovery/fault.blood`).
 
-On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with an example in
-`examples/shop`. A handler decides and an action touches the world, and the compiler keeps them apart. So
+On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with five examples in
+`examples/`. A handler decides and an action touches the world, and the compiler keeps them apart. So
 the test of a handler isn't an example but a law, that holds in every order of results, with answers that
 get lost, failures and cancellations; what breaks it is told as the shortest story that does.
 `sdk/conformance_tests.blood` checks that these stories are what the real VM does, in both directions.
 
 | | |
 |---|---|
-| `sdk/` | the SDK: `durable.blood` is what handlers use, `story.blood` and `explore.blood` what tests use, `live.blood` what runs them on the VM |
+| `sdk/` | the SDK: `durable.blood` is what handlers use, `story.blood`, `explore.blood` and `laws.blood` what tests use, `live.blood` what runs them on the VM |
 | `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
 | `log/` | the journal and the state an attempt knows |
@@ -47,8 +47,9 @@ get lost, failures and cancellations; what breaks it is told as the shortest sto
 ## Checking it
 
     make toolchain    # Blood 0.0.20, in ~/.blood
-    make verify       # type check, lint, all tests: before every push
-    make e2e          # the example, on a real restate-server from npm
+    make fast         # type check, lint, and all tests but the simulations: seconds, while you work
+    make verify       # and the simulations, if what they run changed: before every push
+    make e2e          # the examples, on a real restate-server from npm
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
 `tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
@@ -70,10 +71,10 @@ changes the label (`sdk/e2e/as_v7.py`), as nothing newer is used. Everything els
    commands left to replay is a journal mismatch (#138), and messages that no runtime should send are
    refused instead of a panic or a new start; of two completions with one id, the first counts (#139).
 3. The order of things. Of several runs to execute, or ephemeral results that are ready, the first is
-   given, where Rust picks any. What is left of an await keeps its order. And an error about reading the
-   state in replay has the command's name.
+   given, where Rust picks any. What is left of an await keeps its order. An error about reading the
+   state in replay has the command's name, and one about a run without a name shows its place instead.
 
-Two more can't be compared. Proposing the result of an unknown run is an error, where Rust panics; and
+Three more can't be compared. What an error says about bytes that aren't a message are a library's words. Proposing the result of an unknown run is an error, where Rust panics; and
 `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
 
 Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.

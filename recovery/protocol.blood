@@ -117,9 +117,6 @@ impl std.Show for MessageType {
     }
 }
 
-/// Something the SDK has the runtime do.
-pub fn MessageType.is_action(ty: MessageType) -> bool { ACTION_IDS_FROM <= ty.id() && ty.id() < NOTIFICATION_IDS_FROM }
-
 /// Something the runtime tells the handler.
 pub fn MessageType.is_notification(ty: MessageType) -> bool { ty.id() >= NOTIFICATION_IDS_FROM }
 

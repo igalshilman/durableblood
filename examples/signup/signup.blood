@@ -1,0 +1,32 @@
+/// A new user has to click the link in a mail, is reminded, and forgotten after a while.
+namespace signup;
+
+/// Whether the address is confirmed.
+pub const SIGN_UP: durable.Handler<str, bool> = durable.Handler { service: "Signup", name: "run" }
+
+@derive(std.Json, Eq, Show)
+pub struct Mail { pub to: str, pub text: str, pub link: str }
+
+pub const SEND: durable.Action<Mail, durable.Nothing> = durable.Action { name: "send" }
+/// Whoever serves the link resolves it.
+pub const CLICKED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "clicked" }
+
+pub const A_DAY: u64 = 24 * 60 * 60 * 1000
+pub const MAILS: u64 = 3
+
+priv fn sign_up(address: str) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let click: durable.Ticket<durable.Nothing> = CLICKED.create()?
+    for n in 0..MAILS {
+        let text: str = if n == 0 { "Is this you?" } else { "Still you? This is reminder $n." }
+        let _ = SEND.run(Mail { to: address.clone(), text, link: click.id.clone() })?
+        if durable.first([click.future.slot(), durable.timer(A_DAY)?])? == 0 {
+            let _ = SEND.run(Mail { to: address.clone(), text: "Welcome!", link: "" })?
+            return true
+        }
+    }
+    false
+}
+
+pub layer Signup.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(SIGN_UP) { address => sign_up(address)? }? }
+}

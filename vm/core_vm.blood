@@ -65,7 +65,7 @@ pub fn CoreVm.notify_input(mut vm: CoreVm, chunk: [u8]) -> bool needs { Wire } {
 
 /// The runtime sends nothing more. The VM then suspends instead of waiting for input.
 pub fn CoreVm.notify_input_closed(mut vm: CoreVm) needs { Wire } {
-    vm.inbox.is_closed = true
+    vm.inbox.close()
     if vm.phase() is .WaitingStart | .WaitingReplayEntries { let _ = fail_attempt(mut vm, Error.of(.InputClosedWhileWaitingEntries)) }
 }
 
@@ -131,7 +131,7 @@ priv fn not_replayable(vm: CoreVm, remaining: UnresolvedFuture) -> Error {
     let awaited: std.BTreeMap<NotificationId, str> = std.BTreeMap.new()
     let related: Option<CommandMetadata> = .None
     for handle in remaining.handles() {
-        let .Some(id) = vm.inbox.results.ids.get_cloned(handle) else { continue }
+        let .Some(id) = vm.inbox.results.id_of(handle) else { continue }
         let what: str = match id {
             .Completion(n) => if vm.inbox.runs.command_of(n) is .Some(command) { related = .Some(command.clone()); "$command" } else { "completion id $n" },
             .NamedSignal(name) => "Named signal: $name",
@@ -375,11 +375,11 @@ pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle,
     if vm.phase() != .Processing { return }
     let proposed = try vm.inbox.propose(handle, result, earlier_tries(vm), policy)
     let proposal: restate.pb.ProposeRunCompletionMessage = settle(mut vm, proposed)?
-    Wire.send(frame_requesting_ack(proposal).view_of())
+    send_requesting_ack(vm, proposal)
 }
 
 /// How often the run was tried in earlier attempts. What the runtime counts since the last stored
-/// entry is about the command at the end of the journal, and about no other.
+/// entry is about the end of the journal: about the run there, or one before it that didn't end either.
 priv fn earlier_tries(vm: CoreVm) -> EntryRetryInfo {
     let retry_count: u32 = vm.start.retry_count_since_last_stored_entry
     // Before the first retry, the time passed says how long the invocation waited to start.

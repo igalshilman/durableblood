@@ -1,0 +1,75 @@
+/// An agent: a model that uses tools until it has an answer. A person approves what does harm.
+namespace agent;
+
+/// The next answer in a chat. The key is the id of the chat.
+pub const SAY: durable.Handler<str, str> = durable.Handler { service: "Chat", name: "say", kind: .Exclusive }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Role { User, Model, Tool }
+@derive(std.Json, Eq, Show)
+pub struct Message { pub role: Role, pub text: str }
+
+pub const HISTORY: durable.State<Vec<Message>> = durable.State { service: "Chat", name: "history" }
+
+@derive(std.Json, Eq, Show)
+pub struct Use { pub tool: str, pub input: str }
+@derive(std.Json, Eq, Show)
+pub struct Reply {
+    pub text: str,
+    /// To go on with their results. With none, the text is the answer.
+    pub uses: Vec<Use>,
+}
+
+pub const ASK_MODEL: durable.Action<Vec<Message>, Reply> = durable.Action { name: "ask model", retry: .AtMost(5) }
+pub const USE_TOOL: durable.Action<Use, str> = durable.Action { name: "use tool", retry: .AtMost(3) }
+
+@derive(std.Json, Eq, Show)
+pub struct Question { pub what: Use, pub approval: str }
+pub const ASK_PERSON: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask person" }
+pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
+
+pub const MOST_TURNS: u64 = 5
+pub const AN_HOUR: u64 = 60 * 60 * 1000
+
+/// What isn't known to be harmless.
+pub fn needs_approval(what: Use) -> bool { what.tool != "search" && what.tool != "read" }
+
+priv fn say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
+    let history: Vec<Message> = HISTORY.get()? ?? []
+    history.push(Message { role: .User, text: text.clone() })
+    for _ in 0..MOST_TURNS {
+        let reply: Reply = ASK_MODEL.run(history)?
+        history.push(Message { role: .Model, text: reply.text.clone() })
+        if reply.uses.is_empty() {
+            HISTORY.set(history)?
+            return reply.text.clone()
+        }
+        // First what a person has to say, and then all at once.
+        let started: Vec<durable.Future<str>> = []
+        for one in reply.uses {
+            if !needs_approval(one) || is_approved(one)? { started.push(USE_TOOL.start(one)?) }
+            else { history.push(Message { role: .Tool, text: "${one.tool}: a person said no" }) }
+        }
+        for future in move started { history.push(Message { role: .Tool, text: result_of(future)? }) }
+    }
+    fail .Failed(durable.Failure { message: "no answer after $MOST_TURNS turns" })
+}
+
+/// No answer in an hour is a no.
+priv fn is_approved(what: Use) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let ticket: durable.Ticket<bool> = APPROVAL.create()?
+    let _ = ASK_PERSON.run(Question { what: what.clone(), approval: ticket.id.clone() })?
+    ticket.future.wait_for(AN_HOUR)? ?? false
+}
+
+/// A tool that fails is for the model to deal with. A cancellation isn't.
+priv fn result_of(move future: durable.Future<str>) -> str needs { durable.Journal } fails { durable.Stop } {
+    future.wait() catch {
+        durable.Stop.Failed(why) => { if why == durable.CANCELLED { fail .Failed(why.clone()) }; "failed: ${why.message}" },
+        _ => ?,
+    }
+}
+
+pub layer Agent.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(SAY) { text => say(text)? }? }
+}

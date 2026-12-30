@@ -1,0 +1,12 @@
+namespace transfer;
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Transfer.Actions, durable.Live, Transfer.Handlers } { durable.serve()? }
+}
+
+pub layer Transfer.Actions: durable.Actions needs { std.sys.Stdio } {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(SCREEN) { order, _ => if order.to == "mallory" { fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }; durable.Nothing {} }?
+        call.on(TELL) { receipt, once => std.sys.Stdio.eprintln("to ${receipt.account}: ${receipt.text}, once: $once"); durable.Nothing {} }
+    }
+}

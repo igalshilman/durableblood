@@ -1,4 +1,6 @@
-# `make verify` is what has to pass before a push. `make all` adds what takes minutes.
+# `make fast` while you work and before a commit: seconds. `make verify` before a push: it adds the
+# simulations, when what they run changed. CI does the rest: `e2e`, `differential` and `recorded` for every
+# push, and `mutants` once a week.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -21,9 +23,17 @@ SCRIPTS ?= 2000
 # For `make e2e`, which gets one from npm.
 RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 
-.PHONY: verify all deps build lint test e2e mutants differential recorded shared-core toolchain
+# The simulations are slow. Whatever else has tests is fast.
+FAST = $(filter-out sim/,$(sort $(dir $(wildcard */*_tests.blood)))) examples/
+SIMULATED = $(wildcard core/*.blood wire/*.blood log/*.blood inbox/*.blood vm/*.blood pb/*.blood sim/*.blood) package.blood package.lock workspace.blood
 
-verify: build lint test
+EXAMPLES = shop transfer signup lock agent
+
+.PHONY: fast verify slow all deps build lint test e2e mutants differential recorded shared-core toolchain
+
+fast: lint test
+
+verify: fast slow
 
 all: verify e2e differential recorded mutants
 
@@ -39,22 +49,29 @@ build: deps
 # The VMs do no IO: `caps: []` would say so, but it holds for a whole workspace. Then,
 # whatever `blood lint` finds, but for what is in dependencies and generated code, and that a future doesn't copy.
 lint: build
-	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//'; then echo "a slice reaches into the VM"; exit 1; fi
+	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(wildcard core/*.blood log/*.blood inbox/*.blood wire/*.blood vm/*.blood recovery/*.blood)); then echo "the VMs touch the world"; exit 1; fi
-	@out=$$(blood lint 2>&1 || true); \
-	found=$$(grep -E '^(restate|durable|shop)\.|^[a-z]+/|^error' <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
+	@out=$$(blood lint 2>&1) || { echo "$$out"; exit 1; }; \
+	found=$$(grep -E '^(restate|durable|shop|transfer|signup|lock|agent)\.|^[a-z]+/|^error' <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; echo "ok: lint"
 
-# Two tests go through every order of events: that takes over 30 s, the default limit, on a slow machine.
 test: build
-	blood test --timeout 120
+	blood test $(FAST) --timeout 60
+
+# The real VM in a simulated Restate, through every order of events. It takes over 30 s, the default limit
+# of a test, on a slow machine. Blood remembers no test that has a layer with a state, so make does.
+slow: build .blood/simulated
+
+.blood/simulated: $(SIMULATED)
+	blood test sim/ --timeout 120
+	@touch $@
 
 # The example of the SDK, on a real restate-server.
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
-	blood build shop.main -o .e2e/shop --dev
-	python3 sdk/e2e/run.py .e2e/shop $(RESTATE_SERVER)
+	@for example in $(EXAMPLES); do blood build $$example.main -o .e2e/$$example --dev || exit 1; done
+	python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER)
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
 mutants: build

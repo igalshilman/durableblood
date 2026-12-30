@@ -242,5 +242,5 @@ test "answers and writes what the Rust VM does" {
 }
 
 test "the tests of the Rust VM" {
-    provide { std.sys.SystemFs } { repeats("recovery/rust_tests.corpus", 30)? }
+    provide { std.sys.SystemFs } { repeats("recovery/rust_tests.corpus", 70)? }
 }

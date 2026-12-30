@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Plants one bug at a time in a copy of the VM, and tells which tests catch it.
 
-Usage: mutants/run.py [--jobs N] [--shard I/N] [--all] [part of a name]...
-
 Fails when a mutant survives. Stops at the first test that fails, unless told to run --all of them.
 """
-import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
+import argparse, concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
 
 import recovery, sdk
 
@@ -181,11 +179,27 @@ MUTANTS = [
      "if max_attempts is .Some(max) && max <= info.retry_count", "if max_attempts is .Some(max) && max < info.retry_count"),
 ]
 
+MUTANTS += [
+    ("what the VM knows replaces a result that was seen", "inbox/results.blood",
+     "is .Some(sent) && sent[0].at <= results.seen { return }", "is .Some(sent) && false { return }"),
+]
+MUTANTS += [
+    ("a second cancellation reaches the same callees", "inbox/callees.blood", "    callees.ids.clear()\n", ""),
+    ("a failed run loses its metadata", "inbox/runs.blood", ".Failure(failure) => .Failure(failure.clone()) }\n    runs", ".Failure(failure) => .Failure(TerminalFailure { code: failure.code, message: failure.message.clone() }) }\n    runs"),
+    ("a journal may be empty", "vm/receive.blood", "    if vm.start.known_entries == 0 { fail .KnownEntriesIsZero }\n", ""),
+    ("an idempotent request may have an empty scope", "vm/issue.blood", ".IdempotentRequest { r#scope: s, .. } => is_empty_if_present(s),", ".IdempotentRequest { .. } => false,"),
+    ("a result is there after the attempt", "vm/core_vm.blood", "handler_runs(vm) && vm.inbox.is_ready(handle)", "vm.inbox.is_ready(handle)"),
+    ("another handler may be called in replay", "wire/commands.blood",
+     "        d.field(\"handler_name\", recorded.handler_name, issued.handler_name)\n        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"key\", recorded.key, issued.key)\n        d.field(\"headers\", recorded.headers, issued.headers)\n        d.field(\"name\", recorded.name, issued.name)\n        d.field(\"idempotency_key\", recorded.idempotency_key, issued.idempotency_key)\n        d.field(\"scope\", recorded.r#scope, issued.r#scope)\n        d.field(\"limit_key\", recorded.limit_key, issued.limit_key)\n        d.field(\"affinity\", recorded.affinity, issued.affinity)\n        d.field(\"invocation_id_notification_idx\", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)\n        d.field(\"result", 
+     "        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"result"),
+    ("another awakeable may be completed in replay", "wire/commands.blood", "        d.field(\"awakeable_id\", recorded.awakeable_id, issued.awakeable_id)\n", ""),
+]
 MUTANTS += recovery.MUTANTS + sdk.MUTANTS + sdk.REFUSED
 
 def targets_of(copy, path):
     """What to test, one after the other: what is quick first."""
     top = path.split("/")[0]
+    if top == "examples": return [["/".join(path.split("/")[:2]) + "/"]]
     if top == "sdk": return [["sdk/", "examples/"]]
     if top == "package.blood": return [[]]
     parts = sorted(d + "/" for d in os.listdir(copy) if d not in ("sdk", "examples") and glob.glob(os.path.join(copy, d, "*_tests.blood")))
@@ -209,20 +223,26 @@ def run(original, mutant):
             text = out.stdout + out.stderr
             if not ALL and "failed=0" not in text: break
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
-    found = re.findall(r"^(?:restate|durable|shop)\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
+    found = re.findall(r"^(?:restate|durable|shop|transfer|signup|lock|agent)\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
     caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
     if "failed=0" in text: return name, "SURVIVED", []
+    # On a busy machine every test may take too long.
+    if found and all(how == "timeout" for _, how in found): return name, "ONLY BY A TIMEOUT", caught
     return name, "caught by its slice" if len(targets) == 1 and path.split("/")[0] in SLICES else "caught", caught
 
 def main():
     global ALL
-    args, jobs = sys.argv[1:], 3
-    ALL = "--all" in args
-    if ALL: args.remove("--all")
-    if args[:1] == ["--jobs"]: jobs, args = int(args[1]), args[2:]
-    shard, shards = 1, 1
-    if args[:1] == ["--shard"]: (shard, shards), args = map(int, args[1].split("/")), args[2:]
-    chosen = [m for m in MUTANTS if not args or any(a in m[0] for a in args)][shard - 1::shards]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("names", nargs="*", help="only those with one of these in their name")
+    parser.add_argument("--all", action="store_true", help="every test that catches it, not only the first")
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--shard", default="1/1")
+    args = parser.parse_args()
+    ALL, jobs, (shard, shards) = args.all, args.jobs, map(int, args.shard.split("/"))
+    for name in args.names:
+        if not any(name in m[0] for m in MUTANTS): sys.exit(f"no mutant has {name!r} in its name")
+    chosen = [m for m in MUTANTS if not args.names or any(name in m[0] for name in args.names)][shard - 1::shards]
+    if not chosen: sys.exit("no mutants here")
     bad = 0
     # The package as it is now, whatever happens to it in the meantime.
     with tempfile.TemporaryDirectory(prefix="mutants-") as parent, concurrent.futures.ThreadPoolExecutor(jobs) as pool:

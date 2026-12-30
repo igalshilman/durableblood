@@ -1,0 +1,124 @@
+/// Handlers that call each other, and run at the same time.
+namespace durable;
+
+priv const PUT: Handler<u64, u64> = Handler { service: "Box", name: "put", kind: .Exclusive }
+/// Two steps, with something slow in between.
+priv const MOVE: Handler<str, u64> = Handler { service: "Box", name: "move", kind: .Exclusive }
+priv const LOOK: Handler<Nothing, u64> = Handler { service: "Box", name: "look", kind: .Shared }
+priv const HELD: State<u64> = State { service: "Box", name: "held" }
+priv const WEIGH: Action<u64, u64> = Action { name: "weigh" }
+/// Reads, does something slow, and writes: what two of them do at once gets lost.
+priv const CARELESS: Handler<u64, u64> = Handler { service: "Careless", name: "add" }
+priv const PATIENT: Handler<u64, u64> = Handler { service: "Careless", name: "wait" }
+priv const LATER: Handler<u64, u64> = Handler { service: "Careless", name: "later" }
+
+priv layer Box.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(PUT) { n => put(n)? }?
+        call.on(MOVE) { to => move_to(to)? }?
+        call.on(LOOK) { _ => HELD.get()? ?? 0 }?
+        call.on(CARELESS) { n => PUT.of("a").call(LOOK.of("a").call(Nothing {})? + n)? }?
+        call.on(PATIENT) { n => durable.sleep(n)?; n }?
+        call.on(LATER) { n => PUT.of("a").send(1, n)?; PUT.of("a").send(2)?; durable.sleep(10)?; LOOK.of("a").call(Nothing {})? }?
+    }
+}
+
+priv fn put(n: u64) -> u64 needs { Journal } fails { Stop } { let weighed: u64 = WEIGH.run(n)?; HELD.set(weighed)?; weighed }
+
+priv fn move_to(to: str) -> u64 needs { Journal } fails { Stop } {
+    let n: u64 = HELD.get()? ?? 0
+    HELD.set(0)?
+    PUT.of(to).call(n)?
+}
+
+priv layer Scales: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(WEIGH) { n, _ => n } } }
+
+priv const SMOOTH: Bounds = Bounds { lost_answers: 0, failures: 0 }
+
+test "a called handler runs, and changes its own object" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let stories: Stories<u64> = explore(MOVE.of("a"), "b", Start { state: [HELD.of("a").holding(5)] })
+        stories.expect_sometimes("it moves") { end => end.outcome == .Returned(5) && end.state(HELD.of("a")) == .Some(0) && end.state(HELD.of("b")) == .Some(5) }
+        stories.expect_sometimes("it is lost") { end => end.outcome is .Failed(_) && end.state(HELD.of("a")) == .Some(0) && end.state(HELD.of("b")).is_none() }
+    }
+}
+
+test "an object has one exclusive handler at a time, and may wait for itself" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let stuck: str = explore(MOVE.of("a"), "a", Start { bounds: SMOOTH }).counterexample({ _ => true }) ?? ""
+        assert stuck.contains("handler: waits for call Box[a]/put(0)\n  Box[a]/put: waits until it is its turn with Box/a\n  => STUCK")
+        // Each waits for the other's object.
+        let both: Stories<u64> = explore(MOVE.of("a"), "b", Start { beside: [MOVE.of("b").with("a")], bounds: SMOOTH })
+        both.expect_sometimes("they are lucky") { end => end.outcome is .Returned(_) }
+        assert (both.counterexample({ _ => true }) ?? "").contains("STUCK")
+    }
+}
+
+test "what two do at once can get lost" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let stories: Stories<u64> = explore(CARELESS, 1, Start { beside: [CARELESS.with(2)], bounds: SMOOTH })
+        stories.expect_sometimes("one after the other") { end => end.state(HELD.of("a")) == .Some(3) }
+        stories.expect_sometimes("the second is lost") { end => end.state(HELD.of("a")) == .Some(1) }
+        stories.expect_sometimes("the first is lost") { end => end.state(HELD.of("a")) == .Some(2) }
+        stories.expect_always("both return") { end => end.outcomes(CARELESS).all { outcome => outcome is .Returned(_) } && end.outcomes(CARELESS).len() == 2 }
+        stories.expect_at_any_moment("one weighs at a time") { now => now.performed(WEIGH).len() <= now.outcomes(PUT.of("a")).filter({ o => o is .Returned(_) }).len() + 1 }
+    }
+}
+
+test "a cancellation is passed on, and what was done all the same is told" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let stories: Stories<u64> = explore(CARELESS, 1, Start { bounds: Bounds { cancellations: 1, lost_answers: 0, failures: 0 } })
+        stories.expect_always("known") { end => (end.outcome == .Returned(1)) == (end.state(HELD.of("a")) == .Some(1)) }
+        stories.expect_sometimes("cancelled") { end => end.outcome == .Failed(CANCELLED) && end.outcomes(PUT) == [.Failed(CANCELLED)] }
+        stories.expect_sometimes("before it began") { end => end.outcomes(PUT) == [.Failed(CANCELLED)] && end.performed(WEIGH).is_empty() }
+    }
+}
+
+test "what is sent for later comes later" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let soon: Stories<u64> = explore(LATER, 5, Start { bounds: SMOOTH })
+        soon.expect_sometimes("in order") { end => end.outcome == .Returned(1) }
+        soon.expect_sometimes("slowly") { end => end.outcome == .Returned(2) }
+        soon.expect_always("both arrive") { end => end.outcomes(PUT.of("a")).len() == 2 }
+        let late: Stories<u64> = explore(LATER, 60, Start { bounds: SMOOTH })
+        late.expect_always("not before the shorter one") { end => end.state(HELD.of("a")) == .Some(1) }
+    }
+}
+
+/// What compiles, and Restate refuses.
+priv const WRONG: Handler<str, Nothing> = Handler { service: "Box", name: "wrong", kind: .Shared }
+priv const WRONG_SERVICE: Handler<Nothing, Option<u64>> = Handler { service: "Careless", name: "wrong" }
+priv const THEIRS: State<u64> = State { service: "Careless", name: "held" }
+
+priv layer Wrong.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(WRONG) { how =>
+            match how {
+                "writes" => HELD.set(1)?,
+                "clears" => HELD.clear()?,
+                "calls nobody" => { let _ = PUT.call(1)? },
+                "sends nobody" => PUT.send(1)?,
+                "gives a service a key" => { let _ = PATIENT.of("a").call(1)? },
+                _ => { let _ = THEIRS.get()? },
+            }
+            Nothing {}
+        }?
+        call.on(WRONG_SERVICE) { _ => HELD.get()? }?
+    }
+}
+
+test "what Restate would refuse" {
+    provide { Journal.Model, Wrong.Handlers, Scales } {
+        for (how, why) in [
+            ("writes", "Box[a]/wrong writes `held`, and only an `.Exclusive` handler may"),
+            ("clears", "Box[a]/wrong writes `held`, and only an `.Exclusive` handler may"),
+            ("calls nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
+            ("sends nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
+            ("gives a service a key", "calls Careless[a]/wait with a key, and it isn't of an object"),
+            ("reads theirs", "Box[a]/wrong uses `held`, which is kept by Careless: only its handlers can"),
+        ] {
+            assert (explore(WRONG.of("a"), how).counterexample({ _ => true }) ?? "").ends_with("WRONG: $why")
+        }
+        assert (explore(WRONG_SERVICE, Nothing {}).counterexample({ _ => true }) ?? "").contains("kept by Box")
+    }
+}

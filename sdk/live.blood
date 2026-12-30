@@ -32,6 +32,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
     let session: Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
     fn open(move opened: Session) { Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
     fn close() -> Option<Session> { Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
+    fn is_awakeable(id: str) -> bool { is_awakeable_id(id) }
     fn issue(command: Command) -> Issued fails { Stop } {
         Shared.with_mutex<Option<Session>, Result<Issued, Stop>>(session, { mut at: Option<Session> =>
             let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
@@ -102,9 +103,9 @@ priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restat
             s.vm.sys_send(to_core(target), std.bytes.of_str(input), at)?
         },
         .Sleep { ms } => s.vm.sys_sleep(restate.Duration.from_millis(now_ms().saturating_add(ms)))?,
-        .Get { key } => s.vm.sys_state_get(key)?,
-        .Set { key, value } => { s.vm.sys_state_set(key, std.bytes.of_str(value))?; return Issued { slot: NO_RESULT } },
-        .Clear { key } => { s.vm.sys_state_clear(key)?; return Issued { slot: NO_RESULT } },
+        .Get { key, .. } => s.vm.sys_state_get(key)?,
+        .Set { key, value, .. } => { s.vm.sys_state_set(key, std.bytes.of_str(value))?; return Issued { slot: NO_RESULT } },
+        .Clear { key, .. } => { s.vm.sys_state_clear(key)?; return Issued { slot: NO_RESULT } },
         .Awakeable => {
             let awakeable: restate.AwakeableHandle = s.vm.sys_awakeable()?
             return Issued { slot: Slot { raw: awakeable.handle.raw }, id: awakeable.id.clone() }
@@ -115,6 +116,13 @@ priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restat
         },
     }
     Issued { slot: Slot { raw: handle.raw } }
+}
+
+/// The id of an invocation, of 24 bytes, and the number of a signal or, of old, an entry.
+priv fn is_awakeable_id(id: str) -> bool {
+    if !id.starts_with("sign_1") && !id.starts_with("prom_1") { return false }
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(id[6..], .UrlNoPad)
+    raw is .Some(bytes) && bytes.len() == 28
 }
 
 priv const NO_RESULT: Slot = Slot { raw: 0 }
@@ -187,7 +195,11 @@ priv fn Session.take(mut s: Session, slot: Slot) -> Option<str> needs { restate.
     let taken = try s.vm.take_notification(restate.NotificationHandle { raw: slot.raw })
     match taken {
         .Ok(.Some(.Success(bytes))) => .Some(std.text.from_utf8_lossy(bytes.view_of())),
-        .Ok(.Some(.Failure(failure))) => fail .Failed(Failure { message: failure.message.clone(), code: failure.code }),
+        .Ok(.Some(.Failure(failure))) => {
+            // A call it was passed on to: so the handler hears of it.
+            if failure.code == CANCELLED.code { s.is_cancelled = false }
+            fail .Failed(Failure { message: failure.message.clone(), code: failure.code })
+        },
         .Ok(.Some(_)) => .None,
         .Ok(.None) | .Err(_) => fail .Interrupted,
     }

@@ -27,7 +27,7 @@ priv const TRY_TWICE: Action<u64, u64> = Action { name: "try twice", retry: .AtM
 priv const INSIST: Action<u64, u64> = Action { name: "insist", retry: .Forever }
 priv const OTHER: Handler<u64, u64> = Handler { service: "Other", name: "other", kind: .Exclusive }
 priv const ANY: Handler<Vec<Op>, Vec<str>> = Handler { service: "Any", name: "any", kind: .Exclusive }
-priv const KEPT: State<u64> = State { name: "kept" }
+priv const KEPT: State<u64> = State { service: "Any", name: "kept" }
 priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
 
 priv enum Started { Result(Future<u64>), Timer(Slot) }
@@ -118,6 +118,8 @@ priv struct Issuance {
     /// Of a timer, or a call that is sent.
     priv due: u64 = 0,
     priv is_done: bool = false,
+    /// Of a call: the state machine passed a cancellation on to it.
+    priv is_cancelled: bool = false,
 }
 
 priv struct Restate {
@@ -137,7 +139,7 @@ priv struct Restate {
 priv fn Restate.new(input: str) -> Restate {
     let value = restate.pb.Value { content: std.bytes.of_str(input) }
     let r = Restate { journal: [restate.frame(restate.pb.InputCommandMessage { value: .Some(value) })] }
-    for (key, value) in WITH_A_CANCELLATION.state { r.state.insert(key.clone(), std.bytes.of_str(value)) }
+    r.state.insert(KEPT.name.clone(), std.bytes.of_str("7"))
     r
 }
 
@@ -189,7 +191,7 @@ priv fn Restate.store(mut r: Restate, raw: restate.RawMessage<restate.MessageTyp
         .CallCommand => {
             let call: restate.pb.CallCommandMessage = raw.decode_to<restate.pb.CallCommandMessage>(0)?
             r.keep(raw)
-            r.journal.push(restate.frame(restate.pb.CallInvocationIdCompletionNotificationMessage { completion_id: call.invocation_id_notification_idx, invocation_id: "callee" }))
+            r.journal.push(restate.frame(restate.pb.CallInvocationIdCompletionNotificationMessage { completion_id: call.invocation_id_notification_idx, invocation_id: "callee ${call.result_completion_id}" }))
             let input: Option<u64> = try std.json.decode<u64>(std.text.from_utf8_lossy(call.parameter.view_of()))
             r.commands.push(Issuance { ty, id: call.result_completion_id, input: input ?? 0 })
             return
@@ -202,7 +204,12 @@ priv fn Restate.store(mut r: Restate, raw: restate.RawMessage<restate.MessageTyp
         .ClearStateCommand => { let _ = r.state.remove(std.text.from_utf8_lossy(raw.decode_to<restate.pb.ClearStateCommandMessage>(0)?.key.view_of())); Issuance { ty } },
         .OneWayCallCommand => Issuance { ty, due: raw.decode_to<restate.pb.OneWayCallCommandMessage>(0)?.invoke_time },
         // The state machine cancels the callees by itself.
-        .SendSignalCommand => { r.keep(raw); return },
+        .SendSignalCommand => {
+            let callee: str = raw.decode_to<restate.pb.SendSignalCommandMessage>(0)?.target_invocation_id.clone()
+            for i in 0..r.commands.len() { if callee == "callee ${r.commands[i].id}" { r.commands[i].is_cancelled = true } }
+            r.keep(raw)
+            return
+        },
         _ => Issuance { ty },
     }
     if !raw.header.ty.is_command() { return }
@@ -239,7 +246,7 @@ priv fn Restate.signal(mut r: Restate, id: u32, value: Option<str>) {
 }
 
 /// Has the story happen to the handler on the real state machine, and tells how it ends there.
-priv fn retell(input: str, story: Story) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+priv fn retell(input: str, story: Call) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
     let r: Restate = Restate.new(input)
     r.attempt()?
     for slot in story.settled {
@@ -295,7 +302,8 @@ priv fn live_through(mut t: std.Tape, input: str) -> Option<Result<str, Failure>
             let i: u64 = next[picked]
             if r.now < r.commands[i].due { r.now = r.commands[i].due }
             let answer: u64 = r.commands[i].input + 1
-            r.finish(i, .Ok(.Some("$answer")))
+            // A cancellation is passed on to a call, which may be done all the same.
+            r.finish(i, if r.commands[i].is_cancelled && t.bool() { .Err(CANCELLED.clone()) } else { .Ok(.Some("$answer")) })
         } else if !is_cancelled && (picked == next.len() || next.is_empty()) { is_cancelled = true; r.signal(1, .None) }
         else if next.is_empty() && !is_active { break }
     }
@@ -369,7 +377,7 @@ priv fn some_ops(mut t: std.Tape, most: u64) -> Vec<Op> {
     ops
 }
 
-priv const WITH_A_CANCELLATION: Start = Start { state: [("kept", "7")], bounds: Bounds { cancellations: 1 } }
+priv const WITH_A_CANCELLATION: Start = Start { state: [KEPT.of("key").holding(7)], bounds: Bounds { cancellations: 1 } }
 
 test "every story goes the same way on the real state machine" {
     verify.property(.{ name: "retold", trials: 150 }) { mut t =>
@@ -377,7 +385,7 @@ test "every story goes the same way on the real state machine" {
         let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
         let wrong: Option<str> = .None
         for ending in told.endings {
-            let there = try { provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), ending.story)? } }
+            let there = try { provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), ending.story.calls[0])? } }
             let is_same: bool = match there {
                 .Ok(.Ok(.Some(.Ok(text)))) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
                 .Ok(.Ok(.Some(.Err(why)))) => ending.outcome is .Failed(told) && told == why,

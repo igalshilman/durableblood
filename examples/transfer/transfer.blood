@@ -1,0 +1,78 @@
+/// Transfers between accounts: money moves from one to the other, or stays where it was.
+namespace transfer;
+
+@derive(std.Json, Eq, Show)
+pub struct Order { pub from: str, pub to: str, pub cents: u64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Receipt { pub account: str, pub text: str }
+
+pub const TRANSFER: durable.Handler<Order, durable.Nothing> = durable.Handler { service: "Transfer", name: "run" }
+
+/// The key is the number of the account. Those that change it give back the balance after it.
+pub const OPEN: durable.Handler<durable.Nothing, u64> = durable.Handler { service: "Account", name: "open", kind: .Exclusive }
+pub const DEPOSIT: durable.Handler<u64, u64> = durable.Handler { service: "Account", name: "deposit", kind: .Exclusive }
+pub const WITHDRAW: durable.Handler<u64, u64> = durable.Handler { service: "Account", name: "withdraw", kind: .Exclusive }
+pub const BALANCE: durable.Handler<durable.Nothing, u64> = durable.Handler { service: "Account", name: "balance", kind: .Shared }
+
+/// In cents, and none for an account that isn't open.
+pub const MONEY: durable.State<u64> = durable.State { service: "Account", name: "money" }
+
+/// Refuses what looks like fraud.
+pub const SCREEN: durable.Action<Order, durable.Nothing> = durable.Action { name: "screen" }
+/// `.Forever`: once the money moved, nothing makes the transfer fail any more.
+pub const TELL: durable.Action<Receipt, durable.Nothing> = durable.Action { name: "tell", retry: .Forever }
+
+pub const SCREENING_MS: u64 = 10_000
+
+priv fn transfer(order: Order) -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    let screened = SCREEN.start(order)?.wait_for(SCREENING_MS)?
+    if screened is .None { fail .Failed(durable.Failure { message: "the screening takes too long", code: 504 }) }
+    let _ = WITHDRAW.of(order.from).call(order.cents)?
+    let _ = DEPOSIT.of(order.to).call(order.cents) catch {
+        durable.Stop.Failed(why) => {
+            DEPOSIT.of(order.from).send(order.cents)?
+            fail .Failed(why.clone())
+        },
+        _ => ?,
+    }
+    // Both at once.
+    let sent = TELL.start(Receipt { account: order.from.clone(), text: "sent ${order.cents} to ${order.to}" })?
+    let got = TELL.start(Receipt { account: order.to.clone(), text: "got ${order.cents} from ${order.from}" })?
+    let _ = sent.wait()?
+    got.wait()?
+}
+
+priv fn money() -> u64 needs { durable.Journal } fails { durable.Stop } {
+    if MONEY.get()? is .Some(cents) { return cents }
+    fail .Failed(durable.Failure { message: "there is no account ${durable.key()}", code: 404 })
+}
+
+priv fn open_account() -> u64 needs { durable.Journal } fails { durable.Stop } {
+    if MONEY.get()? is .Some(cents) { return cents }
+    MONEY.set(0)?
+    0
+}
+
+priv fn deposit(cents: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let after: u64 = money()?.saturating_add(cents)
+    MONEY.set(after)?
+    after
+}
+
+priv fn withdraw(cents: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let before: u64 = money()?
+    if before < cents { fail .Failed(durable.Failure { message: "not enough money", code: 402 }) }
+    MONEY.set(before - cents)?
+    before - cents
+}
+
+pub layer Transfer.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } {
+        call.on(TRANSFER) { order => transfer(order)? }?
+        call.on(OPEN) { _ => open_account()? }?
+        call.on(DEPOSIT) { cents => deposit(cents)? }?
+        call.on(WITHDRAW) { cents => withdraw(cents)? }?
+        call.on(BALANCE) { _ => money()? }?
+    }
+}

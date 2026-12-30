@@ -208,13 +208,14 @@ test "a server that can't stream: every wait suspends" {
 // --- NonDeterminismErrors
 
 test "code that changed is told apart from the journal, and does nothing" {
-    let after_change: Vec<Vec<Op>> = [
-        [.Call { program: 1 }, await_one(0)],
-        [.Set { key: 1, value: 2 }, .Sleep, await_one(0)],
+    // Either all of it is old, or all of it is new.
+    let after_change: Vec<(Vec<Op>, str)> = [
+        ([.Call { program: 1 }, await_one(0)], "0= | 0=- | killed"),
+        ([.Set { key: 1, value: 2 }, .Sleep, await_one(0)], "0=- | killed"),
     ]
-    for changed in after_change {
+    for (changed, expected) in after_change {
         // Before the first command is stored, any code will do.
         let rules = Rules { programs: [[.Set { key: 1, value: 1 }, .Sleep, await_one(0)], []], drifted: .Some(changed.clone()), crashes: 1, hang_ups: 1 }
-        assert endings("drift", rules).contains("killed")
+        assert endings("drift", rules) == expected
     }
 }

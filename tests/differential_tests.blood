@@ -310,6 +310,14 @@ priv fn fields_of(frame: Vec<u8>) -> Vec<str> {
     fields
 }
 
+/// Whether the VM couldn't read a message: it says so in an answer, or in the error frame.
+priv fn can_not_read(answer: str, output: str) -> bool {
+    for words in ["cannot decode protocol message type", "Cannot convert a eager state key into UTF-8 String"] {
+        if answer.contains(words) || output.contains(std.enc.hex_str(std.bytes.of_str(words).view_of())) { return true }
+    }
+    false
+}
+
 /// What differs from the corpus, script by script: the first difference of each.
 priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs { Wire, Wire.Reader } fails { Error } {
     let lines: Vec<str> = std.text.lines(corpus)
@@ -332,6 +340,8 @@ priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs
             calls += 1
             let same_output: bool = lines[at + 2] == "> $output"
                 || same_eager_state(unhex(std.text.splitn(lines[at + 2], " ", 2)[1]), bytes)
+            // What a library says about bytes it can't read are its own words, and nothing works after.
+            if can_not_read(lines[at + 1], lines[at + 2]) && can_not_read(answer, output) { while at < lines.len() && !lines[at].is_empty() { at += 1 }; break }
             if lines[at + 1] != "= $answer" || !same_output {
                 differences.push("line ${at + 1}: ${lines[at]}\n  rust  ${lines[at + 1]}\n        ${lines[at + 2]}\n  blood = $answer\n        > $output")
                 while at < lines.len() && !lines[at].is_empty() { at += 1 }

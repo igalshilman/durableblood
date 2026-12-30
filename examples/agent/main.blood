@@ -1,0 +1,14 @@
+/// The agent with a model that only repeats: put a call of a real one here.
+namespace agent;
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Agent.Actions, durable.Live, Agent.Handlers } { durable.serve()? }
+}
+
+pub layer Agent.Actions: durable.Actions needs { std.sys.Stdio } {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(ASK_MODEL) { history, _ => Reply { text: "You said: ${history[history.len() - 1].text}", uses: [] } }
+        call.on(USE_TOOL) { what, _ => fail .ForGood(durable.Failure { message: "there is no tool ${what.tool}" }) }?
+        call.on(ASK_PERSON) { question, _ => std.sys.Stdio.eprintln("${question.what.tool}(${question.what.input})? ${question.approval}"); durable.Nothing {} }
+    }
+}

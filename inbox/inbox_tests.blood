@@ -172,6 +172,31 @@ test "a run lives once, whatever happens in any order" {
     assert checked > 7_776
 }
 
+test "this attempt hears of a failed run what the next ones will" {
+    let inbox = Inbox.new(VmOptions {})
+    let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    let _ = inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+    let failure = TerminalFailure { code: 409, message: "taken", metadata: [Metadata { key: "by", value: "whom" }] }
+    let proposal: restate.pb.ProposeRunCompletionMessage = inbox.propose(handle, .TerminalFailure(failure.clone()), EntryRetryInfo {}, .Infinite)?
+    inbox.ack(1)?
+    assert inbox.next_step(.Single(handle), false)? == .GoOn
+    assert inbox.take(handle)? == .Some(.Failure(failure.clone()))
+    assert proposal.result is .Some(.Failure(stored)) && failure_from_pb(stored) == failure
+}
+
+test "a result the handler was let to see stays, whatever the VM knows" {
+    let results: Results = Results.new(.Queued)
+    let handle: NotificationHandle = results.new_handle(.Completion(1))
+    let other: NotificationHandle = results.new_handle(.Completion(2))
+    results.deliver(.Completion(1), .Void)
+    let _ = results.look_for(.Single(handle))
+    results.deliver(.Completion(2), .Void)
+    for id in [1u32, 2] { results.resolve(id, .Success([7])) }
+    assert results.take(handle) == .Some(.Void)
+    // Nobody looked at this one yet.
+    assert results.take(other) == .Some(.Success([7]))
+}
+
 test "the first awaited run is executed, and no other" {
     let inbox = Inbox.new(VmOptions {})
     let handles: Vec<NotificationHandle> = []
@@ -273,6 +298,9 @@ test "a cancellation goes down to the calls and sends the SDK chose" {
             assert inbox.next_step(UnresolvedFuture.first_completed([]), false)? == .Cancel { callees }
             // It is told once.
             assert inbox.next_step(UnresolvedFuture.first_completed([]), false)? is .Wait { .. }
+            // Who cancels again reaches what came since, and nothing twice.
+            inbox.results.deliver(.Cancel, .Void)
+            assert inbox.next_step(UnresolvedFuture.first_completed([]), false)? == .Cancel { callees: [] }
         }
     }
 }

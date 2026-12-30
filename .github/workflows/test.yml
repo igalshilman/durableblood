@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # By hand, or once a week, it is all of it: mutants too.
   workflow_dispatch:
+  schedule:
+    - cron: "23 3 * * 1"
 
 permissions:
   contents: read
@@ -41,8 +44,10 @@ jobs:
       - run: make recorded
       - run: make differential SEED=${{ github.run_id }}
 
-  # Whether the tests catch the bugs planted in the VM and the SDK.
+  # Whether the tests catch the bugs planted in the VM and the SDK. It says something about the tests, and
+  # takes too long to ask at every push.
   mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30

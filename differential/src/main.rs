@@ -488,6 +488,8 @@ struct Attempt {
     signals: u32,
     /// Acks of the runs proposed.
     acks: Vec<Vec<u8>>,
+    /// What the last await that completed was about.
+    awaited: Vec<u32>,
 }
 
 impl Attempt {
@@ -517,6 +519,10 @@ impl Attempt {
         let words: Vec<&str> = result.split(' ').collect();
         match (result.as_bytes().first(), op[0].as_str()) {
             (_, "await") => {
+                if result == "any" {
+                    let handles = op[1].split(|c: char| !c.is_ascii_digit());
+                    self.awaited = handles.filter_map(|n| n.parse().ok()).collect();
+                }
                 if words[0] == "run" {
                     let run = words[1].parse().unwrap();
                     self.executing.insert(run);
@@ -705,11 +711,69 @@ fn some_value(rng: &mut Rng) -> String {
     }
 }
 
+/// A result nobody waits for, or of another kind than expected, or an ack of anything.
+fn anything(a: &mut Attempt) -> Vec<u8> {
+    use pb::notification_template::{Id, Result as R};
+    let completion_id = a.rng.below(a.handles.len() + 3) as u32;
+    if a.rng.percent(10) {
+        let ack = pb::ProposeRunCompletionAckMessage { completion_id };
+        return frame(
+            MessageType::ProposeRunCompletionAck.into(),
+            &ack.encode_to_vec(),
+        );
+    }
+    let id = match a.rng.below(6) {
+        0..=3 => Id::CompletionId(completion_id),
+        4 => Id::SignalId(a.rng.below(22) as u32),
+        _ => Id::SignalName("".into()),
+    };
+    let ty = *a.rng.pick(&[
+        MessageType::SleepCompletionNotification,
+        MessageType::CallCompletionNotification,
+        MessageType::CallInvocationIdCompletionNotification,
+        MessageType::GetLazyStateCompletionNotification,
+        MessageType::RunCompletionNotification,
+        MessageType::SignalNotification,
+    ]);
+    let result = match a.rng.below(6) {
+        0 => R::Void(Default::default()),
+        1 => R::Failure(some_failure(&mut a.rng)),
+        2 => R::InvocationId("inv_q".into()),
+        3 => R::StateKeys(pb::StateKeys {
+            keys: vec!["q".into()],
+        }),
+        _ => R::Value(Bytes::from(some_bytes(&mut a.rng)).into()),
+    };
+    let sent = notification(ty, id, result);
+    if a.rng.percent(60) {
+        a.invocation.journal.push(sent.clone());
+    }
+    sent
+}
+
+/// Changes a byte or two, or loses them.
+fn corrupt(rng: &mut Rng, bytes: &mut Vec<u8>) {
+    for _ in 0..1 + rng.below(2) {
+        let i = rng.below(bytes.len());
+        match rng.below(3) {
+            0 => bytes[i] ^= 1 << rng.below(8),
+            1 => bytes[i] = rng.below(256) as u8,
+            _ => {
+                bytes.remove(i);
+            }
+        }
+    }
+}
+
 /// Answers the runtime owes, one of them picked at random.
 fn some_answer(a: &mut Attempt) -> Option<Vec<u8>> {
     use pb::notification_template::{Id, Result as R};
     if !a.acks.is_empty() && a.rng.percent(60) {
         return Some(a.acks.remove(0));
+    }
+    // Whatever for whatever, now and then.
+    if a.rng.percent(4) {
+        return Some(anything(a));
     }
     // What no runtime should send: something twice, a second start, or the result of another command.
     if a.rng.percent(1) && !a.invocation.journal.is_empty() {
@@ -726,8 +790,8 @@ fn some_answer(a: &mut Attempt) -> Option<Vec<u8>> {
     }
     if a.rng.percent(12) {
         let id = match a.rng.below(8) {
-            0 => Id::SignalId(1),
-            1..=4 => Id::SignalId(17 + a.rng.below(a.signals as usize + 1) as u32),
+            0..=2 => Id::SignalId(1),
+            3..=5 => Id::SignalId(17 + a.rng.below(a.signals as usize + 1) as u32),
             _ => Id::SignalName(a.rng.pick(&["x", "y"]).to_string()),
         };
         let result = match a.rng.below(4) {
@@ -775,6 +839,29 @@ fn some_answer(a: &mut Attempt) -> Option<Vec<u8>> {
     Some(f)
 }
 
+/// The same operation with another key, name, target or the like.
+fn with_other_field(rng: &mut Rng, o: &Op) -> Op {
+    let mut o = o.clone();
+    let fields: &[usize] = match o[0].as_str() {
+        "get" | "clear" | "sigdone" => &[1, 2],
+        "set" => &[1, 3],
+        "keys" | "clearall" | "awkdone" | "cancel" | "pget" | "ppeek" | "pdone" | "run" => &[1],
+        "sleep" => &[2],
+        "call" | "send" => &[1, 2, 3, 4, 5, 6, 7, 8, 10],
+        "attach" | "output" => {
+            o[1] = some_attach(rng);
+            return o;
+        }
+        _ => return o,
+    };
+    let i = *rng.pick(fields);
+    o[i] = match (o[0].as_str(), i) {
+        ("call" | "send", 7 | 8) => some_target(rng)[i - 1].clone(),
+        _ => "other".into(),
+    };
+    o
+}
+
 /// The same operation on another payload, if it has one.
 fn with_other_payload(o: &Op) -> Op {
     let mut o = o.clone();
@@ -797,6 +884,9 @@ fn other(payload: &str) -> String {
 }
 
 fn some_future(a: &mut Attempt, depth: usize) -> String {
+    if a.rng.percent(1) {
+        return a.rng.pick(&["1", "900", "4294967295"]).to_string();
+    }
     if depth == 0 || a.rng.percent(45) {
         let from_end = a.rng.below(a.handles.len().min(6));
         return a.handles[a.handles.len() - 1 - from_end].to_string();
@@ -860,6 +950,29 @@ fn some_attach(rng: &mut Rng) -> String {
 
 fn some_policy(rng: &mut Rng) -> String {
     let pause = if rng.percent(20) { 1 } else { 0 };
+    if rng.percent(20) {
+        let ms = [
+            "0",
+            "1",
+            "3",
+            "4294967296",
+            "9007199254740993",
+            "9223372036854775807",
+            "18446744073709551615",
+        ];
+        let factors = ["0", "1", "3", "5", "7", "400000", "4294967295"];
+        let attempts = ["-", "0", "1", "3", "4294967294", "4294967295"];
+        let (max, within) = (
+            if rng.percent(50) { "-" } else { *rng.pick(&ms) },
+            if rng.percent(60) { "-" } else { *rng.pick(&ms) },
+        );
+        return format!(
+            "exp:{}:{}:{max}:{}:{within}:{pause}",
+            rng.pick(&ms),
+            rng.pick(&factors),
+            rng.pick(&attempts)
+        );
+    }
     let limit = |rng: &mut Rng| rng.pick(&["-", "1", "2", "5"]).to_string();
     match rng.below(5) {
         0 => "inf".into(),
@@ -889,7 +1002,13 @@ fn some_op(a: &mut Attempt) -> Op {
     let bytes = hex(&some_bytes(&mut a.rng));
     let outcome = some_value(&mut a.rng);
     loop {
-        return match a.rng.below(100) {
+        // Runs mostly end, and what completed is mostly taken.
+        let next = match a.rng.below(100) {
+            0..=14 if !a.executing.is_empty() => 48,
+            15..=34 if !a.awaited.is_empty() => 75,
+            _ => a.rng.below(100),
+        };
+        return match next {
             0..=4 => op(&["get", key, label, unstable]),
             5..=6 => op(&["keys", label]),
             7..=10 => op(&["set", key, &bytes, label, unstable]),
@@ -921,7 +1040,7 @@ fn some_op(a: &mut Attempt) -> Op {
             40 => op(&["pget", key]),
             41 => op(&["ppeek", key]),
             42 => op(&["pdone", key, &outcome, unstable]),
-            43..=47 => op(&["run", if label == "-" { "side" } else { label }]),
+            43..=47 => op(&["run", a.rng.pick(&["side", "side", "step", ""])]),
             48..=55 if !a.executing.is_empty() => {
                 let running: Vec<u32> = a.executing.iter().copied().collect();
                 let run = a.rng.pick(&running).to_string();
@@ -934,7 +1053,7 @@ fn some_op(a: &mut Attempt) -> Op {
                     "prop",
                     &run,
                     &result,
-                    a.rng.pick(&["0", "20", "900"]),
+                    a.rng.pick(&["0", "20", "900", "18446744073709551615"]),
                     &policy,
                 ])
             }
@@ -947,8 +1066,12 @@ fn some_op(a: &mut Attempt) -> Op {
                 op(&["await", &future])
             }
             75..=79 if known => {
-                let i = a.rng.below(a.handles.len());
-                op(&["take", &a.handles[i].to_string()])
+                let of = if a.awaited.is_empty() || a.rng.percent(10) {
+                    &a.handles
+                } else {
+                    &a.awaited
+                };
+                op(&["take", &a.rng.pick(of).to_string()])
             }
             80..=81 if known => op(&["done", &a.handles[a.handles.len() - 1].to_string()]),
             82 => op(&["state"]),
@@ -988,8 +1111,18 @@ fn start(a: &mut Attempt) -> Vec<u8> {
             .collect(),
         partial_state: a.invocation.partial,
         key: "obj".into(),
-        retry_count_since_last_stored_entry: a.rng.below(3) as u32,
-        duration_since_last_stored_entry: a.rng.below(2) as u64 * 777,
+        retry_count_since_last_stored_entry: *a.rng.pick(&[
+            0,
+            0,
+            1,
+            1,
+            2,
+            2,
+            31,
+            u32::MAX - 1,
+            u32::MAX,
+        ]),
+        duration_since_last_stored_entry: *a.rng.pick(&[0, 0, 777, 777, 1 << 33, u64::MAX]),
         random_seed: 42,
         scope: a.rng.percent(20).then(|| "tenant".into()),
         limit_key: a.rng.percent(20).then(|| "limit".into()),
@@ -1017,6 +1150,7 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
         recording: true,
         signals: 0,
         acks: vec![],
+        awaited: vec![],
         rng: Rng(rng.next()),
     };
     // Ephemeral commands and the runs executing end with the attempt.
@@ -1027,6 +1161,9 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
     let mut wire = start(&mut a);
     for f in &a.invocation.journal {
         wire.extend(f);
+    }
+    if rng.percent(4) {
+        corrupt(&mut rng, &mut wire);
     }
     if rng.percent(3) {
         // Something is missing, or isn't what it should be.
@@ -1065,7 +1202,11 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
         }
         if i == changed_at {
             // The code changed: something is gone, new, serialized otherwise, or ends early.
-            match rng.below(8) {
+            match rng.below(12) {
+                8.. => {
+                    a.act(with_other_field(&mut rng, &o));
+                    continue;
+                }
                 0..=2 => continue,
                 3 => {
                     a.act(op(&["end"]));

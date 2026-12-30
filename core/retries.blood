@@ -57,14 +57,6 @@ pub enum NextRetry {
     Pause
 }
 
-pub fn RetryPolicy.should_pause_on_max_attempts(policy: RetryPolicy) -> bool {
-    match policy {
-        .FixedDelay { on_max_attempts, .. } => on_max_attempts == .Pause,
-        .Exponential { on_max_attempts, .. } => on_max_attempts == .Pause,
-        _ => false,
-    }
-}
-
 pub fn RetryPolicy.next_retry(policy: RetryPolicy, info: EntryRetryInfo) -> NextRetry {
     match policy {
         .Infinite => .Retry(.None),

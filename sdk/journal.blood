@@ -12,13 +12,16 @@ pub service Journal {
     fn first(slots: Vec<Slot>) -> u64 fails { Stop };
     /// The result in the slot, once `first` told it is there; `.None` for none.
     fn take(slot: Slot) -> Option<str> fails { Stop };
+    /// Whether it looks like the id of an awakeable: Restate can't store the completion of anything else.
+    fn is_awakeable(id: str) -> bool;
     /// Who the handler runs for.
     fn invocation() -> Invocation;
     /// The next of a sequence that is the same in every attempt.
     fn random() -> u64;
 }
 
-/// What the handler gets, once, from the next wait after somebody cancelled the invocation.
+/// What the handler gets, once, from the next wait after somebody cancelled the invocation; or from
+/// the call it waits for, which is cancelled too: see `is_steady`.
 pub const CANCELLED: Failure = Failure { message: "cancelled", code: 409 }
 
 /// Why a handler stops without a result.
@@ -58,7 +61,10 @@ pub struct Invocation { pub id: str = "", pub key: str = "" }
 
 /// A handler of a service. `key`: the object it is of, empty for a service without.
 @derive(Eq)
-pub struct Target { pub service: str, pub handler: str, pub key: str = "" }
+pub struct Target { pub service: str, pub handler: str, pub key: str = "", pub kind: Kind = .Service }
+
+/// The object the handler is of.
+pub fn Target.object(target: Target) -> str { "${target.service}/${target.key}" }
 
 @derive(Eq)
 pub enum Command {
@@ -68,16 +74,19 @@ pub enum Command {
     Sleep { ms: u64 }
     /// The time, in milliseconds since the Unix epoch.
     Now
-    Get { key: str }
-    Set { key: str, value: str }
-    Clear { key: str }
+    /// `service`: of the object that keeps it.
+    Get { service: str, key: str }
+    Set { service: str, key: str, value: str }
+    Clear { service: str, key: str }
     Awakeable
     Complete { id: str, result: Result<str, Failure> }
 }
 
-/// Whether a cancellation interrupts the wait for its result. What always works, and most of it soon,
-/// isn't: the wait after it is. So a handler can undo what it did without looking out for that.
-priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Get { .. } | .Now }
+/// Whether a cancellation waits for its result, and interrupts the wait after it instead.
+///
+/// What always works does, so that a handler can undo what it did without looking out for that. And
+/// so does a call: it is cancelled too, and tells what it did all the same. Nobody else would.
+priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now }
 
 /// As a story tells it.
 impl std.Show for Command {
@@ -88,9 +97,9 @@ impl std.Show for Command {
             .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
             .Sleep { ms } => "a timer of $ms ms",
             .Now => "read the time",
-            .Get { key } => "read $key",
-            .Set { key, value } => "set $key = $value",
-            .Clear { key } => "clear $key",
+            .Get { key, .. } => "read $key",
+            .Set { key, value, .. } => "set $key = $value",
+            .Clear { key, .. } => "clear $key",
             .Awakeable => "create an awakeable",
             .Complete { id, result: .Ok(value) } => "complete $id with $value",
             .Complete { id, result: .Err(failure) } => "reject $id: $failure",

@@ -6,16 +6,22 @@ namespace durable;
 ///     provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 pub bundle Live = { Output, Journal.Live }
 
-/// Listens on every interface, and doesn't check who asks: only Restate should be able to reach it.
+/// Listens at the port in the environment variable `PORT`, or else at `port`. On every interface, and
+/// it doesn't check who asks: only Restate should be able to reach it.
 /// It takes one request after the other, so a slow action holds the others up.
-pub fn serve(port: u16 = 9080) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+pub fn serve(port: u16 = 9080) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_JOURNAL } }
-    try { provide { Endpoint } { http.serve_with(port, options, { _ms => http.TickAction.Continue })? } } catch {
+    try { provide { Endpoint } { http.serve_with(port_of(std.sys.Env.var("PORT"), port), options, { _ms => http.TickAction.Continue })? } } catch {
         // The routes are always the same.
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
         | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => assert false,
         _ => ?,
     }
+}
+
+priv fn port_of(set: Option<str>, other: u16) -> u16 {
+    let number: Option<u64> = try std.num.parse_u64(set ?? "")
+    if number is .Some(n) && n >= 1 && n <= 65_535 { n.to_u16() } else { other }
 }
 
 priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024

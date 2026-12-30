@@ -1,12 +1,13 @@
 /// Goes through every story there can be about a call of a handler, and gives back how they end.
 ///
 ///     provide { durable.Journal.Model, Shop.Handlers, World } {
-///         let stories = durable.explore(CHECKOUT, order)?
+///         let stories = durable.explore(CHECKOUT, order)
 ///         stories.expect_always("charged at most once") { end => end.performed(CHARGE).len() <= 1 }
 ///     }
 ///
 /// `World` is an `Actions` layer of the test: what the outside answers. Only the runtime's part has to
-/// be explored, so its answers have to follow from the input.
+/// be explored, so its answers have to follow from the input. The handlers that are called run too,
+/// each with its own journal, unless `World` answers for them.
 namespace durable;
 
 /// How much goes wrong in one story, at most. Whatever arrives does so in any order.
@@ -14,30 +15,42 @@ namespace durable;
 pub struct Bounds {
     /// An action works, and its answer gets lost: it is tried again.
     pub lost_answers: u32 = 1,
-    /// An action or a call fails for good, whatever the world says to it: but for an action that is
-    /// tried `.Forever`.
+    /// An action, or a call the world answers, fails for good, whatever the world says to it: but for
+    /// an action that is tried `.Forever`.
     pub failures: u32 = 1,
-    /// Someone cancels the invocation while it waits.
+    /// Someone cancels an invocation while it waits.
     pub cancellations: u32 = 0,
 }
 
 /// Where a story starts.
 pub struct Start {
-    /// What the object holds, such as `COUNT.holding(5)`.
-    pub state: Vec<(str, str)> = [],
+    /// What objects hold, such as `COUNT.of("book").holding(5)`.
+    pub state: Vec<Held> = [],
+    /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
+    pub beside: Vec<Beside> = [],
     pub bounds: Bounds = Bounds {},
 }
 
-pub fn State.holding<T: std.Json>(state: State<T>, value: T) -> (str, str) { (state.name.clone(), std.json.encode(value)) }
+/// A value of one object, for a test: `COUNT.of("book")`.
+pub struct Kept<T> { priv at: str }
+pub struct Held { priv at: str, priv value: str }
+pub struct Beside { priv target: Target, priv input: str }
+
+pub fn State.of<T>(state: State<T>, key: str) -> Kept<T> { Kept<T> { at: "${state.service}/$key ${state.name}" } }
+pub fn Kept.holding<T: std.Json>(kept: Kept<T>, value: T) -> Held { Held { at: kept.at.clone(), value: std.json.encode(value) } }
+pub fn Handler.with<In: std.Json, Out>(handler: Handler<In, Out>, input: In) -> Beside { Beside { target: target_of(handler), input: std.json.encode(input) } }
 
 @derive(Eq)
 pub enum Outcome<Out> {
     Returned(Out)
     Failed(Failure)
-    /// It waits for what never comes: nobody completes the awakeable.
+    /// It, or another, waits for what never comes: nobody completes the awakeable, or two objects wait
+    /// for each other.
     Stuck
     /// The handler or the test has a mistake, whatever the test asks for.
     Wrong(str)
+    /// Of a moment, not of an ending.
+    Running
 }
 
 impl<Out: std.Show> std.Show for Outcome<Out> {
@@ -47,303 +60,413 @@ impl<Out: std.Show> std.Show for Outcome<Out> {
             .Failed(failure) => "fails: $failure",
             .Stuck => "STUCK: waits for what never comes",
             .Wrong(why) => "WRONG: $why",
+            .Running => "and so on",
         })
     }
 }
 
-/// How a story ends.
+/// How a story ends, or a moment of it.
 pub struct Ending<Out> { pub outcome: Outcome<Out>, priv story: Story }
 
-pub struct Stories<Out> { pub endings: Vec<Ending<Out>> }
+pub struct Stories<Out> { pub endings: Vec<Ending<Out>>, priv moments: Vec<Story> }
 
-/// A handler with more stories than this needs a smaller input to be tested with, or lower bounds.
-priv const MOST_STORIES: u64 = 100_000
+/// More than this need a smaller input to be tested with, or lower bounds.
+priv const MOST_MOMENTS: u64 = 100_000
 /// One story as long as this never ends.
 priv const LONGEST_STORY: u64 = 500
 
+/// The id of the call that is explored.
+priv const EXPLORED: str = "inv"
+
 pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start = Start {}) -> Stories<Out> needs { Handlers, Actions, Model } {
-    let first = Story { invocation: Invocation { id: "inv", key: handler.key.clone() } }
-    for (key, value) in start.state { first.state.insert(key.clone(), value.clone()) }
-    let open: Vec<Story> = [first]
+    let first = Story {}
+    for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
+    first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
+    for i in 0..start.beside.len() {
+        let one: Beside = start.beside[i].clone()
+        first.add(Call { id: "$EXPLORED${i + 2}", who: "handler ${i + 2}", target: one.target.clone(), input: one.input.clone() })
+    }
+    let handlers: Vec<Served> = served()
     let endings: Vec<Ending<Out>> = []
-    while open.try_pop() is .Some(story) {
-        let call = Serving { target: target_of(handler), input: std.json.encode(input) }
-        Model.enter(story)
-        let served = try Handlers.serve(mut call)
-        let attempt: Attempt = Model.leave()
-        let outcome: Outcome<Out> = match attempt.stopped {
-            .Wrong(why) => .Wrong(why.clone()),
-            .Waits(slots) => {
-                if attempt.story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story: attempt.story.clone() }); continue }
-                let next = try every_next(attempt.story, slots, start.bounds)
-                match next {
-                    .Ok(stories) => {
-                        if !stories.is_empty() { for one in stories { open.push(one.clone()) }; continue }
-                        .Stuck
-                    },
-                    .Err(mistake) => .Wrong(mistake.why.clone()),
+    // The moments are gone through in the order they are found, so the first way to one is a short one.
+    let moments: Vec<Story> = [first]
+    let known: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let at: u64 = 0
+    while at < moments.len() {
+        let story: Story = moments[at].clone()
+        at += 1
+        if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story }); continue }
+        if moments.len() > MOST_MOMENTS { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }); break }
+        let nexts = try every_next(story, start.bounds)
+        match nexts {
+            .Err(mistake) => endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story }),
+            .Ok(events) => {
+                if events.is_empty() { endings.push(ending_of<Out>(story)) }
+                for event in events {
+                    let next: Story = event.story.clone()
+                    let run = try next.run(event.call, handlers)
+                    if run is .Err(mistake) { endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story: next }); continue }
+                    let mark: str = next.fingerprint()
+                    if known.contains(mark) { continue }
+                    known.insert(mark, true)
+                    moments.push(next)
                 }
             },
-            .Runs => outcome_of<Out>(served, call, attempt.story),
         }
-        endings.push(Ending<Out> { outcome, story: attempt.story.clone() })
-        if endings.len() == MOST_STORIES { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story: attempt.story.clone() }); break }
     }
-    Stories<Out> { endings }
-}
-
-priv fn outcome_of<Out: std.Json>(served: Result<(), Stop>, call: Serving, story: Story) -> Outcome<Out> {
-    match served {
-        .Err(.Failed(failure)) => return .Failed(failure.clone()),
-        .Err(.Interrupted) => return .Wrong("fails with .Interrupted by itself"),
-        .Ok(_) => {},
-    }
-    for entry in story.entries {
-        if entry.command is .Run { action, .. } && !entry.was_waited_for { return .Wrong("starts $action, and never waits for it: it doesn't happen") }
-    }
-    match call.output {
-        .Some(.Ok(text)) => { let out = try std.json.decode<Out>(text); match move out { .Ok(value) => .Returned(value), .Err(_) => .Wrong("returns another type than declared: $text") } },
-        .Some(.Err(failure)) => .Failed(failure.clone()),
-        .None => .Wrong("isn't served: `Handlers` has no call.on for it"),
-    }
+    Stories<Out> { endings, moments }
 }
 
 /// Of the handler or of the test.
 priv struct Mistake { priv why: str }
 
-/// The story with each of the things that can happen next, to a handler that waits for `slots`.
-priv fn every_next(story: Story, slots: Vec<Slot>, bounds: Bounds) -> Vec<Story> needs { Actions } fails { Mistake } {
-    let next: Vec<Story> = []
+/// The story, with one more thing that happened in it, that this call gets to know of.
+priv struct Event { priv story: Story, priv call: str }
+
+/// Nothing happens any more.
+priv fn ending_of<Out: std.Json>(story: Story) -> Ending<Out> {
+    let ended: Story = story.clone()
+    let is_stuck: bool = false
+    for call in story.calls {
+        if call.status is .Over(_) { continue }
+        is_stuck = true
+        if story.calls.len() > 1 { ended.tell("${call.who}: ${match call.status { .Waits(slots) => "waits for ${std.text.join(slots.map { slot => "${call.entries[slot.raw.to_u64()].command}" }, ", ")}", _ => "waits until it is its turn with ${call.target.object()}" }}") }
+    }
+    Ending<Out> { outcome: if is_stuck { .Stuck } else { outcome_of<Out>(ended, EXPLORED) }, story: ended }
+}
+
+priv fn outcome_of<Out: std.Json>(story: Story, id: str) -> Outcome<Out> {
+    let .Some(at) = story.find(id) else { return .Running }
+    match story.calls[at].status {
+        .Over(.Ok(text)) => { let out = try std.json.decode<Out>(text); match move out { .Ok(value) => .Returned(value), .Err(_) => .Wrong("returns another type than declared: $text") } },
+        .Over(.Err(failure)) => .Failed(failure.clone()),
+        _ => .Running,
+    }
+}
+
+// --- What a handler does
+
+/// Runs the handler of the call as far as it gets.
+fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers, Actions, Model } fails { Mistake } {
+    let .Some(at) = story.find(id) else { return }
+    if story.calls[at].status is .Over(_) | .Coming | .Queued | .Later { return }
+    let target: Target = story.calls[at].target.clone()
+    let .Some(one) = handlers.find_index({ h => h.service == target.service && h.name == target.handler }) else { fail Mistake { why: "isn't served: `Handlers` has no call.on for $target" } }
+    let known: u64 = story.calls[at].entries.len()
+    let call = Serving { target, input: story.calls[at].input.clone() }
+    Model.enter(story, at, handlers[one].kind)
+    let served = try Handlers.serve(mut call)
+    let attempt: Attempt = Model.leave()
+    story = attempt.story.clone()
+    match attempt.stopped {
+        .Wrong(why) => fail Mistake { why: why.clone() },
+        .Waits(slots) => story.calls[at].status = .Waits(slots.clone()),
+        .Runs => story.end(at, result_of_handler(served, call, story.calls[at])?),
+    }
+    for i in known..attempt.story.calls[at].entries.len() { story.place(id, i, handlers) }
+}
+
+priv fn result_of_handler(served: Result<(), Stop>, call: Serving, ran: Call) -> Result<str, Failure> fails { Mistake } {
+    match served {
+        .Err(.Failed(failure)) => return .Err(failure.clone()),
+        .Err(.Interrupted) => fail Mistake { why: "fails with .Interrupted by itself" },
+        .Ok(_) => {},
+    }
+    for entry in ran.entries {
+        if entry.command is .Run { action, .. } && !entry.was_waited_for { fail Mistake { why: "starts $action, and never waits for it: it doesn't happen" } }
+    }
+    call.output.clone() ?? .Err(Failure { message: "the handler gave no result" })
+}
+
+/// Whoever is next with the object has it now.
+fn Story.end(mut story: Story, at: u64, move result: Result<str, Failure>) {
+    let id: str = story.calls[at].id.clone()
+    if story.calls.len() > 1 { story.tell("${story.calls[at].who}: ${match result { .Ok(text) => "returns $text", .Err(why) => "fails: $why" }}") }
+    story.calls[at].status = .Over(result)
+    story.timers = story.timers.filter { timer => timer.call != id }
+    story.leave_queue(at)
+}
+
+fn Story.leave_queue(mut story: Story, at: u64) {
+    let object: str = story.calls[at].target.object()
+    let id: str = story.calls[at].id.clone()
+    let .Some(queue) = story.queues.get_cloned(object) else { return }
+    let left: Vec<str> = queue.filter { other => other != id }
+    if left.is_empty() { let _ = story.queues.remove(object) } else { story.queues.insert(object, left) }
+}
+
+/// Has another handler called, if that is what the entry is, and the test doesn't answer for it.
+fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) needs { Actions } {
+    let .Some(at) = story.find(caller) else { return }
+    let (target, input, delay_ms): (Target, str, u64) = match story.calls[at].entries[slot].command {
+        .Call { target, input } => (target.clone(), input.clone(), 0),
+        .Send { target, input, delay_ms } => (target.clone(), input.clone(), delay_ms),
+        _ => return,
+    }
+    if !handlers.any({ one => one.service == target.service && one.name == target.handler }) || is_performed("${target.service}/${target.handler}", target.key) { return }
+    let id: str = "$caller/$slot"
+    if delay_ms > 0 { story.timers.push(Timer { call: id.clone(), slot: NO_RESULT, due: story.now.saturating_add(delay_ms) }) }
+    let called = Call { id, who: "$target", target, input, status: if delay_ms > 0 { .Later } else { .Coming } }
+    // What it calls gets there in this order: a caller sends one after the other.
+    if delay_ms == 0 { called.arrive(mut story) }
+    story.add(called)
+}
+
+/// Gets in line, if the handler is one that has the object for itself.
+fn Call.arrive(mut call: Call, mut story: Story) {
+    call.status = .Queued
+    if call.target.kind != .Exclusive { return }
+    let queue: Vec<str> = story.queues.get_cloned(call.target.object()) ?? []
+    queue.push(call.id.clone())
+    story.queues.insert(call.target.object(), queue)
+}
+
+// --- What can happen
+
+priv fn every_next(story: Story, bounds: Bounds) -> Vec<Event> needs { Actions } fails { Mistake } {
+    let next: Vec<Event> = []
+    for at in 0..story.calls.len() {
+        let id: str = story.calls[at].id.clone()
+        match story.calls[at].status {
+            .Coming => {
+                let later: Story = story.clone()
+                let call: Call = later.calls[at].clone()
+                call.arrive(mut later)
+                later.calls[at] = call
+                next.push(Event { story: later, call: id.clone() })
+            },
+            .Queued => if story.has_turn(at) {
+                let later: Story = story.clone()
+                later.calls[at].status = .Waits([])
+                next.push(Event { story: later, call: id.clone() })
+            },
+            .Waits(slots) => {
+                let results: Vec<Story> = []
+                // Of what isn't waited for, nobody can tell whether it is there: so it isn't yet.
+                story.every_result(at, slots, bounds, mut results)?
+                for later in results { next.push(Event { story: later.clone(), call: id.clone() }) }
+                // Another wait is to be interrupted, or a call to be cancelled.
+                let matters: bool = slots.any { slot => { let command: Command = story.calls[at].entries[slot.raw.to_u64()].command; !is_steady(command) || command is .Call { .. } } }
+                if matters && story.spent.cancellations < bounds.cancellations {
+                    let later: Story = story.clone()
+                    later.spent.cancellations += 1
+                    later.cancel(at)
+                    next.push(Event { story: later, call: id.clone() })
+                }
+            },
+            .Later | .Over(_) => {},
+        }
+        if story.calls[at].is_cancel_coming && !(story.calls[at].status is .Over(_)) {
+            let later: Story = story.clone()
+            later.calls[at].is_cancel_coming = false
+            later.cancel(at)
+            next.push(Event { story: later, call: id.clone() })
+        }
+    }
+    story.every_timer(mut next)
+    next
+}
+
+fn Story.has_turn(story: Story, at: u64) -> bool {
+    let call: Call = story.calls[at]
+    if call.target.kind != .Exclusive { return true }
+    story.queues.get_cloned(call.target.object()) is .Some(queue) && queue[0] == call.id
+}
+
+/// An invocation is cancelled. Its calls will be too, but they go on until they hear of it.
+fn Story.cancel(mut story: Story, at: u64) {
+    story.tell(if story.calls[at].id == EXPLORED { "world: the invocation is cancelled" } else { "world: ${story.calls[at].who} is cancelled" })
+    if story.calls[at].status is .Queued | .Coming {
+        story.end(at, .Err(CANCELLED.clone()))
+        return
+    }
+    story.calls[at].settled.push(CANCEL)
+    for i in 0..story.calls[at].entries.len() {
+        let entry: Entry = story.calls[at].entries[i]
+        if !(entry.command is .Call { .. }) || entry.result.is_some() { continue }
+        if story.find("${story.calls[at].id}/$i") is .Some(called) {
+            if !(story.calls[called].status is .Over(_)) { story.calls[called].is_cancel_coming = true }
+        } else { story.calls[at].entries[i].is_cancelled = true }
+    }
+}
+
+/// The story with each of the timers that can be over next.
+///
+/// How much time passes in between nobody knows: the later of two timers is over first only if it is
+/// the shorter one, and then it needn't be.
+fn Story.every_timer(story: Story, mut next: Vec<Event>) {
+    let matters: Vec<bool> = story.timers.map { timer => timer.slot == NO_RESULT && story.is_later(timer.call) || story.waits_for(timer) }
+    for t in 0..story.timers.len() {
+        if !matters[t] { continue }
+        let timer: Timer = story.timers[t].clone()
+        let before: Vec<Timer> = []
+        let is_first: bool = for i in 0..t {
+            if story.timers[i].due > timer.due { continue }
+            if matters[i] { break false }
+            before.push(story.timers[i].clone())
+        } else { true }
+        if !is_first { continue }
+        let later: Story = story.clone()
+        if later.now < timer.due { later.now = timer.due }
+        for one in before { later.end_timer(one) }
+        later.end_timer(timer)
+        next.push(Event { story: later, call: timer.call.clone() })
+    }
+}
+
+fn Story.is_later(story: Story, id: str) -> bool { story.calls.any { call => call.id == id && call.status is .Later } }
+
+fn Story.waits_for(story: Story, timer: Timer) -> bool { story.calls.any { call => call.id == timer.call && call.status is .Waits(slots) && slots.contains(timer.slot) } }
+
+fn Story.end_timer(mut story: Story, timer: Timer) {
+    story.timers = story.timers.filter { other => other != timer }
+    let .Some(at) = story.find(timer.call) else { return }
+    if story.calls[at].status is .Later {
+        story.calls[at].status = .Coming
+        story.tell("world: it is ${story.now} ms, and time for ${story.calls[at].who}")
+    } else { story.settle(at, timer.slot.raw.to_u64(), .Ok(.None), "world: it is ${story.now} ms, ${story.calls[at].entries[timer.slot.raw.to_u64()].command} is over") }
+}
+
+/// The story with each of the results that can come next, to a handler that waits for `slots`.
+fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
+    let ran: Call = story.calls[at].clone()
     // The SDK performs all actions that are waited for, one after the other. Restate stores their
     // results one after the other, and the handler may go on after the first.
     let to_perform: Vec<u64> = []
     let under_way: Vec<u64> = []
-    for i in 0..story.entries.len() {
-        let entry: Entry = story.entries[i].clone()
+    for i in 0..ran.entries.len() {
+        let entry: Entry = ran.entries[i].clone()
         if entry.under_way.is_some() { under_way.push(i); continue }
-        if entry.result.is_some() { continue }
+        if entry.result.is_some() || !slots.contains(Slot { raw: i.to_u32() }) { continue }
         match entry.command {
-            .Run { .. } => if slots.contains(Slot { raw: i.to_u32() }) { to_perform.push(i) },
-            .Call { target, input } => answer_call(story, i, target, input, bounds, mut next)?,
-            .Sleep { ms } => {
-                // How much time passes in between nobody knows: the later of two timers is over first
-                // only if it is the shorter one, and then it needn't be.
-                if story.entries.find_index({ e => e.command is .Sleep { .. } && e.result.is_none() && e.due <= entry.due }) != .Some(i) { continue }
+            .Run { .. } => to_perform.push(i),
+            .Call { target, input } => if story.find("${ran.id}/$i") is .Some(called) {
+                if story.calls[called].status is .Over(result) {
+                    let later: Story = story.clone()
+                    later.settle(at, i, match result { .Ok(text) => .Ok(.Some(text.clone())), .Err(why) => .Err(why.clone()) }, "")
+                    next.push(later)
+                }
+            } else { story.answer_call(at, i, target, input, bounds, mut next)? },
+            .Awakeable => for c in 0..story.completed.len() {
+                if story.completed[c].id != "awakeable ${ran.id}/$i" { continue }
                 let later: Story = story.clone()
-                if later.now < entry.due { later.now = entry.due }
-                settle(mut later, i, .Ok(.None), "world: it is ${later.now} ms, the timer of $ms ms is over")
+                let .Some(came) = later.completed.try_remove(c) else { continue }
+                later.settle(at, i, match came.result { .Ok(text) => .Ok(.Some(text.clone())), .Err(failure) => .Err(failure.clone()) }, "world: ${came.id} is completed")
                 next.push(later)
             },
             _ => {},
         }
     }
-    if !to_perform.is_empty() { try_action(story, to_perform[0], to_perform.len() == 1 && under_way.is_empty(), bounds, mut next)? }
+    if !to_perform.is_empty() { story.try_action(at, to_perform[0], to_perform.len() == 1 && under_way.is_empty(), bounds, mut next)? }
     if !under_way.is_empty() {
         let later: Story = story.clone()
-        let result = std.mem.take(mut later.entries[under_way[0]].under_way)
-        if result is .Some(came) { settle(mut later, under_way[0], came.clone(), "world: the result of ${later.entries[under_way[0]].command} is stored") }
+        let i: u64 = under_way[0]
+        let result = std.mem.take(mut later.calls[at].entries[i].under_way)
+        if result is .Some(came) { later.settle(at, i, came.clone(), "world: the result of ${ran.entries[i].command} is stored") }
         next.push(later)
     }
-    for at in 0..story.completed.len() {
-        let (id, result): (str, Result<str, Failure>) = story.completed[at].clone()
-        let later: Story = story.clone()
-        let _ = later.completed.try_remove(at)
-        let i: Option<u64> = .None
-        for e in 0..later.entries.len() { if later.entries[e].command is .Awakeable && id == "awakeable-$e" { i = .Some(e) } }
-        let .Some(entry) = i else { fail Mistake { why: "completes awakeable $id, which nobody created" } }
-        if later.entries[entry].result.is_some() { continue }
-        settle(mut later, entry, match result { .Ok(text) => .Ok(.Some(text.clone())), .Err(failure) => .Err(failure.clone()) }, "world: $id is completed")
-        next.push(later)
-    }
-    if story.spent.cancellations < bounds.cancellations {
-        let later: Story = story.clone()
-        later.spent.cancellations += 1
-        later.settled.push(CANCEL)
-        later.told.push("world: the invocation is cancelled")
-        next.push(later)
-    }
-    next
 }
 
-priv fn settle(mut story: Story, at: u64, move result: Result<Option<str>, Failure>, told: str) {
-    story.entries[at].result = .Some(result)
-    story.settled.push(Slot { raw: at.to_u32() })
-    story.told.push(told.clone())
+fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<str>, Failure>, told: str) {
+    story.calls[at].entries[i].result = .Some(result)
+    story.calls[at].settled.push(Slot { raw: i.to_u32() })
+    if !told.is_empty() { story.tell(told) }
 }
 
 /// Tries an action. `is_alone`: none is waited for beside it, and its result is stored at once.
-priv fn try_action(story: Story, at: u64, is_alone: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
-    let .Run { action, input, retry } = story.entries[at].command.clone() else { return }
+fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
+    let entry: Entry = story.calls[at].entries[i].clone()
+    let .Run { action, input, retry } = entry.command.clone() else { return }
     // One that failed did nothing: it wasn't tried yet.
-    if retry != .Forever && story.spent.failures < bounds.failures && story.entries[at].tries == 0 {
+    if retry != .Forever && story.spent.failures < bounds.failures && entry.tries == 0 {
         let failed: Story = story.clone()
         failed.spent.failures += 1
-        end_action(mut failed, at, is_alone, .Err(Failure { message: "$action failed" }), "world: $action fails for good")
+        failed.end_action(at, i, is_alone, .Err(Failure { message: "$action failed" }), "world: $action fails for good")
         next.push(failed)
     }
-    let call = Performing { name: action.clone(), input: input.clone(), once: "inv/$at" }
+    let call = Performing { name: action.clone(), input: input.clone(), once: "${story.calls[at].id}/$i" }
     let tried = try Actions.perform(mut call)
     let done: Story = story.clone()
-    done.entries[at].tries += 1
-    done.performed.push(Performed { action: action.clone(), input: input.clone() })
-    for one in call.completed { done.completed.push((one.0.clone(), one.1.clone())) }
+    done.calls[at].entries[i].tries += 1
+    done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })
+    done.complete(call.completed)?
     match tried {
         .Err(.ForGood(failure)) => {
             if retry == .Forever { fail Mistake { why: "refuses $action, which has to work: ${failure.message}" } }
-            end_action(mut done, at, is_alone, .Err(failure.clone()), "world: $action is refused: ${failure.message}")
+            done.end_action(at, i, is_alone, .Err(failure.clone()), "world: $action is refused: ${failure.message}")
+            next.push(done)
         },
-        .Err(.Retry(why)) => if retry is .AtMost(most) && done.entries[at].tries >= most {
-            end_action(mut done, at, is_alone, .Err(Failure { message: why.clone() }), "world: $action fails the last time: $why")
-        } else { done.told.push("world: $action fails, and is tried again: $why") },
+        .Err(.Retry(why)) => {
+            if retry is .AtMost(most) && entry.tries + 1 >= most {
+                done.end_action(at, i, is_alone, .Err(Failure { message: why.clone() }), "world: $action fails the last time: $why")
+            } else { done.tell("world: $action fails, and is tried again: $why") }
+            next.push(done)
+        },
         .Ok(_) => match call.output {
             .None => fail Mistake { why: "needs an answer to $action: `Actions` has no call.on for it" },
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
-            .Some(.Ok(output)) => {
+            .Some(.Ok(output)) => for answer in every_answer(output, call.others) {
+                let done: Story = done.clone()
                 if done.spent.lost_answers < bounds.lost_answers {
                     let lost: Story = done.clone()
                     lost.spent.lost_answers += 1
-                    lost.told.push("world: $action works, but its answer gets lost, and it is tried again")
+                    lost.tell("world: $action works, but its answer gets lost, and it is tried again")
                     next.push(lost)
                 }
-                end_action(mut done, at, is_alone, .Ok(.Some(output.clone())), "world: $action gives $output")
+                done.end_action(at, i, is_alone, .Ok(.Some(answer.clone())), "world: $action gives $answer")
+                next.push(done)
             },
         },
     }
-    next.push(done)
 }
 
-/// An action ended.
-priv fn end_action(mut story: Story, at: u64, is_alone: bool, move result: Result<Option<str>, Failure>, told: str) {
-    if is_alone { settle(mut story, at, result, told); return }
-    story.entries[at].under_way = .Some(result)
-    story.told.push(told.clone())
+fn Story.end_action(mut story: Story, at: u64, i: u64, is_alone: bool, move result: Result<Option<str>, Failure>, told: str) {
+    if is_alone { story.settle(at, i, result, told); return }
+    story.calls[at].entries[i].under_way = .Some(result)
+    story.tell(told)
 }
 
-priv fn answer_call(story: Story, at: u64, target: Target, input: str, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
-    let name: str = "${target.service}/${target.handler}"
+fn Story.complete(mut story: Story, completed: Vec<Completed>) fails { Mistake } {
+    for one in completed {
+        if !story.calls.any({ call => one.id.starts_with("awakeable ${call.id}/") }) { fail Mistake { why: "completes `${one.id}`, and nobody created that" } }
+        story.completed.push(one.clone())
+    }
+}
+
+priv fn every_answer(first: str, others: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = [first.clone()]
+    for other in others { all.push(other.clone()) }
+    all
+}
+
+/// The test answers for a handler.
+fn Story.answer_call(story: Story, at: u64, i: u64, target: Target, input: str, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
+    if story.calls[at].entries[i].is_cancelled {
+        let cancelled: Story = story.clone()
+        cancelled.settle(at, i, .Err(CANCELLED.clone()), "world: $target is cancelled")
+        next.push(cancelled)
+    }
     if story.spent.failures < bounds.failures {
         let failed: Story = story.clone()
         failed.spent.failures += 1
-        settle(mut failed, at, .Err(Failure { message: "$name failed" }), "world: $name fails")
+        failed.settle(at, i, .Err(Failure { message: "${target.service}/${target.handler} failed" }), "world: $target fails")
         next.push(failed)
     }
-    let call = Performing { name: name.clone(), input: input.clone(), once: "inv/$at" }
+    let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: "${story.calls[at].id}/$i" }
     let answered = try Actions.perform(mut call)
     let done: Story = story.clone()
+    done.complete(call.completed)?
     match answered {
-        .Err(.ForGood(failure)) => settle(mut done, at, .Err(failure.clone()), "world: $name fails: ${failure.message}"),
-        .Err(.Retry(why)) => fail Mistake { why: "retries the call of $name: only actions are tried again ($why)" },
+        .Err(.ForGood(failure)) => { done.settle(at, i, .Err(failure.clone()), "world: $target fails: ${failure.message}"); next.push(done) },
+        .Err(.Retry(why)) => fail Mistake { why: "retries the call of $target: only actions are tried again ($why)" },
         .Ok(_) => match call.output {
-            .None => fail Mistake { why: "needs an answer to $name: the `Actions` of the test have no call.on_call for it" },
+            .None => fail Mistake { why: "needs an answer to $target: no `Handlers` here serve it, and the `Actions` of the test have no call.on_call for it" },
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
-            .Some(.Ok(output)) => settle(mut done, at, .Ok(.Some(output.clone())), "world: $name returns $output"),
+            .Some(.Ok(output)) => for answer in every_answer(output, call.others) {
+                let done: Story = done.clone()
+                done.settle(at, i, .Ok(.Some(answer.clone())), "world: $target returns $answer")
+                next.push(done)
+            },
         },
     }
-    next.push(done)
-}
-
-// --- For the test's own `Actions`
-
-/// Answers a call of a handler, as `on` does for an action.
-pub fn Performing.on_call<In: std.Json, Out: std.Json>(mut call: Performing, handler: Handler<In, Out>, answer: (In) -> Out fails E) fails E {
-    let as_action = Action<In, Out> { name: "${handler.service}/${handler.name}" }
-    call.on(as_action) { input, _ => answer(input)? }?
-}
-
-/// The input, if it is this action that is performed: for `completes`, after the `on` of the action.
-pub fn Performing.input_of<In: std.Json, Out>(call: Performing, action: Action<In, Out>) -> Option<In> {
-    if call.name != action.name { return .None }
-    let decoded = try std.json.decode<In>(call.input)
-    match move decoded { .Ok(input) => .Some(input), .Err(_) => .None }
-}
-
-/// Has the world complete an awakeable, sooner or later:
-///
-///     if call.input_of(ASK) is .Some(question) { call.completes(APPROVAL, question.approval, true) }
-pub fn Performing.completes<T: std.Json>(mut call: Performing, _awakeable: Awakeable<T>, id: str, value: T) {
-    call.completed.push((id.clone(), .Ok(std.json.encode(value))))
-}
-
-// --- Asking about the endings
-
-/// The inputs an action was performed with, in order. More than once for the same is what happens
-/// when an answer gets lost.
-pub fn Ending.performed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> {
-    let found: Vec<In> = []
-    for one in ending.story.performed {
-        if one.action != action.name { continue }
-        let input = try std.json.decode<In>(one.input)
-        if move input is .Ok(given) { found.push(given) }
-    }
-    found
-}
-
-/// The inputs the handler was called or sent, in order.
-pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<In> {
-    let found: Vec<In> = []
-    for entry in ending.story.entries {
-        let (target, input): (Target, str) = match entry.command {
-            .Call { target, input } => (target.clone(), input.clone()),
-            .Send { target, input, .. } => (target.clone(), input.clone()),
-            _ => continue,
-        }
-        if target.service != handler.service || target.handler != handler.name { continue }
-        let decoded = try std.json.decode<In>(input)
-        if move decoded is .Ok(given) { found.push(given) }
-    }
-    found
-}
-
-/// What the calls of the handler returned that didn't fail, in order.
-pub fn Ending.returned<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<R> {
-    let found: Vec<R> = []
-    for entry in ending.story.entries {
-        if !(entry.command is .Call { target, .. } && target.service == handler.service && target.handler == handler.name) { continue }
-        if entry.result is .Some(.Ok(.Some(text))) {
-            let decoded = try std.json.decode<R>(text)
-            if move decoded is .Ok(value) { found.push(value) }
-        }
-    }
-    found
-}
-
-/// What the object holds in the end.
-pub fn Ending.state<Out, T: std.Json>(ending: Ending<Out>, state: State<T>) -> Option<T> {
-    let .Some(text) = ending.story.state.get_cloned(state.name) else { return .None }
-    let decoded = try std.json.decode<T>(text)
-    match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
-}
-
-/// The story, line by line.
-pub fn Ending.story<Out: std.Show>(ending: Ending<Out>) -> str {
-    let lines: Vec<str> = []
-    for line in ending.story.told { lines.push("  $line") }
-    lines.push("  => ${ending.outcome}")
-    std.text.join(lines, "\n")
-}
-
-/// Checks that a law holds however things go, and that no story gets stuck or goes wrong. Shows the
-/// shortest story that breaks it.
-pub fn Stories.expect_always<Out: std.Show>(stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
-    let broken: Option<str> = stories.counterexample { ending => holds(ending) }
-    if broken is .Some(story) {
-        // The failure itself is cut when it is long.
-        for line in story.split("\n") { let _ = dbg(line.clone()) }
-        std.test.fail_msg("not always: $law")
-    }
-}
-
-/// The shortest story that breaks the law, gets stuck or goes wrong.
-pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Ending<Out>) -> bool) -> Option<str> {
-    let shortest: Option<u64> = .None
-    for i in 0..stories.endings.len() {
-        if !(stories.endings[i].outcome is .Stuck | .Wrong(_)) && holds(stories.endings[i]) { continue }
-        if stories.endings[i].story.told.len() < stories.endings[shortest ?? i].story.told.len() || shortest.is_none() { shortest = .Some(i) }
-    }
-    if shortest is .Some(i) { .Some(stories.endings[i].story()) } else { .None }
-}
-
-/// Checks that things can go so at all: a law about what never happens proves nothing.
-pub fn Stories.expect_sometimes<Out>(stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
-    if !stories.endings.any({ ending => holds(ending) }) { std.test.fail_msg("in none of ${stories.endings.len()} stories: $what") }
 }

@@ -15,6 +15,11 @@ pub struct Journal {
     priv next_signal: u32 = 17,
 }
 
+/// Takes a command of an earlier attempt.
+pub fn Journal.record(mut journal: Journal, move raw: RawMessage<MessageType>) requires raw.header.ty.is_command() { journal.recorded.push(raw) }
+
+pub fn Journal.recorded_count(journal: Journal) -> u64 { journal.recorded.len() }
+
 /// Whether there is more to replay. The input always is recorded: every handler starts in replay.
 pub fn Journal.is_replaying(journal: Journal) -> bool { journal.issued == 0 || journal.issued.to_u64() < journal.recorded.len() }
 
