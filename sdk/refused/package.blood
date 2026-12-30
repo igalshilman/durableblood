@@ -1,0 +1,6 @@
+Package {
+    name: "refused"
+    deps: [
+        Dep { name: "durable", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

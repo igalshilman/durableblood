@@ -4,7 +4,7 @@ namespace NAME;
 /// What the world may answer.
 priv layer World: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.any(GREET)
+        call.any(greet_action)
     }
 }
 
@@ -12,7 +12,7 @@ priv bundle Test = { durable.Journal.Model, TITLE.Handlers, World }
 
 test "what it is for" {
     provide { Test } {
-        durable.check(RUN, "ann") { mut stories =>
+        durable.check(TITLE.run_handler, "ann") { mut stories =>
             // Too little: `make try` tells what no law would notice.
             stories.expect_always("say here what has to hold") { _ => true }
         }

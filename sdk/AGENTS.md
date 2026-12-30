@@ -1,69 +1,66 @@
 # Writing a service with `durable`
 
 A service decides what happens, and survives whatever does: a crash, a lost answer, a person who takes a week.
-You write a contract, two layers and the laws that have to hold; `make try` explores every way it can go, in
-seconds, without a server.
+You write functions, and the laws that have to hold; `make try` explores every way it can go, in seconds, without a
+server.
 
 | Part | File | What it does | What it may touch |
 | --- | --- | --- | --- |
-| **Contract** | `NAME.blood` | names each handler, action, state and awakeable once, with its types | nothing |
-| **`Handlers`** | `NAME.blood` | decide | the journal: a clock, a random number or a socket doesn't compile |
-| **`Actions`** | `main.blood` | do one thing to the world each | whatever they `need` |
+| **Handlers** | `NAME.blood` | decide | the journal: a clock, a random number or a socket doesn't compile |
+| **Actions** | `main.blood` | do one thing to the world each | whatever they `need` |
 | **Laws** | `NAME_tests.blood` | say what has to hold, however things go | a world that you make up |
+
+Both are functions with a `@derive`, and the compiler makes the rest from their signature.
 
 ## The steps
 
-1. **`make new NAME=invoice`** makes `examples/invoice`, with all four. It compiles, and its test asks for a law.
+1. **`make new NAME=invoice`** makes `examples/invoice`, with all three. It compiles, and its test asks for a law.
    Read the example that is closest:
    `transfer` (calls between objects, and undoing them), `shop` (money over HTTP, stock, a person who approves),
    `escrow` (money that is held until people decide, deadlines, refunds), `signup` (waiting for days, reminders),
    `lock` (an object that others wait for), `agent` (a loop with a model, tools at once, a person who approves).
-2. **The contract.** Types and constants, from the task.
+2. **The signatures** of the actions and handlers, and the types, from the task. A body may `fail .ForGood(..)` for now.
 3. **The laws, before the handler**, from the task as well: a protocol for each thing that has a life of its own, such
    as the money, and laws for what several do together. Let the world answer with `call.any(..)`.
-4. **The handler.** Then `make try NAME=invoice`, again and again. It tells
+4. **The handlers.** Then `make try NAME=invoice`, again and again. It tells
    - the simplest story that breaks a law. Read it as a bug report, and decide which is wrong, the handler or the law.
      Never drop a law to get green;
    - `no law would notice: Shop/checkout leaves out: refund`: say what the refund is for, with a rule or a law;
    - `no law would notice: Shop/checkout gets it wrong: charge.cents (such as 1501 instead of 1500)`: the same for what
      it says. When that may really be anything, such as the wording of a mail, name it: `whatever: ["send.text"]`;
-   - rules that are never used, actions and handlers that nobody serves, and names that are taken twice.
-5. **The real `Actions`**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP.
+   - rules that are never used, functions that no bundle has, and names that are taken twice.
+5. **The bodies of the actions**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP.
 6. **`make fast`**, for everything here. `blood run invoice.main` serves it at `PORT`, or 9080; then
    `restate deployments register --use-http1.1 http://localhost:9080`. That needs a server with protocol V7 to V9,
    such as 1.8.
 
 ```blood
-// invoice.blood: the contract
-pub const CHARGE: durable.Action<Order, str> = durable.Action { name: "charge" }
-pub const REFUND: durable.Action<str, durable.Nothing> = durable.Action { name: "refund", retry: .Forever }
-pub const PAY: durable.Handler<Order, str> = durable.Handler { service: "Invoice", name: "pay" }
-
-// what the handlers decide
-priv fn pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
-    CHARGE.run(order) catch {
+// invoice.blood: what the handlers decide
+@derive(durable.Service)
+pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
+    charge.run(order) catch {
         // It may be paid all the same: when its answer got lost, or this is a cancellation.
-        durable.Stop.Failed(why) => { let _ = REFUND.run(order.id)?; fail .Failed(why.clone()) },
+        durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },
         _ => ?,
     }
 }
-pub layer Invoice.Handlers: durable.Handlers needs { durable.Journal } {
-    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(PAY) { order => pay(order)? }? }
-}
+
+pub bundle Invoice.Handlers = { durable.Nobody.Serves, Invoice.pay.Serves }
 
 // main.blood: what the actions do
 provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Invoice.Actions, durable.Live, Invoice.Handlers } { durable.serve()? }
 
-pub layer Invoice.Actions: durable.Actions needs { http.Client } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(CHARGE) { order, once => durable.post<Order, str>("https://bank/charges", order, once)? }?
-        call.on(REFUND) { id, once => durable.post<str, durable.Nothing>("https://bank/refunds", id, once)? }?
-    }
-}
+@derive(durable.Act)
+pub fn charge(order: Order, once: str) -> str needs { http.Client } fails { durable.Trouble } { durable.post<Order, str>("https://bank/charges", order, once)? }
+
+@derive(durable.ActForever)
+pub fn refund(id: str, once: str) needs { http.Client } fails { durable.Trouble } { let _ = durable.post<str, durable.Nothing>("https://bank/refunds", id, once)? }
+
+pub bundle Invoice.Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts }
 
 // invoice_tests.blood: what has to hold
 priv layer World: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(CHARGE); call.any(REFUND) }
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(charge_action); call.any(refund_action) }
 }
 priv bundle Test = { durable.Journal.Model, Invoice.Handlers, World }
 
@@ -72,19 +69,19 @@ priv enum Money { Untouched, Asked, Paid, Back }
 
 priv fn money() -> durable.Protocol<Money> {
     durable.protocol<Money>(.Untouched)
-        .on(.Untouched, CHARGE.asked(), .Asked)
-        .on(.Asked, CHARGE.gave(), .Paid)
-        .on(.Asked, REFUND.asked(), .Back)
+        .on(.Untouched, charge_action.asked(), .Asked)
+        .on(.Asked, charge_action.gave(), .Paid)
+        .on(.Asked, refund_action.asked(), .Back)
         .may_return(.Paid)
         .may_fail(.Back)
 }
 
 test "who pays has it, and who doesn't has the money" {
     provide { Test } {
-        durable.check(PAY, order, durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
-            stories.expect_follows(PAY, money())
-            stories.expect_always("it is this order") { end => end.asked(CHARGE) == [order.clone()] && (end.asked(REFUND).is_empty() || end.asked(REFUND) == [order.id.clone()]) }
-            stories.expect_always("and its payment") { end => if end.outcome is .Returned(id) { end.gave(CHARGE) == [id.clone()] } else { true } }
+        durable.check(Invoice.pay_handler, order, durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+            stories.expect_follows(Invoice.pay_handler, money())
+            stories.expect_always("it is this order") { end => end.asked(charge_action) == [order.clone()] && (end.asked(refund_action).is_empty() || end.asked(refund_action) == [order.id.clone()]) }
+            stories.expect_always("and its payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
         }
     }
 }
@@ -94,14 +91,14 @@ test "who pays has it, and who doesn't has the money" {
 
 - **An action can run again although it worked**, when its answer got lost. Give `once` to the other side as an
   idempotency key; `durable.post` does.
-- **It can fail for good although it worked.** Undo it all the same, by an action that is tried `.Forever`.
-- **For money with a "no" as an answer, use `.Forever` and an enum**, such as `Payout { Paid { id: str }, Closed }`: then it is
+- **It can fail for good although it worked.** Undo it all the same, by an action that is `ActForever`.
+- **For money with a "no" as an answer, use `ActForever` and an enum**, such as `Payout { Paid { id: str }, Closed }`: then it is
   always known whether it moved. Failing with `.ForGood` there is a mistake: it is tried again.
 - **A cancellation comes once**, as `.Failed(why)` with `why == durable.CANCELLED`, from the next thing the handler waits
-  for. Undo what was done, and end; waits after that work as ever. An action that is tried `.Forever` and the state
+  for. Undo what was done, and end; waits after that work as ever. An `ActForever` and the state
   aren't interrupted. A call isn't either: the callee is cancelled, and its answer says what it did.
 - **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
-- **Two calls are two invocations**, also with the same input. For once per order, make it an `.Exclusive` handler of
+- **Two calls are two invocations**, also with the same input. For once per order, make it an `Exclusive` handler of
   an object with the order's id as key, that remembers in its state that it did.
 - **Objects that wait for each other**, or one that waits for itself, wait forever: `.send` instead.
 - **In `first`, list what must win first**: an answer before its deadline. Of those that came before an earlier wait
@@ -112,37 +109,56 @@ test "who pays has it, and who doesn't has the money" {
 
 # Reference
 
+## What is derived
+
+| | For | Its signature |
+| --- | --- | --- |
+| `@derive(durable.Service)` | a handler | `fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop }` |
+| `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 ..` |
+| `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 ..` |
+| `@derive(durable.Act)` | an action, tried until it works or is refused | `fn charge(order: Order, once: str) -> str needs { .. } fails { durable.Trouble }` |
+| `@derive(durable.ActForever)` | an action, tried until it works | the same |
+
+Each takes one value or none, and gives one or none. An action has `once: str` after it, or `_once` when it doesn't use it;
+`@durable.Act(at_most: 3) once: str` tries it so many times.
+
+| From a handler | From an action | |
+| --- | --- | --- |
+| `Shop.checkout.call(x)?` | `charge.run(x)?` | does it, and waits for the result |
+| `Shop.checkout.start(x)?` | `charge.start(x)?` | gives a future, to do several at once |
+| `Shop.checkout.send(x)?`, `.send_later(x, delay_ms)?` | | doesn't wait for it at all |
+| `Shop.checkout_handler` | `charge_action` | it as a value, for tests |
+| `Shop.checkout.Serves` | `charge.Acts` | the layer of it: list it in the bundle, after `durable.Nobody` |
+
+An object takes the key first: `Stock.add.call("book", 1)?`, and in tests `Stock.add_handler.of("book")`.
+
 ## In a handler
 
 ```blood
-// An object: one `.Exclusive` handler at a time for each key, and what it keeps. `.Shared` handlers only read.
-pub const RESERVE: durable.Handler<durable.Nothing, bool> = durable.Handler { service: "Stock", name: "reserve", kind: .Exclusive }
+// What an object keeps, and what somebody outside completes: the names are for Restate.
 pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
 ```
 
 | | |
 | --- | --- |
-| `ACTION.run(x)?` | do it, once; `ACTION.start(x)?` gives a future, to do several at once |
-| `HANDLER.call(x)?`, `.start(x)?`, `.send(x, delay_ms)?` | call another; `HANDLER.of(key)` for one of an object |
-| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps; only an `.Exclusive` handler writes |
+| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps; only an `Exclusive` handler writes |
 | `AWAKEABLE.create()?` | `.id` to give away, `.future` to wait for; `AWAKEABLE.resolve(id, v)?`, `.reject(id, failure)?`, `.is_id(id)` |
 | `future.wait()?`, `future.wait_for(ms)?` | the result; `.None` when it takes longer. Both use the future up |
 | `durable.first([a.slot(), b.slot(), durable.timer(ms)?])?` | the index of the first to come. The futures stay, and a timer runs from when it is made |
 | `durable.sleep(ms)?`, `durable.now()?`, `durable.random()`, `durable.key()` | |
 | `fail .Failed(durable.Failure { message, code })` | ends the invocation for good. Nothing else in a handler is a failure, and only actions are tried again |
 
-Types in the contract derive `std.Json`, and `std.Draw` for `call.any`; `durable.Nothing` is for none.
+Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `durable.Nothing` is for none.
 
 ## In an action
 
 | | |
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
-| `retry:` of the action | how long: `.UntilRefused`, `.AtMost(n)`, or `.Forever` |
-| `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy or broken is `.Retry`. The layer `needs { http.Client }` |
+| `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy or broken is `.Retry`. It `needs { http.Client }` |
 | `ACTION.perform(input)` | in a test: performs one. `http.Client.Stub` is a server that isn't there |
-| `stories.expect_performed_by_actions()` | in a test, with the real `Actions`: performs all that the stories ask for |
+| `stories.expect_performed_by_actions()` | in a test, with the real actions: performs all that the stories ask for |
 
 ## In the world of a test
 

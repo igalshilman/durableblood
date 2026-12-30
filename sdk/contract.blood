@@ -1,0 +1,251 @@
+/// Actions and handlers as functions: the signature is written once, and what others need of it follows.
+namespace durable;
+
+/// `@derive(durable.Act)`: a function that does one thing to the world. It takes one value or none, then the key
+/// `once: str`, and `fails { durable.Trouble }` if it can. It is tried until it works or fails for good, or
+/// `@durable.Act(at_most: 3) once: str` so many times. For `fn charge(order: Order, once: str) -> str`:
+///
+/// - `charge.run(order)?` and `charge.start(order)?` are for handlers;
+/// - `charge_action` is the action itself, for tests;
+/// - `charge.Acts` is a layer that performs it. It goes after another layer of `Actions`, or `durable.Nobody.Acts`.
+@deriver(
+    derive_act,
+    attrs: ActAttrs,
+    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "layer {T}.Acts"],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start],
+)
+pub trait Act {}
+
+@derive(Copy)
+pub struct ActAttrs { pub at_most: i64 = 0 }
+
+/// The same, and tried until it works, whatever it fails with: for what undoes things.
+@deriver(
+    derive_act_forever,
+    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "layer {T}.Acts"],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start],
+)
+pub trait ActForever {}
+
+/// `@derive(durable.Service)`: a function that decides, as a handler. It takes one value or none, and nothing but
+/// `needs { durable.Journal } fails { durable.Stop }`. Its name has the service: `fn Shop.checkout(order: Order) -> str`.
+///
+/// - `Shop.checkout.call(order)?`, `.start(order)?`, `.send(order)?` and `.send_later(order, ms)?` are for other handlers;
+/// - `Shop.checkout_handler` is the handler itself, for tests;
+/// - `Shop.checkout.Serves` is a layer that serves it. It goes after another layer of `Handlers`, or `durable.Nobody.Serves`.
+@deriver(
+    derive_service,
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+)
+pub trait Service {}
+
+/// The same of an object: one at a time for each key, and only these write state. Whoever calls gives the key first:
+/// `Stock.add.call("book", 1)?`.
+@deriver(
+    derive_exclusive,
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+)
+pub trait Exclusive {}
+
+/// The same beside the exclusive ones: it only reads state.
+@deriver(
+    derive_shared,
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+)
+pub trait Shared {}
+
+/// Where the layers of `Handlers` and `Actions` end.
+pub layer Nobody.Serves: Handlers { fn serve(mut _call: Serving) fails { Stop } {} }
+pub layer Nobody.Acts: Actions { fn perform(mut _call: Performing) fails { Trouble } {} }
+
+// --- What derived code calls
+
+pub fn nothing_of(_it: Nothing) {}
+
+/// `most` is 0 for as long as it isn't refused, and less than that for ever.
+pub fn action_named<In, Out>(name: str, most: i64) -> Action<In, Out> {
+    Action<In, Out> { name: name.clone(), retry: if most < 0 { .Forever } else if most == 0 { .UntilRefused } else { .AtMost(most.to_u64().to_u32()) } }
+}
+
+pub fn handler_named<In, Out>(service: str, name: str, kind: u64) -> Handler<In, Out> { Handler<In, Out> { service: service.clone(), name: name.clone(), kind: KINDS[kind] } }
+
+priv const KINDS: [Kind; 3] = [.Service, .Exclusive, .Shared]
+
+/// Whether it is to perform this action, which is told to be there.
+pub fn is_asked(mut call: Performing, name: str) -> bool {
+    if call.name != name { return false }
+    call.is_there_twice = call.is_there
+    if call.is_there { return false }
+    call.is_there = true
+    !call.only_asks
+}
+
+pub fn given<In: std.Json>(call: Performing) -> In fails { Trouble } {
+    std.json.decode<In>(call.input) catch { _ => fail .ForGood(Failure { message: "not an input of ${call.name}: ${call.input}" }) }
+}
+
+pub fn once_of(call: Performing) -> str { call.once.clone() }
+pub fn gave<Out: std.Json>(mut call: Performing, value: Out) { call.output = .Some(.Ok(std.json.encode(value))) }
+
+pub fn is_called_as(mut call: Serving, service: str, name: str, kind: u64) -> bool { is_called(mut call, service, name, KINDS[kind]) }
+
+/// Whether it is for this handler, which is told to be there.
+priv fn is_called(mut call: Serving, service: str, name: str, kind: Kind) -> bool {
+    call.served.push(Served { service: service.clone(), name: name.clone(), kind })
+    call.target.service == service && call.target.handler == name
+}
+
+pub fn taken<In: std.Json>(call: Serving) -> In fails { Stop } {
+    std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input }) catch {
+        _ => fail .Failed(Failure { code: 400, message: "not an input of ${call.target.service}/${call.target.handler}: ${call.input}" })
+    }
+}
+
+pub fn returned<Out: std.Json>(mut call: Serving, value: Out) { call.output = .Some(.Ok(std.json.encode(value))) }
+
+// --- The derivers
+
+/// What the function is, as a contract means it.
+priv struct Meant { priv name: str, priv owner: str, priv input: std.meta.Ty, priv output: std.meta.Ty, priv returns: std.meta.Ty, priv takes: bool, priv gives: bool, priv can_fail: bool, priv needs: Vec<std.meta.Def>, priv on_last: Vec<std.meta.AttrArg> }
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+priv fn meant(s: std.meta.Schema, mut b: std.meta.Builder, fault: str, has_key: bool) -> Meant fails { std.meta.Refused } {
+    let info: std.meta.DefInfo = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Fn { sig, .. } = info.shape.clone() else { fail refuse("", "it is for a function") }
+    let nothing: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Nothing")?)
+    let params: u64 = sig.params.len()
+    if has_key && (params == 0 || (sig.params[params - 1].name != "once" && sig.params[params - 1].name != "_once") || !std.meta.is_str(s, sig.params[params - 1].ty)) { fail refuse("once", "the last parameter is `once: str`, a key that is the same when it is tried again: give it to the other side") }
+    let inputs: u64 = if has_key { params - 1 } else { params }
+    if inputs > 1 { fail refuse(sig.params[1].name, "it takes one value: make a struct of them") }
+    let of_fault: u64 = std.meta.declared_use(s, fault)?.id
+    if sig.fails.any({ one => one.id != of_fault }) { fail refuse("", "it says `fails { $fault }`, and nothing else") }
+    let gives: bool = !(std.meta.ty_node(s, sig.return_type) is .Unit)
+    let parts: Vec<str> = std.text.split(info.path, ".")
+    let owner: str = if parts.len() < 2 { "" } else { parts[parts.len() - 2].clone() }
+    Meant {
+        name: info.name.clone(), owner: if owner.is_empty() || std.text.is_ascii_lower(std.bytes.of_str(owner)[0]) { "" } else { owner },
+        input: if inputs == 1 { sig.params[0].ty } else { nothing }, output: if gives { sig.return_type } else { nothing }, returns: sig.return_type, takes: inputs == 1, gives, can_fail: !sig.fails.is_empty(), needs: sig.needs.clone(), on_last: if params == 0 { [] } else { sig.params[params - 1].attrs.clone() },
+    }
+}
+
+priv fn read(name: str, ty: std.meta.Ty) -> std.meta.ParamSig { std.meta.ParamSig { name: name.clone(), ty, convention: .Read, attrs: [], refined: .None } }
+
+priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let it: Meant = meant(s, mut b, "durable.Trouble", true)?
+    let most: i64 = if is_forever { -1 } else { std.meta.attr_int(it.on_last, "at_most", 0)? }
+    let name: str = it.name.clone()
+    let full: str = if it.owner.is_empty() { name } else { "${it.owner}.$name" }
+    let (input, output): (std.meta.Ty, std.meta.Ty) = (it.input, it.output)
+    let nothing = std.meta.declared_use(s, "durable.Nothing")?
+    let named = std.meta.declared_use(s, "durable.action_named")?
+    let asked = std.meta.declared_use(s, "durable.is_asked")?
+    let given = std.meta.declared_use(s, "durable.given")?
+    let once = std.meta.declared_use(s, "durable.once_of")?
+    let gave = std.meta.declared_use(s, "durable.gave")?
+    let run = std.meta.declared_use(s, "durable.Action.run")?
+    let start = std.meta.declared_use(s, "durable.Action.start")?
+    let actions = std.meta.declared_use(s, "durable.Actions")?
+    let journal: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Journal")?)
+    let nothing_of = std.meta.declared_use(s, "durable.nothing_of")?
+    let action_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Action")?, args: [input, output] })
+    let future_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Future")?, args: [output] })
+    let most_lit: std.meta.Expr = std.meta.push_expr(mut b, .LitI64 { value: most })
+    let action: std.meta.Expr = quote { $named::<$input, $output>($full, $most_lit) }
+    let params: Vec<std.meta.ParamSig> = if it.takes { [read("input", input)] } else { [] }
+    let first: std.meta.Expr = std.meta.param(mut b, 0)
+    let value: std.meta.Expr = if it.takes { first } else { quote { $nothing {} } }
+    let ran: std.meta.Expr = quote { $run::<$input, $output>($action, $value)? }
+    // The layer: performs it, and passes on what isn't for it.
+    let call: std.meta.Expr = first
+    let args: Vec<std.meta.CallArg> = []
+    if it.takes { args.push(std.meta.read_arg(quote { $given::<$input>($call)? })) }
+    args.push(std.meta.read_arg(quote { $once($call) }))
+    let done: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args })
+    let made: std.meta.Expr = if it.can_fail { quote { $done? } } else { done }
+    let tell: std.meta.Expr = if it.gives { quote { $gave::<$output>(mut $call, $made) } } else { quote { { $made; $gave::<$output>(mut $call, $nothing {}) } } }
+    let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: actions, type_args: [], has_member: true, member: "perform", args: [std.meta.inout_arg(call)] })
+    let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $asked(mut $call, $full) { $tell } }, quote { $next? }])
+    let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, actions)]
+    for one in it.needs { needs.push(std.meta.named_ty(mut b, one)) }
+    std.meta.items(b, [
+        std.meta.Item.Const { name: "${name}_action", ty: action_ty, value: action },
+        std.meta.Item.Fn { name: "$name.run", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { ran } else { quote { $nothing_of($ran) } } },
+        std.meta.Item.Fn { name: "$name.start", params, return_type: future_ty, needs: [journal], overflow: .Default, body: quote { $start::<$input, $output>($action, $value)? } },
+        std.meta.Item.Layer { name: "$name.Acts", params: [], needs, ops: [std.meta.ImplFn { name: "perform", overflow: .Default, body }], target: .Some(actions) },
+    ])
+}
+
+/// `kind` is the place in `KINDS`.
+priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let it: Meant = meant(s, mut b, "durable.Stop", false)?
+    if it.owner.is_empty() { fail refuse("", "its name has the service: `fn Shop.${it.name}(..)`") }
+    let journal_def = std.meta.declared_use(s, "durable.Journal")?
+    for one in it.needs { if one.id != journal_def.id { fail refuse("", "a handler decides, and `needs { durable.Journal }` alone: what touches ${std.meta.def_info(s, one).path} is an action") } }
+    let (name, owner): (str, str) = (it.name.clone(), it.owner.clone())
+    let (input, output): (std.meta.Ty, std.meta.Ty) = (it.input, it.output)
+    let nothing = std.meta.declared_use(s, "durable.Nothing")?
+    let named = std.meta.declared_use(s, "durable.handler_named")?
+    let called = std.meta.declared_use(s, "durable.is_called_as")?
+    let taken = std.meta.declared_use(s, "durable.taken")?
+    let returned = std.meta.declared_use(s, "durable.returned")?
+    let of = std.meta.declared_use(s, "durable.Handler.of")?
+    let to_call = std.meta.declared_use(s, "durable.Handler.call")?
+    let to_start = std.meta.declared_use(s, "durable.Handler.start")?
+    let to_send = std.meta.declared_use(s, "durable.Handler.send")?
+    let handlers = std.meta.declared_use(s, "durable.Handlers")?
+    let journal: std.meta.Ty = std.meta.named_ty(mut b, journal_def)
+    let nothing_of = std.meta.declared_use(s, "durable.nothing_of")?
+    let handler_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Handler")?, args: [input, output] })
+    let future_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Future")?, args: [output] })
+    let str_ty: std.meta.Ty = std.meta.push_ty(mut b, .Str)
+    let ms_ty: std.meta.Ty = std.meta.u64_ty(mut b)
+    let unit_ty: std.meta.Ty = std.meta.push_ty(mut b, .Unit)
+    let handler: std.meta.Expr = quote { $named::<$input, $output>($owner, $name, $kind) }
+    // The key, for an object, and the input, if there is one.
+    let params: Vec<std.meta.ParamSig> = []
+    let first: std.meta.Expr = std.meta.param(mut b, 0)
+    let target: std.meta.Expr = if kind == 0 { handler } else { params.push(read("key", str_ty)); quote { $of::<$input, $output>($handler, $first) } }
+    let value: std.meta.Expr = quote { $nothing {} }
+    if it.takes { value = std.meta.param(mut b, params.len().to_u32()); params.push(read("input", input)) }
+    let ms: std.meta.Expr = std.meta.param(mut b, params.len().to_u32())
+    let later: Vec<std.meta.ParamSig> = params.clone()
+    later.push(read("delay_ms", ms_ty))
+    let zero: u64 = 0
+    let answer: std.meta.Expr = quote { $to_call::<$input, $output>($target, $value)? }
+    // The layer: serves it, and passes on what isn't for it.
+    let call: std.meta.Expr = first
+    let args: Vec<std.meta.CallArg> = []
+    if it.takes { args.push(std.meta.read_arg(quote { $taken::<$input>($call)? })) }
+    let done: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args })
+    let made: std.meta.Expr = if it.can_fail { quote { $done? } } else { done }
+    let tell: std.meta.Expr = if it.gives { quote { $returned::<$output>(mut $call, $made) } } else { quote { { $made; $returned::<$output>(mut $call, $nothing {}) } } }
+    let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: handlers, type_args: [], has_member: true, member: "serve", args: [std.meta.inout_arg(call)] })
+    let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $called(mut $call, $owner, $name, $kind) { $tell } }, quote { $next? }])
+    let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, handlers)]
+    for one in it.needs { needs.push(std.meta.named_ty(mut b, one)) }
+    std.meta.items(b, [
+        std.meta.Item.Const { name: "${name}_handler", ty: handler_ty, value: handler },
+        std.meta.Item.Fn { name: "$name.call", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { answer } else { quote { $nothing_of($answer) } } },
+        std.meta.Item.Fn { name: "$name.start", params: params.clone(), return_type: future_ty, needs: [journal], overflow: .Default, body: quote { $to_start::<$input, $output>($target, $value)? } },
+        std.meta.Item.Fn { name: "$name.send", params, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $zero)? } },
+        std.meta.Item.Fn { name: "$name.send_later", params: later, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $ms)? } },
+        std.meta.Item.Layer { name: "$name.Serves", params: [], needs, ops: [std.meta.ImplFn { name: "serve", overflow: .Default, body }], target: .Some(handlers) },
+    ])
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_act_forever(s: std.meta.Schema) -> std.meta.DerivePlan { try { act_plan(s, true)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
+@budget(max_steps: 2000000)
+pub fn derive_act(s: std.meta.Schema) -> std.meta.DerivePlan { try { act_plan(s, false)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
+@budget(max_steps: 2000000)
+pub fn derive_service(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 0)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
+@budget(max_steps: 2000000)
+pub fn derive_exclusive(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 1)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
+@budget(max_steps: 2000000)
+pub fn derive_shared(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 2)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }

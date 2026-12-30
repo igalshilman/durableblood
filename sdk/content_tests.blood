@@ -77,7 +77,7 @@ priv layer Twice.World: Actions { fn perform(mut call: Performing) fails { Troub
 
 test "a name is for one" {
     provide { Journal.Model, Twice.Handlers(true), Twice.World } {
-        assert (explore(ONE, 1).counterexample({ _ => true }) ?? "").ends_with("WRONG: has two call.on for Twice/one: do two handlers go by that name?")
+        assert (explore(ONE, 1).counterexample({ _ => true }) ?? "").ends_with("WRONG: is served twice: do two handlers go by the name Twice/one?")
     }
     provide { Journal.Model, Twice.Handlers(false), Twice.World } {
         assert (explore(ONE, 1).counterexample({ _ => true }) ?? "").ends_with("WRONG: finds two answers to add: do two actions go by that name?")

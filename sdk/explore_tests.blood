@@ -166,9 +166,9 @@ test "a cancellation waits for what undoes things" {
 
 /// Does another thing every time, which takes some doing: a handler can't even read a clock.
 priv layer Fickle.Handlers: Handlers needs { Journal } {
-    let runs: Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let runs: std.sync.Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn serve(mut call: Serving) fails { Stop } {
-        let run: u64 = Shared.with_mutex<u64, u64>(runs, { mut n: u64 => n += 1; n })
+        let run: u64 = std.sync.Shared.with_mutex<u64, u64>(runs, { mut n: u64 => n += 1; n })
         call.on(SHOP) { _ => CHARGE.run(run)? }?
     }
 }
@@ -181,6 +181,6 @@ test "a handler that isn't deterministic" {
 test "what the test forgot" {
     provide { Journal.Model, Shop.Handlers, Shop.World } {
         let unserved: str = explore(PRICE, 1).counterexample({ _ => true }) ?? ""
-        assert unserved.ends_with("WRONG: isn't served: `Handlers` has no call.on for Shop/price")
+        assert unserved.ends_with("WRONG: isn't served: the handlers here lack Shop.price.Serves")
     }
 }

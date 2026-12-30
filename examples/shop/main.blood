@@ -1,16 +1,23 @@
-/// Serves the shop at port 9080, for Restate to call.
+/// Serves the shop at port 9080, for Restate to call, and says what its actions do to the world.
 namespace shop;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    let bank: str = std.sys.Env.var("BANK") ?? "http://localhost:9090"
-    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions(bank), durable.Live, Shop.Handlers } { durable.serve()? }
+    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 }
 
 /// The bank does what it is asked once for each key `once`, and says 402 when somebody can't pay.
-pub layer Shop.Actions(bank: str): durable.Actions needs { std.sys.Stdio, http.Client } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(CHARGE) { order, once => durable.post<Order, str>("$bank/charges", order, once)? }?
-        call.on(REFUND) { order, once => durable.post<str, durable.Nothing>("$bank/refunds", order, once)? }?
-        call.on(ASK) { question, _ => std.sys.Stdio.eprintln("approve ${question.order.id}? ${question.approval}"); durable.Nothing {} }
-    }
-}
+priv fn bank() -> str needs { std.sys.Env } { std.sys.Env.var("BANK") ?? "http://localhost:9090" }
+
+/// The id of the payment.
+@derive(durable.Act)
+pub fn charge(order: Order, once: str) -> str needs { http.Client, std.sys.Env } fails { durable.Trouble } { durable.post<Order, str>("${bank()}/charges", order, once)? }
+
+/// Pays back whatever was paid for the order with the id.
+@derive(durable.ActForever)
+pub fn refund(order: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } { let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", order, once)? }
+
+/// Asks a person to approve the order.
+@derive(durable.Act)
+pub fn ask(question: Question, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("approve ${question.order.id}? ${question.approval}") }
+
+pub bundle Shop.Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts, ask.Acts }

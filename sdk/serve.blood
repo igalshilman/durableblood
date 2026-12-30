@@ -30,8 +30,7 @@ pub struct Serving {
 }
 
 pub fn Serving.on<In: std.Json, Out: std.Json>(mut call: Serving, handler: Handler<In, Out>, serve: (In) -> Out fails E) fails E {
-    call.served.push(Served { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind })
-    if call.target.service != handler.service || call.target.handler != handler.name { return }
+    if !is_called(mut call, handler.service, handler.name, handler.kind) { return }
     let decoded = try std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input })
     call.output = .Some(match move decoded {
         .Ok(input) => .Ok(std.json.encode(serve(input)?)),
@@ -60,11 +59,7 @@ pub struct Performing {
 /// answer can get lost, and the action is then tried though it worked: give the key to the other side,
 /// for it to act once.
 pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: Action<In, Out>, perform: (In, str) -> Out fails E) fails E {
-    if call.name != action.name { return }
-    call.is_there_twice = call.is_there
-    if call.is_there { return }
-    call.is_there = true
-    if call.only_asks { return }
+    if !is_asked(mut call, action.name) { return }
     let decoded = try std.json.decode<In>(call.input)
     call.output = .Some(match move decoded {
         .Ok(input) => .Ok(std.json.encode(perform(input, call.once)?)),
@@ -72,7 +67,7 @@ pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: 
     })
 }
 
-/// Whether `Actions` has a `call.on` for it.
+/// Whether `Actions` has it.
 priv fn is_performed(name: str, key: str) -> bool needs { Actions } {
     let call = Performing { name: name.clone(), key: key.clone(), input: "", once: "", only_asks: true }
     let _asked = try Actions.perform(mut call)
@@ -86,6 +81,6 @@ pub fn Action.perform<In: std.Json, Out: std.Json>(action: Action<In, Out>, inpu
     match call.output {
         .Some(.Ok(text)) => std.json.decode<Out>(text) catch { _ => fail .ForGood(Failure { message: "returns another type than declared: $text" }) },
         .Some(.Err(failure)) => fail .ForGood(failure.clone()),
-        .None => fail .ForGood(Failure { message: "`Actions` has no call.on for ${action.name}" }),
+        .None => fail .ForGood(Failure { message: "nobody performs ${action.name}: the actions here lack ${action.name}.Acts" }),
     }
 }

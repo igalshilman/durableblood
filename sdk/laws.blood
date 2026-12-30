@@ -200,7 +200,7 @@ pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stori
 pub fn Stories.expect_performed_by_actions<Out>(stories: Stories<Out>) needs { Actions, std.test.Asserts } {
     for ending in stories.endings {
         for call in ending.story.calls {
-            for one in call.performed { if !is_performed(one.action, "") { std.test.fail_msg("`Actions` has no call.on for ${one.action}"); return } }
+            for one in call.performed { if !is_performed(one.action, "") { std.test.fail_msg("nobody performs ${one.action}: the actions here lack ${one.action}.Acts"); return } }
         }
     }
 }

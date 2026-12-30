@@ -74,10 +74,15 @@ test: build
 
 # The real VM in a simulated Restate, through every order of events. It takes over 30 s, the default limit
 # of a test, on a slow machine. Blood remembers no test that has a layer with a state, so make does.
-slow: build .blood/simulated
+slow: build .blood/simulated .blood/refused
 
 .blood/simulated: $(SIMULATED)
 	blood test sim/ --timeout 120
+	@touch $@
+
+# What must not compile, and has to say why.
+.blood/refused: $(wildcard sdk/*.blood sdk/refused/*) sdk/refused.py
+	@python3 sdk/refused.py
 	@touch $@
 
 # The examples of the SDK, on a real restate-server, with each version of the protocol it speaks.

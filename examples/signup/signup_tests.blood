@@ -1,31 +1,31 @@
 namespace signup;
 
 /// Nobody uses a link.
-priv layer Nobody: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(SEND) } }
+priv layer Nobody: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(send_action) } }
 
-priv fn welcomes(end: durable.Ending<bool>) -> u64 { end.performed(SEND).filter({ mail => mail.text == "Welcome!" }).len() }
+priv fn welcomes(end: durable.Ending<bool>) -> u64 { end.performed(send_action).filter({ mail => mail.text == "Welcome!" }).len() }
 
 test "who never clicks is asked three times, a day apart, and forgotten" {
     provide { durable.Journal.Model, Signup.Handlers, Nobody } {
-        let stories: durable.Stories<bool> = durable.explore(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { lost_answers: 0, failures: 0 } })
-        stories.expect_always("three mails in three days") { end => end.outcome == .Returned(false) && end.performed(SEND).len() == 3 && end.time() == 3 * A_DAY }
-        stories.expect_at_any_moment("no more than one a day") { now => now.performed(SEND).len() <= now.time() / A_DAY + 1 }
+        let stories: durable.Stories<bool> = durable.explore(Signup.run_handler, "ann@example.com", durable.Start { bounds: durable.Bounds { lost_answers: 0, failures: 0 } })
+        stories.expect_always("three mails in three days") { end => end.outcome == .Returned(false) && end.performed(send_action).len() == 3 && end.time() == 3 * A_DAY }
+        stories.expect_at_any_moment("no more than one a day") { now => now.performed(send_action).len() <= now.time() / A_DAY + 1 }
     }
 }
 
 /// Whoever gets a link may use it, at any time.
 priv layer Anybody: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(SEND); call.any_answer(CLICKED) }
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(send_action); call.any_answer(CLICKED) }
 }
 
 priv bundle Test = { durable.Journal.Model, Signup.Handlers, Anybody }
 
 test "who clicks is welcome, once, and left alone" {
     provide { Test } {
-        durable.check(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { cancellations: 1 }, whatever: ["send.text"] }) { mut stories =>
-            stories.expect_always("each mail goes there, and has the link until it is used") { end => end.asked(SEND).all { mail => mail.to == "ann@example.com" && mail.link.is_empty() == (mail.text == "Welcome!") } }
+        durable.check(Signup.run_handler, "ann@example.com", durable.Start { bounds: durable.Bounds { cancellations: 1 }, whatever: ["send.text"] }) { mut stories =>
+            stories.expect_always("each mail goes there, and has the link until it is used") { end => end.asked(send_action).all { mail => mail.to == "ann@example.com" && mail.link.is_empty() == (mail.text == "Welcome!") } }
             stories.expect_always("welcome just when it is confirmed") { end => if end.outcome == .Returned(true) { welcomes(end) >= 1 } else { end.outcome is .Failed(_) || welcomes(end) == 0 } }
-            stories.expect_always("nothing after the welcome") { end => welcomes(end) == 0 || end.performed(SEND)[end.performed(SEND).len() - 1].text == "Welcome!" }
+            stories.expect_always("nothing after the welcome") { end => welcomes(end) == 0 || end.performed(send_action)[end.performed(send_action).len() - 1].text == "Welcome!" }
             for days in 0..MAILS { stories.expect_sometimes("after $days days") { end => end.outcome == .Returned(true) && end.time() == days * A_DAY } }
             stories.expect_sometimes("too late") { end => end.outcome == .Returned(false) }
         }
@@ -34,7 +34,7 @@ test "who clicks is welcome, once, and left alone" {
 
 test "a click counts, in whichever mail" {
     provide { Test } {
-        let stories: durable.Stories<bool> = durable.explore(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { failures: 0, early: 1 } })
+        let stories: durable.Stories<bool> = durable.explore(Signup.run_handler, "ann@example.com", durable.Start { bounds: durable.Bounds { failures: 0, early: 1 } })
         stories.expect_always("whoever clicks is welcome") { end => end.answers(CLICKED).is_empty() || end.outcome == .Returned(true) }
     }
 }

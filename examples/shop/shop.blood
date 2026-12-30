@@ -1,28 +1,11 @@
 /// A shop: stock that never goes negative, and orders that are paid and shipped or neither.
 namespace shop;
 
-// --- What there is
-
 @derive(std.Json, Eq, Show)
 pub struct Order { pub id: str, pub item: str, pub cents: u64 }
 
-/// The id of the payment.
-pub const CHARGE: durable.Action<Order, str> = durable.Action { name: "charge" }
-/// Pays back whatever was paid for the order with the id.
-pub const REFUND: durable.Action<str, durable.Nothing> = durable.Action { name: "refund", retry: .Forever }
-/// Asks a person to approve the order with the id.
-pub const ASK: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask" }
-
 @derive(std.Json, Eq, Show)
 pub struct Question { pub order: Order, pub approval: str }
-
-/// Takes an order, and gives back the id of the payment.
-pub const CHECKOUT: durable.Handler<Order, str> = durable.Handler { service: "Shop", name: "checkout" }
-
-/// Whether there was one left. The key is the item.
-pub const RESERVE: durable.Handler<durable.Nothing, bool> = durable.Handler { service: "Stock", name: "reserve", kind: .Exclusive }
-pub const ADD: durable.Handler<u64, u64> = durable.Handler { service: "Stock", name: "add", kind: .Exclusive }
-pub const LEFT: durable.Handler<durable.Nothing, u64> = durable.Handler { service: "Stock", name: "left", kind: .Shared }
 
 pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
@@ -33,14 +16,16 @@ priv const A_DAY: u64 = 24 * 60 * 60 * 1000
 
 // --- What the handlers decide
 
-priv fn checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
+/// Takes an order, and gives back the id of the payment.
+@derive(durable.Service)
+pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     if order.cents >= LARGE && !is_approved(order)? { fail .Failed(durable.Failure { message: "not approved", code: 403 }) }
-    if !RESERVE.of(order.item).call(durable.Nothing {})? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
-    CHARGE.run(order) catch {
+    if !Stock.reserve.call(order.item)? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
+    charge.run(order) catch {
         durable.Stop.Failed(why) => {
             // It may be paid all the same: when this is a cancellation, for one.
-            let _ = REFUND.run(order.id)?
-            ADD.of(order.item).send(1)?
+            refund.run(order.id)?
+            Stock.add.send(order.item, 1)?
             fail .Failed(why.clone())
         },
         _ => ?,
@@ -50,28 +35,27 @@ priv fn checkout(order: Order) -> str needs { durable.Journal } fails { durable.
 /// No answer in a day is a no.
 priv fn is_approved(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
     let ticket: durable.Ticket<bool> = APPROVAL.create()?
-    let _ = ASK.run(Question { order: order.clone(), approval: ticket.id.clone() })?
+    ask.run(Question { order: order.clone(), approval: ticket.id.clone() })?
     ticket.future.wait_for(A_DAY)? ?? false
 }
 
-priv fn reserve() -> bool needs { durable.Journal } fails { durable.Stop } {
+/// Whether there was one left. The key is the item.
+@derive(durable.Exclusive)
+pub fn Stock.reserve() -> bool needs { durable.Journal } fails { durable.Stop } {
     let count: u64 = COUNT.get()? ?? 0
     if count == 0 { return false }
     COUNT.set(count - 1)?
     true
 }
 
-priv fn add(more: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+@derive(durable.Exclusive)
+pub fn Stock.add(more: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
     let count: u64 = (COUNT.get()? ?? 0).saturating_add(more)
     COUNT.set(count)?
     count
 }
 
-pub layer Shop.Handlers: durable.Handlers needs { durable.Journal } {
-    fn serve(mut call: durable.Serving) fails { durable.Stop } {
-        call.on(CHECKOUT) { order => checkout(order)? }?
-        call.on(RESERVE) { _ => reserve()? }?
-        call.on(ADD) { more => add(more)? }?
-        call.on(LEFT) { _ => COUNT.get()? ?? 0 }?
-    }
-}
+@derive(durable.Shared)
+pub fn Stock.left() -> u64 needs { durable.Journal } fails { durable.Stop } { COUNT.get()? ?? 0 }
+
+pub bundle Shop.Handlers = { durable.Nobody.Serves, Shop.checkout.Serves, Stock.reserve.Serves, Stock.add.Serves, Stock.left.Serves }

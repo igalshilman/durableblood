@@ -1,0 +1,121 @@
+/// What is derived from functions: the actions and handlers that somebody would write by hand.
+namespace durable;
+
+@derive(std.Json, Eq, Show)
+priv struct Load { priv to: str, priv grams: u64 }
+
+/// What was done to the world.
+priv service Yard { fn note(what: str); fn told() -> Vec<str>; }
+
+@derive(Act)
+priv fn Yard.weigh(load: Load, @durable.Act(at_most: 2) once: str) -> u64 needs { Yard } fails { Trouble } {
+    if load.grams == 0 { fail .ForGood(Failure { message: "empty", code: 422 }) }
+    Yard.note("weigh for ${load.to}, once: $once")
+    load.grams + 1
+}
+
+@derive(ActForever)
+priv fn Yard.ring(_once: str) needs { Yard } { Yard.note("ring") }
+
+@derive(Service)
+priv fn Post.send(load: Load) -> u64 needs { Journal } fails { Stop } {
+    let grams: u64 = Yard.weigh.run(load)?
+    let ringing: Future<Nothing> = Yard.ring.start()?
+    let _ = ringing.wait()?
+    Yard.ring.run()?
+    let _ = Depot.keep.call(load.to, grams)?
+    Depot.keep.send(load.to, 1)?
+    Depot.keep.send_later(load.to, 2, 500)?
+    Depot.clear.call(load.to)?
+    let kept: Future<u64> = Depot.kept.start(load.to)?
+    kept.wait()?
+}
+
+priv const GRAMS: State<u64> = State { service: "Depot", name: "grams" }
+
+@derive(Exclusive)
+priv fn Depot.keep(more: u64) -> u64 needs { Journal } fails { Stop } { let all: u64 = (GRAMS.get()? ?? 0) + more; GRAMS.set(all)?; all }
+@derive(Exclusive)
+priv fn Depot.clear() needs { Journal } fails { Stop } { GRAMS.clear()? }
+@derive(Shared)
+priv fn Depot.kept() -> u64 needs { Journal } fails { Stop } { GRAMS.get()? ?? 0 }
+
+priv bundle Post.Handlers = { Nobody.Serves, Post.send.Serves, Depot.keep.Serves, Depot.clear.Serves, Depot.kept.Serves }
+priv bundle Yard.Acts = { Nobody.Acts, Yard.weigh.Acts, Yard.ring.Acts }
+
+priv fn a_load(grams: u64) -> Load { Load { to: "ann", grams } }
+
+priv layer Yard.Silent: Yard { fn note(_what: str) {} fn told() -> Vec<str> { [] } }
+
+priv layer Yard.Noted: Yard {
+    let noted: std.sync.Shared<Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn note(what: str) { let _ = std.sync.Shared.with_mutex<Vec<str>, u64>(noted, { mut all: Vec<str> => all.push(what.clone()); all.len() }) }
+    fn told() -> Vec<str> { std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(noted, { mut all: Vec<str> => all.clone() }) }
+}
+
+test "a function is an action with its name, and tried as it says" {
+    assert Yard.weigh_action.name == "Yard.weigh" && Yard.weigh_action.retry == .AtMost(2)
+    assert Yard.ring_action.name == "Yard.ring" && Yard.ring_action.retry == .Forever
+}
+
+test "a function is a handler with its name, and the kind" {
+    assert Post.send_handler.service == "Post" && Post.send_handler.name == "send" && Post.send_handler.kind == .Service
+    assert Depot.keep_handler.service == "Depot" && Depot.keep_handler.name == "keep" && Depot.keep_handler.kind == .Exclusive
+    assert Depot.clear_handler.service == "Depot" && Depot.clear_handler.name == "clear" && Depot.clear_handler.kind == .Exclusive
+    assert Depot.kept_handler.service == "Depot" && Depot.kept_handler.name == "kept" && Depot.kept_handler.kind == .Shared
+}
+
+test "each is served by its own layer, and discovered" {
+    provide { Journal.Model, Post.Handlers } {
+        let call = Serving { target: Target { service: "Depot", handler: "gone", key: "ann" }, input: "" }
+        Handlers.serve(mut call)?
+        assert call.output.is_none()
+        assert call.served.len() == 4
+        for (service, name, kind) in [("Post", "send", Kind.Service), ("Depot", "keep", .Exclusive), ("Depot", "clear", .Exclusive), ("Depot", "kept", .Shared)] {
+            assert call.served.any { one => one.service == service && one.name == name && one.kind == kind }
+        }
+    }
+}
+
+test "what isn't an input is refused, and not run" {
+    provide { Journal.Model, Post.Handlers, Yard.Noted, Yard.Acts } {
+        let call = Serving { target: Target { service: "Post", handler: "send", key: "" }, input: "[1" }
+        let served = try Handlers.serve(mut call)
+        assert if served is .Err(.Failed(why)) { why == Failure { code: 400, message: "not an input of Post/send: [1" } } else { false }
+        let asked = Performing { name: "Yard.weigh", input: "7", once: "" }
+        let performed = try Actions.perform(mut asked)
+        assert if performed is .Err(.ForGood(why)) { why.message == "not an input of Yard.weigh: 7" } else { false }
+    }
+}
+
+test "each is performed by its own layer, with what it is given" {
+    provide { Yard.Noted, Yard.Acts } {
+        assert (try Yard.weigh_action.perform(a_load(4), "k")) == .Ok(5)
+        assert (try Yard.weigh_action.perform(a_load(0), "k")) == .Err(.ForGood(Failure { message: "empty", code: 422 }))
+        assert (try Yard.ring_action.perform(Nothing {})) == .Ok(Nothing {})
+        assert Yard.told() == ["weigh for ann, once: k", "ring"]
+        assert is_performed("Yard.weigh", "") && is_performed("Yard.ring", "") && !is_performed("weigh", "")
+        assert Yard.told().len() == 2
+    }
+}
+
+test "whoever is there twice is told" {
+    provide { Yard.Silent, Yard.Acts, Yard.ring.Acts } {
+        let call = Performing { name: "Yard.ring", input: "null", once: "", only_asks: true }
+        Actions.perform(mut call)?
+        assert call.is_there_twice
+    }
+}
+
+test "handlers call actions and each other through the functions" {
+    provide { Journal.Model, Post.Handlers, Yard.Silent, Yard.Acts } {
+        let stories: Stories<u64> = explore(Post.send_handler, a_load(4), Start { bounds: SMOOTH })
+        stories.expect_always("the first one that is sent is cleared") { end => end.outcome == .Returned(0) || end.outcome == .Returned(2) }
+        stories.expect_sometimes("the later one comes after it") { end => end.outcome == .Returned(2) }
+        stories.expect_always("all of it") { end =>
+            end.performed(Yard.weigh_action) == [a_load(4)] && end.performed(Yard.ring_action).len() == 2
+                && end.called(Depot.keep_handler.of("ann")) == [5, 1, 2] && end.called(Depot.clear_handler.of("ann")).len() == 1
+        }
+        stories.expect_always("later is later") { end => end.time() >= 500 }
+    }
+}

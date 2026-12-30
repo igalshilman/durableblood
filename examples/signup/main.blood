@@ -4,8 +4,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { Signup.Actions, durable.Live, Signup.Handlers } { durable.serve()? }
 }
 
-pub layer Signup.Actions: durable.Actions needs { std.sys.Stdio } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(SEND) { mail, once => std.sys.Stdio.eprintln("to ${mail.to}: ${mail.text} ${mail.link}, once: $once"); durable.Nothing {} }
-    }
-}
+@derive(durable.Act)
+pub fn send(mail: Mail, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("to ${mail.to}: ${mail.text} ${mail.link}, once: $once") }
+
+pub bundle Signup.Actions = { durable.Nobody.Acts, send.Acts }

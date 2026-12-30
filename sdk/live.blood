@@ -29,12 +29,12 @@ priv service Connection {
 }
 
 pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.sys.Clock } {
-    let session: Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
-    fn open(move opened: Session) { Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
-    fn close() -> Option<Session> { Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
+    let session: std.sync.Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
+    fn open(move opened: Session) { std.sync.Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
+    fn close() -> Option<Session> { std.sync.Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
     fn is_awakeable(id: str) -> bool { is_awakeable_id(id) }
     fn issue(command: Command) -> Issued fails { Stop } {
-        Shared.with_mutex<Option<Session>, Result<Issued, Stop>>(session, { mut at: Option<Session> =>
+        std.sync.Shared.with_mutex<Option<Session>, Result<Issued, Stop>>(session, { mut at: Option<Session> =>
             let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
             let s: Session = open
             let issued = try s.issue(command)
@@ -43,7 +43,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
         })?
     }
     fn first(slots: Vec<Slot>) -> u64 fails { Stop } {
-        Shared.with_mutex<Option<Session>, Result<u64, Stop>>(session, { mut at: Option<Session> =>
+        std.sync.Shared.with_mutex<Option<Session>, Result<u64, Stop>>(session, { mut at: Option<Session> =>
             let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
             let s: Session = open
             let done = try s.first(slots)
@@ -52,7 +52,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
         })?
     }
     fn take(slot: Slot) -> Option<str> fails { Stop } {
-        Shared.with_mutex<Option<Session>, Result<Option<str>, Stop>>(session, { mut at: Option<Session> =>
+        std.sync.Shared.with_mutex<Option<Session>, Result<Option<str>, Stop>>(session, { mut at: Option<Session> =>
             let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
             let s: Session = open
             let taken = try s.take(slot)
@@ -65,11 +65,11 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
 }
 
 priv fn no_session() -> Option<Session> { .None }
-priv fn invocation_of(at: Shared<Mutex<Option<Session>>>) -> Invocation {
-    Shared.with_mutex<Option<Session>, Invocation>(at, { mut s: Option<Session> => if s is .Some(open) { open.invocation.clone() } else { Invocation {} } })
+priv fn invocation_of(at: std.sync.Shared<Mutex<Option<Session>>>) -> Invocation {
+    std.sync.Shared.with_mutex<Option<Session>, Invocation>(at, { mut s: Option<Session> => if s is .Some(open) { open.invocation.clone() } else { Invocation {} } })
 }
-priv fn draw(at: Shared<Mutex<Option<Session>>>) -> u64 {
-    Shared.with_mutex<Option<Session>, u64>(at, { mut s: Option<Session> =>
+priv fn draw(at: std.sync.Shared<Mutex<Option<Session>>>) -> u64 {
+    std.sync.Shared.with_mutex<Option<Session>, u64>(at, { mut s: Option<Session> =>
         let .Some(open) = std.mem.take(mut s) else { return 0 }
         let next: Session = open
         let drawn: u64 = splitmix(mut next.random)
@@ -176,7 +176,7 @@ priv fn Session.perform(mut s: Session, slot: Slot) needs { Actions, restate.Wir
         .Ok(_) => match call.output {
             .Some(.Ok(output)) => .Success(std.bytes.of_str(output)),
             .Some(.Err(failure)) => .TerminalFailure(failure_to_core(failure)),
-            .None => failed_once(started, "`Actions` has no call.on for $name"),
+            .None => failed_once(started, "nobody performs $name: the actions here lack $name.Acts"),
         },
     }
     s.vm.propose_run_completion(handle, result, match retry {
@@ -217,9 +217,9 @@ priv fn failure_to_core(failure: Failure) -> restate.TerminalFailure { restate.T
 
 /// The output of one attempt after the other.
 priv layer Output: restate.Wire, restate.Wire.Reader {
-    let written: Shared<Mutex<Vec<u8>>> = std.sync.Shared.new_mutex<Vec<u8>>(Vec.new<u8>())
-    fn send(frame: [u8]) { Shared.with_mutex<Vec<u8>, ()>(written, { mut w: Vec<u8> => w.push_bytes(frame) }) }
+    let written: std.sync.Shared<Mutex<Vec<u8>>> = std.sync.Shared.new_mutex<Vec<u8>>(Vec.new<u8>())
+    fn send(frame: [u8]) { std.sync.Shared.with_mutex<Vec<u8>, ()>(written, { mut w: Vec<u8> => w.push_bytes(frame) }) }
     fn finish() {}
-    fn take() -> Vec<u8> { Shared.with_mutex<Vec<u8>, Vec<u8>>(written, { mut w: Vec<u8> => std.mem.take(mut w) }) }
+    fn take() -> Vec<u8> { std.sync.Shared.with_mutex<Vec<u8>, Vec<u8>>(written, { mut w: Vec<u8> => std.mem.take(mut w) }) }
     fn is_finished() -> bool { false }
 }

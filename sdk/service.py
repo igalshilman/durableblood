@@ -3,12 +3,13 @@
 
     service.py new NAME      a new one in examples/NAME, that compiles, with a test that asks for the first law
     service.py try NAME      checks and tests it, and tells only what matters
-    service.py lint [NAME..] what the compiler can't see: names that are taken twice, and what nobody serves
+    service.py lint [NAME..] what the compiler can't see: names that are taken twice, and functions that no bundle has
 """
 import glob, os, re, subprocess, sys
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template")
-DECLARED = re.compile(r"const (\w+): durable\.(Action|Handler|State|Awakeable)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
+DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
+DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(")
 MEMBERS = re.compile(r"(members: \[)(.*?)(\])", re.S)
 
 def members():
@@ -44,9 +45,9 @@ def lint(names):
             known_as = kind, service and service[1], called and called[1]
             if known_as in taken: found.append(f"examples/{name}: {taken[known_as]} and {const} go by the same name, {called and called[1]!r}")
             taken[known_as] = const
-            if kind in ("Action", "Handler") and not re.search(rf"\bcall\.on\({const}\)", code):
-                layer = "the real `Actions`" if kind == "Action" else "`Handlers`"
-                found.append(f"examples/{name}: {const} is declared, and {layer} have no call.on for it")
+        for kind, function in DERIVED.findall(code):
+            layer = f"{function}.Acts" if kind.startswith("Act") else f"{function}.Serves"
+            if not re.search(rf"(?<![\w.]){re.escape(layer)}\b", code): found.append(f"examples/{name}: no bundle has {layer}, so nobody does it")
     return found
 
 # What `blood test` says besides.

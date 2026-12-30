@@ -5,10 +5,13 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { Agent.Actions, durable.Live, Agent.Handlers } { durable.serve()? }
 }
 
-pub layer Agent.Actions: durable.Actions needs { std.sys.Stdio } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(ASK_MODEL) { history, _ => Reply { text: "You said: ${history[history.len() - 1].text}", uses: [] } }
-        call.on(USE_TOOL) { what, _ => fail .ForGood(durable.Failure { message: "there is no tool ${what.tool}" }) }?
-        call.on(ASK_PERSON) { question, _ => std.sys.Stdio.eprintln("${question.what.tool}(${question.what.input})? ${question.approval}"); durable.Nothing {} }
-    }
-}
+@derive(durable.Act)
+pub fn ask_model(history: Vec<Message>, @durable.Act(at_most: 5) _once: str) -> Reply { Reply { text: "You said: ${history[history.len() - 1].text}", uses: [] } }
+
+@derive(durable.Act)
+pub fn use_tool(what: Use, @durable.Act(at_most: 3) _once: str) -> str fails { durable.Trouble } { fail .ForGood(durable.Failure { message: "there is no tool ${what.tool}" }) }
+
+@derive(durable.Act)
+pub fn ask_person(question: Question, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("${question.what.tool}(${question.what.input})? ${question.approval}") }
+
+pub bundle Agent.Actions = { durable.Nobody.Acts, ask_model.Acts, use_tool.Acts, ask_person.Acts }

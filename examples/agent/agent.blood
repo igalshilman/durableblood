@@ -1,9 +1,6 @@
 /// An agent: a model that uses tools until it has an answer. A person approves what does harm.
 namespace agent;
 
-/// The next answer in a chat. The key is the id of the chat.
-pub const SAY: durable.Handler<str, str> = durable.Handler { service: "Chat", name: "say", kind: .Exclusive }
-
 @derive(std.Json, Copy, Eq, Show)
 pub enum Role { User, Model, Tool }
 @derive(std.Json, Eq, Show)
@@ -20,12 +17,9 @@ pub struct Reply {
     pub uses: Vec<Use>,
 }
 
-pub const ASK_MODEL: durable.Action<Vec<Message>, Reply> = durable.Action { name: "ask model", retry: .AtMost(5) }
-pub const USE_TOOL: durable.Action<Use, str> = durable.Action { name: "use tool", retry: .AtMost(3) }
 
 @derive(std.Json, Eq, Show)
 pub struct Question { pub what: Use, pub approval: str }
-pub const ASK_PERSON: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask person" }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
 
 pub const MOST_TURNS: u64 = 5
@@ -34,11 +28,13 @@ pub const AN_HOUR: u64 = 60 * 60 * 1000
 /// What isn't known to be harmless.
 pub fn needs_approval(what: Use) -> bool { what.tool != "search" && what.tool != "read" }
 
-priv fn say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
+/// The next answer in a chat. The key is the id of the chat.
+@derive(durable.Exclusive)
+pub fn Chat.say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
     let history: Vec<Message> = HISTORY.get()? ?? []
     history.push(Message { role: .User, text: text.clone() })
     for _ in 0..MOST_TURNS {
-        let reply: Reply = ASK_MODEL.run(history)?
+        let reply: Reply = ask_model.run(history)?
         history.push(Message { role: .Model, text: reply.text.clone() })
         if reply.uses.is_empty() {
             HISTORY.set(history)?
@@ -47,7 +43,7 @@ priv fn say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
         // First what a person has to say, and then all at once.
         let started: Vec<durable.Future<str>> = []
         for one in reply.uses {
-            if !needs_approval(one) || is_approved(one)? { started.push(USE_TOOL.start(one)?) }
+            if !needs_approval(one) || is_approved(one)? { started.push(use_tool.start(one)?) }
             else { history.push(Message { role: .Tool, text: "${one.tool}: a person said no" }) }
         }
         for future in move started { history.push(Message { role: .Tool, text: result_of(future)? }) }
@@ -58,7 +54,7 @@ priv fn say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
 /// No answer in an hour is a no.
 priv fn is_approved(what: Use) -> bool needs { durable.Journal } fails { durable.Stop } {
     let ticket: durable.Ticket<bool> = APPROVAL.create()?
-    let _ = ASK_PERSON.run(Question { what: what.clone(), approval: ticket.id.clone() })?
+    ask_person.run(Question { what: what.clone(), approval: ticket.id.clone() })?
     ticket.future.wait_for(AN_HOUR)? ?? false
 }
 
@@ -70,6 +66,4 @@ priv fn result_of(move future: durable.Future<str>) -> str needs { durable.Journ
     }
 }
 
-pub layer Agent.Handlers: durable.Handlers needs { durable.Journal } {
-    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(SAY) { text => say(text)? }? }
-}
+pub bundle Agent.Handlers = { durable.Nobody.Serves, Chat.say.Serves }

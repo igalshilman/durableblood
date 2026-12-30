@@ -327,15 +327,15 @@ priv fn Restate.can_finish(r: Restate, at: u64) -> bool {
 
 /// Fails twice, as it is told, before it works.
 priv layer Fails.Twice(fails: Trouble): Actions, Count {
-    let tries: Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    let tries: std.sync.Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
     fn perform(mut call: Performing) fails { Trouble } {
-        let before: u64 = Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n += 1; n - 1 })
+        let before: u64 = std.sync.Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n += 1; n - 1 })
         if before < 2 { fail fails.clone() }
         call.on(TRY) { n, _ => n }
         call.on(TRY_TWICE) { n, _ => n }
         call.on(INSIST) { n, _ => n }
     }
-    fn of_tries() -> u64 { Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n }) }
+    fn of_tries() -> u64 { std.sync.Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n }) }
 }
 priv service Count { fn of_tries() -> u64; }
 

@@ -25,67 +25,57 @@ pub const NOT_SHIPPED: str = "refunded: not shipped"
 pub const DISPUTE: str = "refunded: dispute"
 pub const PAYOUT_FAILED: str = "refunded: payout failed"
 
-/// A cancelled escrow ends as failed, and the buyer has the money back. Two calls for an order are two escrows:
-/// whoever calls gives Restate the id of the order as the idempotency key.
-pub const ESCROW: durable.Handler<Order, Ended> = durable.Handler { service: "Escrow", name: "run" }
-
-// --- Money. All three are `.Forever`: a cancellation doesn't interrupt them, so it is always known whether
-// money moved. A no of the provider is an answer, not a failure.
+// --- Money. A no of the provider is an answer, not a failure.
 
 @derive(std.Json, std.Draw, Eq, Show)
 pub enum Capture { Captured { payment: str }, Declined }
-pub const CAPTURE: durable.Action<Order, Capture> = durable.Action { name: "capture", retry: .Forever }
 
 @derive(std.Json, Eq, Show)
 pub struct Transfer { pub order: Order, pub payment: str }
 
 @derive(std.Json, std.Draw, Eq, Show)
 pub enum Payout { Paid { payout: str }, AccountClosed }
-/// Pays the seller the whole amount.
-pub const PAY_OUT: durable.Action<Transfer, Payout> = durable.Action { name: "pay out", retry: .Forever }
-/// Pays the buyer back the whole amount.
-pub const REFUND: durable.Action<Transfer, durable.Nothing> = durable.Action { name: "refund", retry: .Forever }
 
 // --- People. Each is sent an id to answer with.
 
 @derive(std.Json, Eq, Show)
 pub struct Question { pub order: Order, pub answer_with: str }
 
-pub const ASK_SELLER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask seller" }
 /// The goods are on their way.
 pub const SHIPPED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "shipped" }
 
 @derive(std.Json, std.Draw, Copy, Eq, Show)
 pub enum Verdict { Accept, Dispute }
-pub const ASK_BUYER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask buyer" }
 pub const VERDICT: durable.Awakeable<Verdict> = durable.Awakeable { name: "verdict" }
 
 @derive(std.Json, std.Draw, Copy, Eq, Show)
 pub enum Decision { Release, Refund }
-pub const ASK_ARBITER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask arbiter" }
 pub const DECISION: durable.Awakeable<Decision> = durable.Awakeable { name: "decision" }
 
 // --- What the handler decides
 
-priv fn escrow(order: Order) -> Ended needs { durable.Journal } fails { durable.Stop } {
-    let .Captured(payment) = CAPTURE.run(order)? else { return Ended { status: DECLINED } }
+/// A cancelled escrow ends as failed, and the buyer has the money back. Two calls for an order are two escrows:
+/// whoever calls gives Restate the id of the order as the idempotency key.
+@derive(durable.Service)
+pub fn Escrow.run(order: Order) -> Ended needs { durable.Journal } fails { durable.Stop } {
+    let .Captured(payment) = capture.run(order)? else { return Ended { status: DECLINED } }
     let held = Transfer { order: order.clone(), payment }
     let objection: Option<str> = why_not(order) catch {
         durable.Stop.Failed(why) => {
-            let _ = REFUND.run(held)?
+            refund.run(held)?
             fail .Failed(why.clone())
         },
         _ => ?,
     }
-    if objection is .Some(status) { return refund(held, status)? }
-    match PAY_OUT.run(held)? {
+    if objection is .Some(status) { return refunded(held, status)? }
+    match pay_out.run(held)? {
         .Paid(payout) => Ended { status: PAID_OUT, payout: .Some(payout.clone()) },
-        .AccountClosed => refund(held, PAYOUT_FAILED)?,
+        .AccountClosed => refunded(held, PAYOUT_FAILED)?,
     }
 }
 
-priv fn refund(held: Transfer, status: str) -> Ended needs { durable.Journal } fails { durable.Stop } {
-    let _ = REFUND.run(held)?
+priv fn refunded(held: Transfer, status: str) -> Ended needs { durable.Journal } fails { durable.Stop } {
+    refund.run(held)?
     Ended { status: status.clone() }
 }
 
@@ -95,7 +85,7 @@ priv fn why_not(order: Order) -> Option<str> needs { durable.Journal } fails { d
     if !is_disputed(order)? { return .None }
     let ticket: durable.Ticket<Decision> = DECISION.create()?
     // When the arbiter can't be asked, nobody would ever decide: that fails, and the buyer is refunded.
-    let _ = ASK_ARBITER.run(Question { order: order.clone(), answer_with: ticket.id.clone() })?
+    ask_arbiter.run(Question { order: order.clone(), answer_with: ticket.id.clone() })?
     if ticket.future.wait()? == .Refund { .Some(DISPUTE) } else { .None }
 }
 
@@ -103,7 +93,7 @@ priv fn why_not(order: Order) -> Option<str> needs { durable.Journal } fails { d
 priv fn is_shipped(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
     let deadline = durable.timer(order.ship_ms)?
     let ticket: durable.Ticket<durable.Nothing> = SHIPPED.create()?
-    let asked = ASK_SELLER.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?
+    let asked = ask_seller.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?
     let first: u64 = durable.first([ticket.future.slot(), deadline, asked.slot()])?
     if first == 2 {
         settle(asked)?
@@ -117,7 +107,7 @@ priv fn is_shipped(order: Order) -> bool needs { durable.Journal } fails { durab
 /// The time runs from when the buyer was told. No word is an accept.
 priv fn is_disputed(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
     let ticket: durable.Ticket<Verdict> = VERDICT.create()?
-    settle(ASK_BUYER.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?)?
+    settle(ask_buyer.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?)?
     ticket.future.wait_for(order.inspect_ms)? == .Some(.Dispute)
 }
 
@@ -129,6 +119,4 @@ priv fn settle(move asked: durable.Future<durable.Nothing>) needs { durable.Jour
     }
 }
 
-pub layer Escrow.Handlers: durable.Handlers needs { durable.Journal } {
-    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(ESCROW) { order => escrow(order)? }? }
-}
+pub bundle Escrow.Handlers = { durable.Nobody.Serves, Escrow.run.Serves }

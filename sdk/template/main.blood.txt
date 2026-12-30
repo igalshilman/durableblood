@@ -5,9 +5,9 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { TITLE.Actions, durable.Live, TITLE.Handlers } { durable.serve()? }
 }
 
-/// What the actions do to the world.
-pub layer TITLE.Actions: durable.Actions needs { std.sys.Stdio } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(GREET) { who, once => std.sys.Stdio.eprintln("hello $who, once: $once"); durable.Nothing {} }
-    }
-}
+// --- What the actions do to the world
+
+@derive(durable.Act)
+pub fn greet(who: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("hello $who, once: $once") }
+
+pub bundle TITLE.Actions = { durable.Nobody.Acts, greet.Acts }

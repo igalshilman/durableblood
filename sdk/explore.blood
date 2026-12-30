@@ -109,7 +109,7 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
     for i in 0..handlers.len() {
         let Served { service, name, .. } = handlers[i].clone()
         if handlers[..i].any({ other => other.service == service && other.name == name }) {
-            let outcome: Outcome<Out> = .Wrong("has two call.on for $service/$name: do two handlers go by that name?")
+            let outcome: Outcome<Out> = .Wrong("is served twice: do two handlers go by the name $service/$name?")
             return Stories<Out> { endings: [Ending<Out> { outcome, story: first }], moments: [] }
         }
     }
@@ -179,7 +179,7 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
     let .Some(at) = story.find(id) else { return }
     if story.calls[at].status is .Over(_) | .Coming | .Queued | .Later { return }
     let target: Target = story.calls[at].target.clone()
-    let .Some(one) = handlers.find_index({ h => h.service == target.service && h.name == target.handler }) else { fail Mistake { why: "isn't served: `Handlers` has no call.on for $target" } }
+    let .Some(one) = handlers.find_index({ h => h.service == target.service && h.name == target.handler }) else { fail Mistake { why: "isn't served: the handlers here lack ${target.service}.${target.handler}.Serves" } }
     let known: u64 = story.calls[at].entries.len()
     let call = Serving { target: target.clone(), input: story.calls[at].input.clone() }
     Model.enter(story, at, handlers[one].kind)

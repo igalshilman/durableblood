@@ -4,9 +4,11 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { Lock.Actions, durable.Live, Lock.Handlers } { durable.serve()? }
 }
 
-pub layer Lock.Actions: durable.Actions needs { std.sys.Stdio } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(BEGIN) { name, _ => std.sys.Stdio.eprintln("$name begins"); durable.Nothing {} }
-        call.on(FINISH) { name, _ => std.sys.Stdio.eprintln("$name is finished"); durable.Nothing {} }
-    }
-}
+@derive(durable.Act)
+pub fn begin(name: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$name begins") }
+
+/// Also if it didn't begin.
+@derive(durable.ActForever)
+pub fn finish(name: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$name is finished") }
+
+pub bundle Lock.Actions = { durable.Nobody.Acts, begin.Acts, finish.Acts }

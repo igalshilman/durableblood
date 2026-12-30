@@ -4,9 +4,14 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { Transfer.Actions, durable.Live, Transfer.Handlers } { durable.serve()? }
 }
 
-pub layer Transfer.Actions: durable.Actions needs { std.sys.Stdio } {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(SCREEN) { order, _ => if order.to == "mallory" { fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }; durable.Nothing {} }?
-        call.on(TELL) { receipt, once => std.sys.Stdio.eprintln("to ${receipt.account}: ${receipt.text}, once: $once"); durable.Nothing {} }
-    }
+/// Refuses what looks like fraud.
+@derive(durable.Act)
+pub fn screen(order: Order, _once: str) fails { durable.Trouble } {
+    if order.to == "mallory" { fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }
 }
+
+/// For ever: once the money moved, nothing makes the transfer fail any more.
+@derive(durable.ActForever)
+pub fn tell(receipt: Receipt, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("to ${receipt.account}: ${receipt.text}, once: $once") }
+
+pub bundle Transfer.Actions = { durable.Nobody.Acts, screen.Acts, tell.Acts }

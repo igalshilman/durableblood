@@ -2,8 +2,8 @@ namespace lock;
 
 priv layer World: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.any(BEGIN)
-        call.any(FINISH)
+        call.any(begin_action)
+        call.any(finish_action)
     }
 }
 
@@ -11,9 +11,9 @@ priv bundle Test = { durable.Journal.Model, Lock.Handlers, World }
 
 /// How many are at it.
 priv fn at_work(now: durable.Ending<durable.Nothing>) -> u64 {
-    let finished: Vec<str> = now.performed(FINISH)
+    let finished: Vec<str> = now.performed(finish_action)
     let jobs: Vec<str> = []
-    for job in now.performed(BEGIN) { if !finished.contains(job) && !jobs.contains(job) { jobs.push(job.clone()) } }
+    for job in now.performed(begin_action) { if !finished.contains(job) && !jobs.contains(job) { jobs.push(job.clone()) } }
     jobs.len()
 }
 
@@ -23,38 +23,38 @@ priv enum Lock.State { Away, InLine, Mine, AtWork, Finished }
 
 priv fn job_with_lock() -> durable.Protocol<Lock.State> {
     durable.protocol<Lock.State>(.Away)
-        .on(.Away, ACQUIRE.asked(), .InLine)
+        .on(.Away, Lock.acquire_handler.asked(), .InLine)
         .on(.InLine, YOURS.gave(), .Mine)
-        .on(.Mine, BEGIN.asked(), .AtWork)
-        .on(.AtWork, FINISH.asked(), .Finished)
-        .on(.Finished, RELEASE.asked(), .Away)
+        .on(.Mine, begin_action.asked(), .AtWork)
+        .on(.AtWork, finish_action.asked(), .Finished)
+        .on(.Finished, Lock.release_handler.asked(), .Away)
         // Cancelled before its turn.
-        .on(.InLine, RELEASE.asked(), .Away)
+        .on(.InLine, Lock.release_handler.asked(), .Away)
         .may_return(.Away)
         .may_fail(.Away)
 }
 
 test "whoever has the lock gives it back" {
     provide { Test } {
-        durable.check(JOB, "a", durable.Start { beside: [JOB.with("b")], bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
-            stories.expect_follows(JOB, job_with_lock())
+        durable.check(Job.run_handler, "a", durable.Start { beside: [Job.run_handler.with("b")], bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+            stories.expect_follows(Job.run_handler, job_with_lock())
             stories.expect_at_any_moment("one at a time, and first in the line") { now => at_work(now) <= if (now.state(LINE.of("printer")) ?? []).is_empty() { 0 } else { 1 } }
-            stories.expect_sometimes("each does its own job") { end => end.asked(BEGIN) == ["a", "b"] && end.asked(FINISH) == ["a", "b"] }
+            stories.expect_sometimes("each does its own job") { end => end.asked(begin_action) == ["a", "b"] && end.asked(finish_action) == ["a", "b"] }
             stories.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
         }
     }
 }
 
 priv fn stories_of(others: Vec<str>, bounds: durable.Bounds) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Model } {
-    durable.explore(JOB, "a", durable.Start { beside: others.map { name => JOB.with(name) }, bounds })
+    durable.explore(Job.run_handler, "a", durable.Start { beside: others.map { name => Job.run_handler.with(name) }, bounds })
 }
 
 test "who doesn't give the id of an awakeable blocks nobody" {
     provide { Test } {
-        let stories: durable.Stories<durable.Nothing> = durable.explore(ACQUIRE.of("printer"), "somebody", durable.Start { beside: [JOB.with("a")] })
+        let stories: durable.Stories<durable.Nothing> = durable.explore(Lock.acquire_handler.of("printer"), "somebody", durable.Start { beside: [Job.run_handler.with("a")] })
         stories.expect_always("refused") { end => end.outcome is .Failed(why) && why.code == 400 }
         stories.expect_always("the lock is free") { end => end.state(LINE.of("printer")).is_none() }
-        stories.expect_sometimes("the job is done") { end => end.outcomes(JOB) == [.Returned(durable.Nothing {})] }
+        stories.expect_sometimes("the job is done") { end => end.outcomes(Job.run_handler) == [.Returned(durable.Nothing {})] }
     }
 }
 
@@ -65,8 +65,8 @@ test "one at a time, and everyone gets a turn" {
         three.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
         // Nobody waits forever either: `expect_always` sees to that by itself.
         three.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
-        three.expect_sometimes("all of them did it") { end => end.outcomes(JOB).all { outcome => outcome is .Returned(_) } }
+        three.expect_sometimes("all of them did it") { end => end.outcomes(Job.run_handler).all { outcome => outcome is .Returned(_) } }
         let two = stories_of(["b"], durable.Bounds { cancellations: 1, failures: 0 })
-        two.expect_sometimes("one gives up before its turn") { end => end.outcome == .Failed(durable.CANCELLED) && end.performed(BEGIN) == ["b"] }
+        two.expect_sometimes("one gives up before its turn") { end => end.outcome == .Failed(durable.CANCELLED) && end.performed(begin_action) == ["b"] }
     }
 }

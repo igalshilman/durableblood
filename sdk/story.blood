@@ -183,15 +183,15 @@ priv enum Why {
 
 /// The journal of a test: `explore` gives it one call after the other.
 pub layer Journal.Model: Journal, Model {
-    let attempt: Shared<Mutex<Attempt>> = std.sync.Shared.new_mutex<Attempt>(nowhere())
-    fn issue(command: Command) -> Issued fails { Stop } { Shared.with_mutex<Attempt, Result<Issued, Stop>>(attempt, { mut a: Attempt => try a.issue(command) })? }
-    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { Shared.with_mutex<Attempt, Result<u64, Stop>>(attempt, { mut a: Attempt => try a.first(slots) })? }
-    fn take(slot: Slot) -> Option<str> fails { Stop } { Shared.with_mutex<Attempt, Result<Option<str>, Stop>>(attempt, { mut a: Attempt => try a.take(slot) })? }
+    let attempt: std.sync.Shared<Mutex<Attempt>> = std.sync.Shared.new_mutex<Attempt>(nowhere())
+    fn issue(command: Command) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Issued, Stop>>(attempt, { mut a: Attempt => try a.issue(command) })? }
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<u64, Stop>>(attempt, { mut a: Attempt => try a.first(slots) })? }
+    fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Option<str>, Stop>>(attempt, { mut a: Attempt => try a.take(slot) })? }
     fn is_awakeable(id: str) -> bool { id.starts_with("awakeable ") }
-    fn invocation() -> Invocation { Shared.with_mutex<Attempt, Invocation>(attempt, { mut a: Attempt => Invocation { id: a.story.calls[a.call].id.clone(), key: a.story.calls[a.call].target.key.clone() } }) }
-    fn random() -> u64 { Shared.with_mutex<Attempt, u64>(attempt, { mut a: Attempt => a.random() }) }
-    fn enter(story: Story, call: u64, kind: Kind) { Shared.with_mutex<Attempt, ()>(attempt, { mut a: Attempt => a = Attempt { story: story.clone(), call, kind } }) }
-    fn leave() -> Attempt { Shared.with_mutex<Attempt, Attempt>(attempt, { mut a: Attempt => std.mem.replace(mut a, nowhere()) }) }
+    fn invocation() -> Invocation { std.sync.Shared.with_mutex<Attempt, Invocation>(attempt, { mut a: Attempt => Invocation { id: a.story.calls[a.call].id.clone(), key: a.story.calls[a.call].target.key.clone() } }) }
+    fn random() -> u64 { std.sync.Shared.with_mutex<Attempt, u64>(attempt, { mut a: Attempt => a.random() }) }
+    fn enter(story: Story, call: u64, kind: Kind) { std.sync.Shared.with_mutex<Attempt, ()>(attempt, { mut a: Attempt => a = Attempt { story: story.clone(), call, kind } }) }
+    fn leave() -> Attempt { std.sync.Shared.with_mutex<Attempt, Attempt>(attempt, { mut a: Attempt => std.mem.replace(mut a, nowhere()) }) }
 }
 
 /// What `explore` needs.

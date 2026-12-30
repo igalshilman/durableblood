@@ -1,0 +1,33 @@
+/// None of these compiles, and each says why: the text after `//!` is part of what the compiler says.
+/// `sdk/refused.py` checks that.
+namespace refused;
+
+@derive(durable.Act)
+pub fn no_key(cents: u64) {} //! the last parameter is `once: str`
+
+@derive(durable.Act)
+pub fn nothing_at_all() {} //! the last parameter is `once: str`
+
+@derive(durable.Act)
+pub fn key_of_another_type(once: u64) {} //! the last parameter is `once: str`
+
+@derive(durable.ActForever)
+pub fn two_values(from: str, to: str, once: str) {} //! it takes one value: make a struct of them
+
+@derive(durable.Act)
+pub fn fails_otherwise(once: str) fails { durable.Stop } { fail .Interrupted } //! it says `fails { durable.Trouble }`, and nothing else
+
+@derive(durable.Service)
+pub fn no_service() needs { durable.Journal } {} //! its name has the service: `fn Shop.no_service(..)`
+
+@derive(durable.Service)
+pub fn Shop.touches_the_world() needs { durable.Journal, std.sys.Stdio } { std.sys.Stdio.eprintln("hello") } //! what touches std.sys.Stdio is an action
+
+@derive(durable.Exclusive)
+pub fn Shop.two_values(from: str, to: str) needs { durable.Journal } {} //! it takes one value: make a struct of them
+
+@derive(durable.Shared)
+pub fn Shop.fails_otherwise() needs { durable.Journal } fails { durable.Trouble } { fail .Retry(durable.Failure { message: "no" }) } //! it says `fails { durable.Stop }`, and nothing else
+
+@derive(durable.Service)
+pub struct NotAFunction {} //! it is for a function
