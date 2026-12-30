@@ -112,7 +112,8 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
         match nexts {
             .Err(mistake) => endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story }),
             .Ok(events) => {
-                if events.is_empty() { endings.push(ending_of<Out>(story)) }
+                // Nobody has to cancel what waits for nothing else.
+                if events.all({ event => event.is_cancellation }) { endings.push(ending_of<Out>(story)) }
                 for event in events {
                     let next: Story = event.story.clone()
                     let run = try next.run(event.call, handlers)
@@ -132,7 +133,8 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
 priv struct Mistake { priv why: str }
 
 /// The story, with one more thing that happened in it, that this call gets to know of.
-priv struct Move { priv story: Story, priv call: str }
+/// `is_cancellation`: by somebody outside, who may as well not.
+priv struct Move { priv story: Story, priv call: str, priv is_cancellation: bool = false }
 
 /// Nothing happens any more.
 priv fn ending_of<Out: std.Json>(story: Story) -> Ending<Out> {
@@ -193,7 +195,7 @@ priv fn result_of_handler(served: Result<(), Stop>, call: Serving, ran: Call) ->
 fn Story.end(mut story: Story, at: u64, move result: Result<str, Failure>) {
     let id: str = story.calls[at].id.clone()
     let line: str = if story.calls.len() == 1 { "" } else { "${story.calls[at].who}: ${match result { .Ok(text) => "returns $text", .Err(why) => "fails: $why" }}" }
-    story.tell_of(at, line, Event { what: if result is .Ok(_) { .Returned } else { .Ended } })
+    story.tell_of(at, line, match result { .Ok(text) => Event { what: .Returned, value: .Some(text.clone()) }, .Err(_) => Event { what: .Ended } })
     story.calls[at].status = .Over(result)
     story.timers = story.timers.filter { timer => timer.call != id }
     story.leave_queue(at)
@@ -264,7 +266,7 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
                     let later: Story = story.clone()
                     later.spent.cancellations += 1
                     later.cancel(at)
-                    next.push(Move { story: later, call: id.clone() })
+                    next.push(Move { story: later, call: id.clone(), is_cancellation: true })
                 }
             },
             .Later | .Over(_) => {},
@@ -390,10 +392,11 @@ fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<st
         .Run { action, .. } => Event { what: .Gave, name: action.clone() },
         .Awakeable { name } => Event { what: .Gave, name: name.clone() },
         .Call { target, .. } => target.event(),
+        .Sleep { ms } => durable.passed(ms),
         _ => { if !told.is_empty() { story.tell(told) }; return },
     }
     match story.calls[at].entries[i].result {
-        .Some(.Ok(value)) => event.value = value.clone(),
+        .Some(.Ok(value)) => if value.is_some() { event.value = value.clone() },
         _ => event.what = .Failed,
     }
     story.tell_of(at, told, event)
@@ -403,8 +406,8 @@ fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<st
 fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let entry: Entry = story.calls[at].entries[i].clone()
     let .Run { action, input, retry } = entry.command.clone() else { return }
-    // One that failed did nothing: it wasn't tried yet.
-    if retry != .Forever && story.spent.failures < bounds.failures && entry.tries == 0 {
+    // That it failed doesn't say that it did nothing: it may have worked before, and its answer got lost.
+    if retry != .Forever && story.spent.failures < bounds.failures {
         let failed: Story = story.clone()
         failed.spent.failures += 1
         failed.end_action(at, i, is_alone, .Err(Failure { message: "$action failed" }), "world: $action fails for good")

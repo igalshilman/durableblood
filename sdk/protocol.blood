@@ -20,17 +20,23 @@ priv enum What { Asked, Gave, Failed, Returned, Ended }
 
 priv fn Handler.event<In, Out>(handler: Handler<In, Out>, what: What) -> Event { Event { what, name: "${handler.service}/${handler.name}", key: handler.key.clone() } }
 
-/// The handler decided on it: from here on it may be done, whatever comes back.
-pub fn Action.asked<In, Out>(action: Action<In, Out>) -> Event { Event { what: .Asked, name: action.name.clone() } }
+/// The handler decided on it, with this input or any: from here on it may be done, whatever comes back.
+pub fn Action.asked<In: std.Json, Out>(action: Action<In, Out>, input: Option<In> = .None) -> Event { Event { what: .Asked, name: action.name.clone(), value: text_of(input) } }
 /// Its result is there: this one, or any.
 pub fn Action.gave<In, Out: std.Json>(action: Action<In, Out>, value: Option<Out> = .None) -> Event { Event { what: .Gave, name: action.name.clone(), value: text_of(value) } }
 /// It failed for good. Nobody knows whether it was done, unless it was refused.
 pub fn Action.failed<In, Out>(action: Action<In, Out>) -> Event { Event { what: .Failed, name: action.name.clone() } }
 
 /// It is called, or sent something.
-pub fn Handler.asked<In, Out>(handler: Handler<In, Out>) -> Event { handler.event(.Asked) }
+pub fn Handler.asked<In: std.Json, Out>(handler: Handler<In, Out>, input: Option<In> = .None) -> Event { Event { value: text_of(input), ..handler.event(.Asked) } }
 pub fn Handler.gave<In, Out: std.Json>(handler: Handler<In, Out>, value: Option<Out> = .None) -> Event { Event { value: text_of(value), ..handler.event(.Gave) } }
 pub fn Handler.failed<In, Out>(handler: Handler<In, Out>) -> Event { handler.event(.Failed) }
+
+/// The handler that follows the protocol returns this. `Protocol.may_return` is for any value.
+pub fn Handler.returned<In, Out: std.Json>(_handler: Handler<In, Out>, value: Option<Out> = .None) -> Event { Event { what: .Returned, value: text_of(value) } }
+
+/// A timer of so many milliseconds that the handler set is over: `sleep`, `timer` and `wait_for`.
+pub fn durable.passed(ms: u64) -> Event { Event { what: .Gave, name: "a timer", value: .Some("$ms ms") } }
 
 pub fn Awakeable.gave<T: std.Json>(awakeable: Awakeable<T>, value: Option<T> = .None) -> Event { Event { what: .Gave, name: awakeable.name.clone(), value: text_of(value) } }
 pub fn Awakeable.failed<T>(awakeable: Awakeable<T>) -> Event { Event { what: .Failed, name: awakeable.name.clone() } }
@@ -46,10 +52,10 @@ impl std.Show for Event {
     fn show(event: Self, mut out: str) {
         let name: str = if event.key.is_empty() { event.name.clone() } else { "${event.name} of ${event.key}" }
         out.push(match event.what {
-            .Asked => "$name is asked for",
+            .Asked => if event.value is .Some(input) { "$name is asked for with $input" } else { "$name is asked for" },
             .Gave => "$name gives ${event.value ?? "something"}",
             .Failed => "$name fails",
-            .Returned => "the handler returns",
+            .Returned => if event.value is .Some(value) { "the handler returns $value" } else { "the handler returns" },
             .Ended => "the handler fails",
         })
     }
@@ -66,8 +72,8 @@ priv struct Rule { priv from: u64, priv event: Event, priv to: u64 }
 ///         .may_fail(.Untouched)
 ///         .may_fail(.Back)
 ///
-/// Whatever a rule names is governed by it. The handler may ask for it, return and fail only where the
-/// table says so. What comes from outside and has no rule in a state changes nothing.
+/// What a rule asks for with `asked` is governed: the handler may ask for it, with any input and of any object,
+/// only where the table says so. The same goes for how it ends. What comes from outside and has no rule in a state changes nothing.
 pub struct Protocol<S> { priv states: Vec<S>, priv rules: Vec<Rule> }
 
 pub fn durable.protocol<S>(move start: S) -> Protocol<S> { Protocol<S> { states: [start], rules: [] } }
@@ -102,7 +108,11 @@ pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: St
     match stories.deviation(handler, protocol) {
         .None => {},
         .Broken(story) => stories.show_broken("${handler.service}/${handler.name} follows its protocol", story),
-        .Unused(rules) => stories.fail("in none of ${stories.endings.len()} stories: ${std.text.join(rules, ", or ")}"),
+        .Unused(rules) => {
+            // The failure itself is cut when it is long.
+            if !stories.is_doubted { for rule in rules { let _ = dbg("never used: $rule") } }
+            stories.fail("in none of ${stories.endings.len()} stories: ${std.text.join(rules, ", or ")}")
+        },
     }
 }
 
@@ -114,7 +124,7 @@ enum Deviation { None, Broken(str), Unused(Vec<str>) }
 fn Stories.deviation<Out: std.Show, In, R, S: std.Show>(stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) -> Deviation {
     if stories.counterexample({ _ => true }) is .Some(story) { return .Broken(story.clone()) }
     let is_used: Vec<bool> = [false for _ in 0..protocol.rules.len()]
-    let shortest: Option<Vec<str>> = .None
+    let simplest: Option<((u32, u64), Vec<str>)> = .None
     for ending in stories.endings {
         let lines: Vec<str> = []
         // By the id of the invocation: which of the states of the protocol it is in.
@@ -129,13 +139,14 @@ fn Stories.deviation<Out: std.Show, In, R, S: std.Show>(stories: Stories<Out>, h
                 .Nothing => {},
                 .Wrong => {
                     lines.push("  => $happened, and that must not be when it is `${protocol.states[now]}`")
-                    if shortest is .None || shortest is .Some(other) && lines.len() < other.len() { shortest = .Some(lines.clone()) }
+                    let simplicity: (u32, u64) = (one.faults, lines.len())
+                    if simplest is .None || simplest is .Some((other, _)) && simplicity < other { simplest = .Some((simplicity, lines.clone())) }
                     break
                 },
             }
         }
     }
-    if shortest is .Some(lines) { return .Broken(std.text.join(lines, "\n")) }
+    if simplest is .Some((_, lines)) { return .Broken(std.text.join(lines, "\n")) }
     let unused: Vec<str> = ["${protocol.rules[r].event} when it is `${protocol.states[protocol.rules[r].from]}`" for r in 0..is_used.len() if !is_used[r]]
     if unused.is_empty() { .None } else { .Unused(unused) }
 }
@@ -146,9 +157,10 @@ priv enum Next { Rule(u64), Nothing, Wrong }
 priv fn Protocol.after<S>(protocol: Protocol<S>, now: u64, happened: Event) -> Next {
     let is_governed: bool = happened.what == .Returned || happened.what == .Ended
     for r in 0..protocol.rules.len() {
-        if !protocol.rules[r].event.is_met_by(happened) { continue }
-        if protocol.rules[r].from == now { return .Rule(r) }
-        if happened.what == .Asked { is_governed = true }
+        let rule: Rule = protocol.rules[r]
+        if rule.event.is_met_by(happened) && rule.from == now { return .Rule(r) }
+        // With another input, or of another object, it is a mistake as well.
+        if happened.what == .Asked && rule.event.what == .Asked && rule.event.name == happened.name { is_governed = true }
     }
     if is_governed { .Wrong } else { .Nothing }
 }

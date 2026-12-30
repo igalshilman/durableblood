@@ -1,0 +1,139 @@
+/// The money that was captured ends in one place, and for a reason.
+namespace escrow;
+
+/// The provider says yes or no, and people anything they can.
+priv layer World: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on_any(CAPTURE) { order => [.Captured("payment-${order.id}"), .Declined] }
+        call.on_any(PAY_OUT) { held => [.Paid("payout-of-${held.payment}"), .AccountClosed] }
+        call.any(REFUND)
+        call.any(ASK_SELLER)
+        call.any(ASK_BUYER)
+        call.any(ASK_ARBITER)
+        call.any_answer(SHIPPED)
+        call.any_answer(VERDICT)
+        call.any_answer(DECISION)
+    }
+}
+
+priv const SHIP_MS: u64 = 5_000
+priv const INSPECT_MS: u64 = 3_000
+
+priv fn an_order() -> Order { Order { id: "1", buyer: "ann", seller: "bob", cents: 1_500, ship_ms: SHIP_MS, inspect_ms: INSPECT_MS } }
+priv fn all_of_it() -> Transfer { Transfer { order: an_order(), payment: "payment-1" } }
+
+/// Where the buyer's money is.
+@derive(Copy, Eq, Show)
+priv enum Money { WithBuyer, Asked, Held, Leaving, WithSeller, Back }
+
+priv fn money() -> durable.Protocol<Money> {
+    durable.protocol<Money>(.WithBuyer)
+        .on(.WithBuyer, CAPTURE.asked(.Some(an_order())), .Asked)
+        .on(.Asked, CAPTURE.gave(.Some(.Declined)), .WithBuyer)
+        .on(.Asked, CAPTURE.gave(), .Held)
+        .on(.Held, PAY_OUT.asked(.Some(all_of_it())), .Leaving)
+        .on(.Leaving, PAY_OUT.gave(.Some(.AccountClosed)), .Held)
+        .on(.Leaving, PAY_OUT.gave(), .WithSeller)
+        .on(.Held, REFUND.asked(.Some(all_of_it())), .Back)
+        .may_return(.WithBuyer)
+        .may_return(.WithSeller)
+        .may_return(.Back)
+        // Cancelled, or somebody can't be asked.
+        .may_fail(.Back)
+}
+
+/// Whose word it takes, and what it leads to.
+@derive(Copy, Eq, Show)
+priv enum Word { None, SellerAsked, TooLate, Shipped, BuyerAsked, Disputed, ArbiterAsked, Refused, Released, Closed }
+
+priv fn ended(status: str) -> Option<Ended> { .Some(Ended { status: status.clone() }) }
+
+priv fn words() -> durable.Protocol<Word> {
+    durable.protocol<Word>(.None)
+        .on(.None, ESCROW.returned(ended(DECLINED)), .None)
+        .on(.None, ASK_SELLER.asked(), .SellerAsked)
+        .on(.SellerAsked, SHIPPED.gave(), .Shipped)
+        .on(.SellerAsked, durable.passed(SHIP_MS), .TooLate)
+        .on(.TooLate, ESCROW.returned(ended(NOT_SHIPPED)), .TooLate)
+        .on(.Shipped, ASK_BUYER.asked(), .BuyerAsked)
+        .on(.BuyerAsked, VERDICT.gave(.Some(.Accept)), .Released)
+        .on(.BuyerAsked, durable.passed(INSPECT_MS), .Released)
+        .on(.BuyerAsked, VERDICT.gave(.Some(.Dispute)), .Disputed)
+        .on(.Disputed, ASK_ARBITER.asked(), .ArbiterAsked)
+        .on(.ArbiterAsked, DECISION.gave(.Some(.Release)), .Released)
+        .on(.ArbiterAsked, DECISION.gave(.Some(.Refund)), .Refused)
+        .on(.Refused, ESCROW.returned(ended(DISPUTE)), .Refused)
+        .on(.Released, PAY_OUT.asked(), .Released)
+        .on(.Released, PAY_OUT.gave(.Some(.AccountClosed)), .Closed)
+        .on(.Closed, ESCROW.returned(ended(PAYOUT_FAILED)), .Closed)
+        .on(.Released, ESCROW.returned(.Some(Ended { status: PAID_OUT, payout: .Some("payout-of-payment-1") })), .Released)
+        .may_fail(.SellerAsked)
+        .may_fail(.BuyerAsked)
+        .may_fail(.ArbiterAsked)
+}
+
+test "the money ends in one place, whoever says what" {
+    provide { durable.Journal.Model, Escrow.Handlers, World } {
+        durable.check(ESCROW, an_order(), durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+            stories.expect_follows(ESCROW, money())
+            stories.expect_follows(ESCROW, words())
+        }
+    }
+}
+
+/// The buyer disputes, and the arbiter doesn't say a word.
+priv layer NoDecision: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(CAPTURE) { _, _ => .Captured("payment-1") }
+        call.any(REFUND)
+        call.any(PAY_OUT)
+        call.any(ASK_SELLER)
+        call.any(ASK_BUYER)
+        call.any(ASK_ARBITER)
+        call.any_answer(SHIPPED)
+        call.any_answer(VERDICT)
+    }
+}
+
+test "an arbiter takes as long as it takes, unless somebody cancels" {
+    provide { durable.Journal.Model, Escrow.Handlers, NoDecision } {
+        let stories: durable.Stories<Ended> = durable.explore(ESCROW, an_order(), durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+        stories.expect_at_any_moment("a disputed payment stays, or goes back") { now => now.answers(VERDICT) != [.Dispute] || now.asked(PAY_OUT).is_empty() }
+        stories.expect_sometimes("it is still open") { end => end.outcome is .Stuck && end.asked(REFUND).is_empty() }
+        stories.expect_sometimes("cancelled while the arbiter thinks") { end => end.outcome == .Failed(durable.CANCELLED) && !end.asked(ASK_ARBITER).is_empty() }
+    }
+}
+
+/// Somebody completes what they were sent with a failure, instead of an answer.
+priv layer Refusing(seller: bool): durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        let no = durable.Failure { message: "no", code: 400 }
+        call.on(CAPTURE) { _, _ => .Captured("payment-1") }
+        call.any(PAY_OUT)
+        call.any(REFUND)
+        call.any(ASK_SELLER)
+        call.any(ASK_BUYER)
+        if call.input_of(ASK_SELLER) is .Some(ask) && seller { call.rejects(SHIPPED, ask.answer_with, no) }
+        if !seller { call.any_answer(SHIPPED) }
+        if call.input_of(ASK_BUYER) is .Some(ask) { call.rejects(VERDICT, ask.answer_with, no) }
+    }
+}
+
+test "an answer that is a failure doesn't keep the money" {
+    for seller in [true, false] {
+        provide { durable.Journal.Model, Escrow.Handlers, Refusing(seller) } {
+            let stories: durable.Stories<Ended> = durable.explore(ESCROW, an_order())
+            stories.expect_always("who fails refunds") { end => !(end.outcome is .Failed(_)) || end.asked(REFUND) == [all_of_it()] && end.asked(PAY_OUT).is_empty() }
+            stories.expect_sometimes("for that reason") { end => end.outcome is .Failed(why) && why.message == "no" }
+        }
+    }
+}
+
+test "the real escrow has all the actions, and says no" {
+    let stories: durable.Stories<Ended> = provide { durable.Journal.Model, Escrow.Handlers, World } { durable.explore(ESCROW, an_order()) }
+    provide { std.sys.Stdio.Capture, Escrow.Actions } {
+        stories.expect_performed_by_actions()
+        assert CAPTURE.perform(Order { buyer: "broke", ..an_order() })? == .Declined
+        assert PAY_OUT.perform(Transfer { order: Order { seller: "closed", ..an_order() }, payment: "p" })? == .AccountClosed
+    }
+}

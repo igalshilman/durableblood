@@ -1,0 +1,134 @@
+/// A marketplace holds a buyer's money until the goods arrive, and then pays the seller or refunds the buyer.
+namespace escrow;
+
+// --- What there is
+
+@derive(std.Json, Eq, Show)
+pub struct Order {
+    pub id: str,
+    pub buyer: str,
+    pub seller: str,
+    pub cents: u64,
+    /// How long the seller has to ship, from the capture on.
+    pub ship_ms: u64,
+    /// How long the buyer has to inspect the goods, from when they are told that these shipped.
+    pub inspect_ms: u64,
+}
+
+/// How an escrow ends: one of the texts below, and the id of the payout when it is `PAID_OUT`.
+@derive(std.Json, Eq, Show)
+pub struct Ended { pub status: str, pub payout: Option<str> = .None }
+
+pub const DECLINED: str = "declined"
+pub const PAID_OUT: str = "paid out"
+pub const NOT_SHIPPED: str = "refunded: not shipped"
+pub const DISPUTE: str = "refunded: dispute"
+pub const PAYOUT_FAILED: str = "refunded: payout failed"
+
+/// A cancelled escrow ends as failed, and the buyer has the money back. Two calls for an order are two escrows:
+/// whoever calls gives Restate the id of the order as the idempotency key.
+pub const ESCROW: durable.Handler<Order, Ended> = durable.Handler { service: "Escrow", name: "run" }
+
+// --- Money. All three are `.Forever`: a cancellation doesn't interrupt them, so it is always known whether
+// money moved. A no of the provider is an answer, not a failure.
+
+@derive(std.Json, std.Draw, Eq, Show)
+pub enum Capture { Captured { payment: str }, Declined }
+pub const CAPTURE: durable.Action<Order, Capture> = durable.Action { name: "capture", retry: .Forever }
+
+@derive(std.Json, Eq, Show)
+pub struct Transfer { pub order: Order, pub payment: str }
+
+@derive(std.Json, std.Draw, Eq, Show)
+pub enum Payout { Paid { payout: str }, AccountClosed }
+/// Pays the seller the whole amount.
+pub const PAY_OUT: durable.Action<Transfer, Payout> = durable.Action { name: "pay out", retry: .Forever }
+/// Pays the buyer back the whole amount.
+pub const REFUND: durable.Action<Transfer, durable.Nothing> = durable.Action { name: "refund", retry: .Forever }
+
+// --- People. Each is sent an id to answer with.
+
+@derive(std.Json, Eq, Show)
+pub struct Question { pub order: Order, pub answer_with: str }
+
+pub const ASK_SELLER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask seller" }
+/// The goods are on their way.
+pub const SHIPPED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "shipped" }
+
+@derive(std.Json, std.Draw, Copy, Eq, Show)
+pub enum Verdict { Accept, Dispute }
+pub const ASK_BUYER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask buyer" }
+pub const VERDICT: durable.Awakeable<Verdict> = durable.Awakeable { name: "verdict" }
+
+@derive(std.Json, std.Draw, Copy, Eq, Show)
+pub enum Decision { Release, Refund }
+pub const ASK_ARBITER: durable.Action<Question, durable.Nothing> = durable.Action { name: "ask arbiter" }
+pub const DECISION: durable.Awakeable<Decision> = durable.Awakeable { name: "decision" }
+
+// --- What the handler decides
+
+priv fn escrow(order: Order) -> Ended needs { durable.Journal } fails { durable.Stop } {
+    let .Captured(payment) = CAPTURE.run(order)? else { return Ended { status: DECLINED } }
+    let held = Transfer { order: order.clone(), payment }
+    let objection: Option<str> = why_not(order) catch {
+        durable.Stop.Failed(why) => {
+            let _ = REFUND.run(held)?
+            fail .Failed(why.clone())
+        },
+        _ => ?,
+    }
+    if objection is .Some(status) { return refund(held, status)? }
+    match PAY_OUT.run(held)? {
+        .Paid(payout) => Ended { status: PAID_OUT, payout: .Some(payout.clone()) },
+        .AccountClosed => refund(held, PAYOUT_FAILED)?,
+    }
+}
+
+priv fn refund(held: Transfer, status: str) -> Ended needs { durable.Journal } fails { durable.Stop } {
+    let _ = REFUND.run(held)?
+    Ended { status: status.clone() }
+}
+
+/// Why the seller doesn't get the money, if so.
+priv fn why_not(order: Order) -> Option<str> needs { durable.Journal } fails { durable.Stop } {
+    if !is_shipped(order)? { return .Some(NOT_SHIPPED) }
+    if !is_disputed(order)? { return .None }
+    let ticket: durable.Ticket<Decision> = DECISION.create()?
+    // When the arbiter can't be asked, nobody would ever decide: that fails, and the buyer is refunded.
+    let _ = ASK_ARBITER.run(Question { order: order.clone(), answer_with: ticket.id.clone() })?
+    if ticket.future.wait()? == .Refund { .Some(DISPUTE) } else { .None }
+}
+
+/// The time runs from the capture on, also while the seller can't be reached.
+priv fn is_shipped(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let deadline = durable.timer(order.ship_ms)?
+    let ticket: durable.Ticket<durable.Nothing> = SHIPPED.create()?
+    let asked = ASK_SELLER.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?
+    let first: u64 = durable.first([ticket.future.slot(), deadline, asked.slot()])?
+    if first == 2 {
+        settle(asked)?
+        first = durable.first([ticket.future.slot(), deadline])?
+    }
+    if first != 0 { return false }
+    let _ = ticket.future.wait()?
+    true
+}
+
+/// The time runs from when the buyer was told. No word is an accept.
+priv fn is_disputed(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let ticket: durable.Ticket<Verdict> = VERDICT.create()?
+    settle(ASK_BUYER.start(Question { order: order.clone(), answer_with: ticket.id.clone() })?)?
+    ticket.future.wait_for(order.inspect_ms)? == .Some(.Dispute)
+}
+
+/// Waits until the question is sent. One that fails may have arrived all the same, so the time runs as ever.
+priv fn settle(move asked: durable.Future<durable.Nothing>) needs { durable.Journal } fails { durable.Stop } {
+    let _ = asked.wait() catch {
+        durable.Stop.Failed(why) => { if why == durable.CANCELLED { fail .Failed(why.clone()) }; durable.Nothing {} },
+        _ => ?,
+    }
+}
+
+pub layer Escrow.Handlers: durable.Handlers needs { durable.Journal } {
+    fn serve(mut call: durable.Serving) fails { durable.Stop } { call.on(ESCROW) { order => escrow(order)? }? }
+}

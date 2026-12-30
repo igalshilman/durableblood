@@ -156,6 +156,7 @@ pub fn durable.random() -> u64 needs { Journal } { Journal.random() }
 /// The key of the object the handler is of.
 pub fn durable.key() -> str needs { Journal } { Journal.invocation().key.clone() }
 
+/// Who has nothing to say, such as with an empty body, says `null`.
 priv fn from_json<T: std.Json>(text: str) -> T fails { Stop } {
-    std.json.decode<T>(text) catch { _ => fail .Failed(Failure { message: "not the type it was declared with: $text" }) }
+    std.json.decode<T>(if text.is_empty() { "null" } else { text }) catch { _ => fail .Failed(Failure { message: "not the type it was declared with: $text" }) }
 }

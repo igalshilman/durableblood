@@ -75,8 +75,17 @@ test "the shortest story that breaks a law is told" {
     assert (broken ?? "") == "  handler: charge(5)\n  world: charge gives 5\n  handler: ship(5)\n  world: ship fails, and is tried again: no truck\n  world: ship fails the last time: no truck\n  => fails: no truck (500)"
 }
 
-test "of many stories, the shortest" {
-    assert stories_of("polls", NOTHING_GOES_WRONG).counterexample({ _ => false }) == .Some("  handler: poll(1)\n  world: poll gives 1\n  => returns 1")
+test "of many stories, the one with the fewest faults, and then the shortest" {
+    for bounds in [NOTHING_GOES_WRONG, Bounds {}] {
+        assert stories_of("polls", bounds).counterexample({ _ => false }) == .Some("  handler: poll(1)\n  world: poll gives 1\n  => returns 1")
+    }
+}
+
+test "another one that hangs" {
+    provide { Journal.Model, Shop.Handlers, Shop.World } {
+        let both: Stories<u64> = explore(SHOP.of("a"), "", Start { beside: [SHOP.of("b").with("waits for nobody")] })
+        assert (both.counterexample({ _ => true }) ?? "").ends_with("STUCK: waits for what never comes")
+    }
 }
 
 test "mistakes that break every law" {
@@ -85,6 +94,12 @@ test "mistakes that break every law" {
     assert told[0].ends_with("WRONG: starts charge, and never waits for it: it doesn't happen")
     assert told[1].ends_with("STUCK: waits for what never comes")
     assert told[2].ends_with("WRONG: never ends")
+}
+
+test "who needs a cancellation to end hangs" {
+    let hangs: str = stories_of("waits for nobody", Bounds { cancellations: 1 }).counterexample({ _ => true }) ?? ""
+    assert hangs == "  handler: create the awakeable answer\n  => STUCK: waits for what never comes"
+    assert stories_of("waits for nobody", Bounds { cancellations: 1 }).endings.any { end => end.outcome == .Failed(CANCELLED) }
 }
 
 test "what isn't a mistake" {
@@ -138,6 +153,9 @@ test "an answer that gets lost has the action tried again" {
     stories.expect_sometimes("the same again") { end => end.performed(CHARGE) == [5, 5] }
     stories.expect_sometimes("another one") { end => end.performed(CHARGE) == [6] }
     stories.expect_always("one loss, one failure at most") { end => end.performed(CHARGE).len() <= 2 }
+    // What an action did is one thing, and whether it failed another.
+    stories.expect_sometimes("it fails, though it worked") { end => end.failed(CHARGE) == [5] && end.performed(CHARGE) == [5, 6] }
+    stories.expect_always("decided once or twice") { end => end.asked(CHARGE) == [5] || end.asked(CHARGE) == [5, 6] && end.failed(CHARGE) == [5] }
 }
 
 test "a cancellation waits for what undoes things" {

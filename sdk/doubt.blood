@@ -13,7 +13,7 @@ struct Omission {
 }
 
 /// Goes through all stories, as `explore` does, and checks the laws. Then does it again without each of
-/// the actions, calls, sends and writes that there are, one at a time, and the laws have to break: be it an
+/// the actions, calls, sends, writes and timers that there are, one at a time, and the laws have to break: be it an
 /// `expect_sometimes`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
 pub fn durable.check<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Model, std.test.Asserts } {
     let stories: Stories<Out> = every_story(handler, input, start, .None)
@@ -79,7 +79,9 @@ priv fn Command.as_step(command: Command) -> Option<str> {
         .Set { key, .. } => .Some("set $key"),
         .Clear { key, .. } => .Some("clear $key"),
         .Complete { .. } => .Some("complete an awakeable"),
-        .Sleep { .. } | .Now | .Get { .. } | .Awakeable { .. } => .None,
+        // It is never over.
+        .Sleep { ms } => .Some("a timer of $ms ms"),
+        .Now | .Get { .. } | .Awakeable { .. } => .None,
     }
 }
 

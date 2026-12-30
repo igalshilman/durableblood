@@ -39,6 +39,7 @@ test "a called handler runs, and changes its own object" {
     provide { Journal.Model, Box.Handlers, Scales } {
         let stories: Stories<u64> = explore(MOVE.of("a"), "b", Start { state: [HELD.of("a").holding(5)] })
         stories.expect_sometimes("it moves") { end => end.outcome == .Returned(5) && end.state(HELD.of("a")) == .Some(0) && end.state(HELD.of("b")) == .Some(5) }
+        stories.expect_always("it isn't put back") { end => end.called(PUT.of("a")).is_empty() && end.called(PUT.of("b")) == [5] && end.called(PUT) == [5] }
         stories.expect_sometimes("it is lost") { end => end.outcome is .Failed(_) && end.state(HELD.of("a")) == .Some(0) && end.state(HELD.of("b")).is_none() }
     }
 }

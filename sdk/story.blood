@@ -73,6 +73,8 @@ priv struct Told {
     priv service: str = "",
     priv handler: str = "",
     priv event: Option<Event> = .None,
+    /// How much went wrong up to here.
+    priv faults: u32 = 0,
 }
 
 priv struct Performed { priv action: str, priv input: str }
@@ -98,13 +100,18 @@ fn Story.add(mut story: Story, call: Call) {
     story.calls = sorted
 }
 
-fn Story.tell(mut story: Story, line: str) { story.told.push(Told { line: line.clone() }) }
+fn Story.tell(mut story: Story, line: str) { story.told.push(Told { line: line.clone(), faults: story.faults() }) }
 
 /// Tells what happened to an invocation.
 fn Story.tell_of(mut story: Story, at: u64, line: str, move event: Event) {
     let Call { id, target, .. } = story.calls[at].clone()
-    story.told.push(Told { line: line.clone(), call: id, service: target.service, handler: target.handler, event: .Some(event) })
+    story.told.push(Told { line: line.clone(), call: id, service: target.service, handler: target.handler, event: .Some(event), faults: story.faults() })
 }
+
+fn Story.faults(story: Story) -> u32 { story.spent.lost_answers + story.spent.failures + story.spent.cancellations }
+
+/// For people, a story is simple with few faults, and then if it is short.
+fn Story.simplicity(story: Story) -> (u32, u64) { (story.faults(), story.lines().len()) }
 
 fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.told if !told.line.is_empty()] }
 
@@ -245,8 +252,9 @@ priv fn Attempt.issue(mut a: Attempt, command: Command) -> Issued fails { Stop }
     }
     let line: str = "${a.story.calls[a.call].who}: $command"
     match command {
-        .Run { action, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, name: action.clone() }),
-        .Call { target, .. } | .Send { target, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, ..target.event() }),
+        .Run { action, input, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, name: action.clone(), value: .Some(input.clone()) }),
+        .Call { target, input } => a.story.tell_of(a.call, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
+        .Send { target, input, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
         _ => a.story.tell(line),
     }
     if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }

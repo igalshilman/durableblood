@@ -59,6 +59,41 @@ pub fn Ending.performed<Out, In: std.Json, R>(ending: Ending<Out>, action: Actio
     found
 }
 
+/// The inputs the handler decided to perform the action with, in order for each invocation: once each, however
+/// often it is tried, and whatever became of it.
+pub fn Ending.asked<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> { ending.asked_if(action, { _ => true }) }
+
+/// The inputs of those that failed for good.
+pub fn Ending.failed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> { ending.asked_if(action, { entry => entry.result is .Some(.Err(_)) }) }
+
+priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>, counts: (Entry) -> bool) -> Vec<In> {
+    let found: Vec<In> = []
+    for call in ending.story.calls {
+        for entry in call.entries {
+            let .Run { action: name, input, .. } = entry.command else { continue }
+            if name != action.name || entry.is_left_out || !counts(entry) { continue }
+            let decoded = try std.json.decode<In>(input)
+            if move decoded is .Ok(given) { found.push(given) }
+        }
+    }
+    found
+}
+
+/// What the awakeables of the name were completed with, as far as a handler waited for it.
+pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
+    let found: Vec<T> = []
+    for call in ending.story.calls {
+        for entry in call.entries {
+            if !(entry.command is .Awakeable { name } && name == awakeable.name) { continue }
+            if entry.result is .Some(.Ok(.Some(text))) {
+                let decoded = try std.json.decode<T>(text)
+                if move decoded is .Ok(value) { found.push(value) }
+            }
+        }
+    }
+    found
+}
+
 /// Whether it is the one that is asked for: any object's, if it doesn't say of which.
 pub fn Handler.is<In, R>(handler: Handler<In, R>, target: Target) -> bool {
     target.service == handler.service && target.handler == handler.name && (handler.key.is_empty() || target.key == handler.key)
@@ -165,14 +200,14 @@ fn Stories.fail<Out>(mut stories: Stories<Out>, why: str) needs { std.test.Asser
     if stories.is_doubted { stories.is_broken = true } else { std.test.fail_msg(why) }
 }
 
-/// The shortest story that breaks the law, gets stuck or goes wrong.
+/// The simplest story that breaks the law, gets stuck or goes wrong.
 pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Ending<Out>) -> bool) -> Option<str> {
-    let shortest: Option<u64> = .None
+    let simplest: Option<u64> = .None
     for i in 0..stories.endings.len() {
         if !(stories.endings[i].outcome is .Stuck | .Wrong(_)) && holds(stories.endings[i]) { continue }
-        if stories.endings[i].story.told.len() < stories.endings[shortest ?? i].story.told.len() || shortest.is_none() { shortest = .Some(i) }
+        if simplest is .None || simplest is .Some(other) && stories.endings[i].story.simplicity() < stories.endings[other].story.simplicity() { simplest = .Some(i) }
     }
-    if shortest is .Some(i) { .Some(stories.endings[i].story()) } else { .None }
+    if simplest is .Some(i) { .Some(stories.endings[i].story()) } else { .None }
 }
 
 /// Checks that things can go so at all: a law about what never happens proves nothing.

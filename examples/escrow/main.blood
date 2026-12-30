@@ -1,0 +1,25 @@
+/// Serves the escrow at port 9080, for Restate to call.
+namespace escrow;
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Escrow.Actions, durable.Live, Escrow.Handlers } { durable.serve()? }
+}
+
+/// The world, in small: a real one would call the payment provider here, with `once` as the idempotency key, and
+/// send mails. Who answers completes the awakeable `answer_with` through Restate.
+pub layer Escrow.Actions: durable.Actions needs { std.sys.Stdio } {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(CAPTURE) { order, once =>
+            std.sys.Stdio.eprintln("capture ${order.cents} from ${order.buyer} for ${order.id}, once: $once")
+            if order.buyer == "broke" { .Declined } else { .Captured("payment-${order.id}") }
+        }
+        call.on(PAY_OUT) { held, once =>
+            std.sys.Stdio.eprintln("pay out ${held.order.cents} of ${held.payment} to ${held.order.seller}, once: $once")
+            if held.order.seller == "closed" { .AccountClosed } else { .Paid("payout-${held.order.id}") }
+        }
+        call.on(REFUND) { held, once => std.sys.Stdio.eprintln("refund ${held.order.cents} of ${held.payment} to ${held.order.buyer}, once: $once"); durable.Nothing {} }
+        call.on(ASK_SELLER) { ask, _ => std.sys.Stdio.eprintln("to ${ask.order.seller}: ship ${ask.order.id}, and say so with ${ask.answer_with}"); durable.Nothing {} }
+        call.on(ASK_BUYER) { ask, _ => std.sys.Stdio.eprintln("to ${ask.order.buyer}: ${ask.order.id} is on its way. \"Accept\" or \"Dispute\" with ${ask.answer_with}"); durable.Nothing {} }
+        call.on(ASK_ARBITER) { ask, _ => std.sys.Stdio.eprintln("to the arbiter: ${ask.order.id} is disputed. \"Release\" or \"Refund\" with ${ask.answer_with}"); durable.Nothing {} }
+    }
+}

@@ -147,10 +147,36 @@ def lock(_):
 def agent(_):
     expect("the model answers", call("Chat/a/say", "hello"), (200, "You said: hello"))
 
+def escrow(_):
+    def order(id, buyer="ann", seller="bob", ship_ms=60_000, inspect_ms=60_000): return {"id": id, "buyer": buyer, "seller": seller, "cents": 1500, "ship_ms": ship_ms, "inspect_ms": inspect_ms}
+    def ended(status, payout=None): return 200, {"status": status, "payout": payout}
+    def moved(id): return [line.split()[0] for line in log_of("escrow").splitlines() if re.match(rf"(capture|pay out|refund) .*(for |-){id}\b", line)]
+    def shipped(id): resolve(id_in_log("escrow", rf"ship {id}, and say so with (\S+)"), None)
+    def says(id, verdict): resolve(id_in_log("escrow", rf"{id} is on its way.* with (\S+)"), verdict)
+    expect("declined", call("Escrow/run", order("e1", buyer="broke")), ended("declined"))
+    expect("nobody ships", call("Escrow/run", order("e2", ship_ms=300)), ended("refunded: not shipped"))
+    invocation = send("Escrow/run", order("e3", inspect_ms=300))
+    shipped("e3")
+    expect("no word from the buyer", outcome(invocation), ended("paid out", "payout-e3"))
+    invocation = send("Escrow/run", order("e4"))
+    shipped("e4")
+    says("e4", "Dispute")
+    resolve(id_in_log("escrow", r"e4 is disputed.* with (\S+)"), "Refund")
+    expect("the arbiter refunds", outcome(invocation), ended("refunded: dispute"))
+    invocation = send("Escrow/run", order("e5", seller="closed"))
+    shipped("e5")
+    says("e5", "Accept")
+    expect("the seller has no account", outcome(invocation), ended("refunded: payout failed"))
+    invocation = send("Escrow/run", order("e6"))
+    id_in_log("escrow", "(ship e6)")
+    cancel(waits(invocation))
+    expect("cancelled", outcome(invocation)[0], 409)
+    expect("money moves once", [moved(f"e{n}") for n in range(1, 7)], [["capture"], ["capture", "refund"], ["capture", "pay"], ["capture", "refund"], ["capture", "pay", "refund"], ["capture", "refund"]])
+
 def main():
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}")
-    checks = [shop, transfer, signup, lock, agent]
+    checks = [shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
         start(name + "-proxy", sys.executable, os.path.join(HERE, "as_v7.py"), str(PORTS[name + "-proxy"]), str(PORTS[name]))

@@ -23,7 +23,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
 - **Faults.** Everything a VM can fail with is a closed enum of its own, with codes and texts in one place
   (`core/error.blood`, `recovery/fault.blood`).
 
-On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with five examples in
+On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with six examples in
 `examples/`. A handler decides and an action touches the world, and the compiler keeps them apart. So
 the test of a handler isn't an example but a protocol and laws, that hold in every order of results, with
 answers that get lost, failures and cancellations; what breaks them is told as the shortest story that does.

@@ -6,6 +6,7 @@ A service is one contract and two layers. Start from the example that is closest
 | --- | --- |
 | `transfer` | calls between objects, and undoing them |
 | `shop` | the same with an action that costs money, and a person who approves |
+| `escrow` | money that is held until people decide, with deadlines, a dispute, and refunds |
 | `signup` | waiting for days, with reminders |
 | `lock` | an object that others wait for |
 | `agent` | a loop with a model, tools at once, and a person who approves |
@@ -57,7 +58,14 @@ provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 - An action fails with `.Retry(why)` or `.ForGood(failure)`. Its `retry` says how long it is tried:
   `.UntilRefused`, `.AtMost(n)`, or `.Forever` for what undoes things.
 - An action can run again although it worked, when its answer got lost. Give `once` to the other side as
-  an idempotency key.
+  an idempotency key. It can also fail for good although it worked: undo it all the same.
+- `.Forever` is also for money, with a "no" as an answer, such as `enum Payout { Paid { id: str }, Closed }`:
+  then it is always known whether it moved. Failing with `.ForGood` there is a mistake: it is tried again.
+- A timer runs from `durable.timer(ms)?` on. Its slot can be waited for more than once, and beside others.
+- `first` gives the one that came first. But of those that came before an earlier wait was over, it gives the
+  one that is listed first: so list what must win, such as an answer, before the deadline.
+- Two calls are two invocations, also with the same input. For once per order, make it an `.Exclusive` handler
+  of an object with the order's id as key, that remembers in its state that it did.
 - A cancellation comes once, as `.Failed(why)` with `why == durable.CANCELLED`, from the next thing the
   handler waits for. An action that is tried `.Forever` and the state aren't interrupted. A call isn't
   either: the callee is cancelled, and its answer says what it did all the same. So undo what was done, and
@@ -123,12 +131,15 @@ test "money and goods change hands together, or not at all" {
 
 | In a protocol | |
 | --- | --- |
-| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object |
+| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked(.Some(input))` for one input |
 | `.gave()`, `.gave(.Some(value))`, `.failed()` | what came back; also of an awakeable |
+| `durable.passed(ms)` | a timer of that length is over: nobody answered in time |
 | `.may_return(state)`, `.may_fail(state)` | where the handler may end; cancelled is failed |
+| `.on(state, HANDLER.returned(.Some(value)), next)` | where it may return just this |
 
-What a rule asks for with `asked()` is forbidden in every state without such a rule, and so is ending where
-the protocol doesn't say it may. Results without a rule change nothing. A rule that is never used fails the
+What a rule asks for with `asked` is forbidden in every state without such a rule, for any input and any object;
+and so is ending where the protocol doesn't say it may. Of the rules that fit, the first counts. Results and
+timers without a rule change nothing. A rule that is never used fails the
 test: either it is wrong, or the test doesn't get there. Use one protocol for each thing that has a life of its
 own, such as the money and the approval. Each invocation follows it by itself; what several do together is for
 laws.
@@ -140,23 +151,28 @@ laws.
 | `call.any(ACTION)`, `call.any_call(HANDLER)` | any small value: each variant of an enum, both `bool`s, one number, one text, an empty list and one of one. The type derives `std.Draw` |
 | `call.on(ACTION) { _, _ => fail .ForGood(failure) }?` | refuses; with `?` after it |
 | `call.on_call(HANDLER) { input => answer }` | instead of running that handler |
-| `call.any_answer(AWAKEABLE)` | whoever gets the id by an action completes it, with any small value, sooner or later |
+| `call.any_answer(AWAKEABLE)` | whoever gets the id by an action completes it, with any small value, sooner or later: but always in the end. Leave it out for somebody who never answers |
 | `call.completes(AWAKEABLE, id, value)`, `.rejects(AWAKEABLE, id, failure)` | with this |
 
 | A law can ask | |
 | --- | --- |
-| `end.outcome` | `.Returned(value)` or `.Failed(failure)` |
-| `end.performed(ACTION)`, `end.called(HANDLER)` | the inputs, of all invocations; an action again when it was tried again |
+| `end.outcome` | `.Returned(value)` or `.Failed(failure)`; a `match` needs `_ => ..` as well, for what can't be in a law |
+| `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each, of all invocations: for "at most once" |
+| `end.performed(ACTION)` | the inputs the world saw: again when an answer got lost, none when it failed before |
+| `end.failed(ACTION)`, `end.answers(AWAKEABLE)` | the inputs of those that failed for good, what people said |
 | `end.returned(HANDLER)` | the answers that callers got |
 | `end.outcomes(HANDLER)` | how every invocation of it ended; `HANDLER.of(key)` for one object |
 | `end.state(STATE.of(key))`, `end.time()`, `end.was_cancelled()`, `end.story()` | |
 
 - `expect_always` also fails for a handler that hangs, never ends, isn't deterministic, or never waits for
-  an action it started. It prints the shortest story that breaks the law: read it as the bug report.
+  an action it started. That somebody could cancel it is no way out. It prints the simplest story that breaks
+  the law: read it as the bug report.
 - `expect_at_any_moment` checks a law while things go on: "one at a time" is about moments, not endings.
+  It doesn't mind who waits forever: "no money moves until the arbiter decides", in a world where nobody does.
 - `expect_sometimes` sees to it that the tests get where it matters: a law about what never happens proves
   nothing.
-- "no law would notice: X leaves out: Y": say what Y is for, with a rule or a law. Laws about evidence
+- "no law would notice: X leaves out: Y": say what Y is for, with a rule or a law. A timer that is left out
+  is never over: so this is how a deadline is tested. What isn't left out are reads and awakeables. Laws about evidence
   (`performed`, `state`) are better than laws about what the handler says of itself.
 - `durable.explore(HANDLER, input, start)` gives the same `stories` without leaving anything out, for a
   narrow question. Bind them to a name first: `let stories = ..`.
@@ -171,6 +187,6 @@ laws.
 
 ## Commands
 
-`blood check`, `blood test`, `blood lint`, `blood run shop.main` (at `PORT`, or 9080). Then register it with
+`blood check`, `blood test` (`--show-output` for all of a long message), `blood lint`, `blood run shop.main` (at `PORT`, or 9080). Then register it with
 Restate: `restate deployments register --use-http1.1 http://localhost:9080`. It needs a server that
 speaks version 9 of the service protocol. `blood guide language` is the reference of the language.
