@@ -1,0 +1,107 @@
+/// The seam between a handler and what runs it. Everything a handler can do is a `Command`, and
+/// everything that comes back is JSON: so a handler runs the same on Restate (`Journal.Live`) and in
+/// a test that goes through all that can happen to it (`Journal.Model`).
+namespace durable;
+
+/// The effect of a handler. One that needs this and nothing else can't read a clock, draw a random
+/// number or call the network: it doesn't compile. What touches the world is an `Action`.
+pub service Journal {
+    /// Writes a command to the journal, or repeats it. Gives back the slot of its result.
+    fn issue(command: Command) -> Issued fails { Stop };
+    /// Waits until one of the slots has its result, and tells which.
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop };
+    /// The result in the slot, once `first` told it is there; `.None` for none.
+    fn take(slot: Slot) -> Option<str> fails { Stop };
+    /// Who the handler runs for.
+    fn invocation() -> Invocation;
+    /// The next of a sequence that is the same in every attempt.
+    fn random() -> u64;
+}
+
+/// What the handler gets, once, from the next wait after somebody cancelled the invocation.
+pub const CANCELLED: Failure = Failure { message: "cancelled", code: 409 }
+
+/// Why a handler stops without a result.
+@derive(Eq, Show)
+pub enum Stop {
+    /// For good: whoever called it gets the failure.
+    Failed(Failure)
+    /// Only this attempt is over. Restate runs the handler again from its first line, and what it did
+    /// so far is replayed. Not for a handler to deal with: always pass it on, with `?`.
+    Interrupted
+}
+
+@derive(Eq)
+pub struct Failure { pub message: str, pub code: u16 = 500 }
+
+/// How long to try an action that doesn't work.
+@derive(Copy, Eq, Show)
+pub enum Retry {
+    /// Until it works, or fails with `.ForGood`.
+    UntilRefused
+    /// Also not more than so many times. That it failed doesn't say that it did nothing: the last
+    /// answer may have got lost.
+    AtMost(u32)
+    /// Until it works, whatever it fails with, and a cancellation has to wait until it did: the
+    /// handler can rely on it. For what undoes things.
+    Forever
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Slot { pub raw: u32 }
+
+/// `id`: of an awakeable, for others to complete it with.
+pub struct Issued { pub slot: Slot, pub id: str = "" }
+
+@derive(Eq, Show)
+pub struct Invocation { pub id: str = "", pub key: str = "" }
+
+/// A handler of a service. `key`: the object it is of, empty for a service without.
+@derive(Eq)
+pub struct Target { pub service: str, pub handler: str, pub key: str = "" }
+
+@derive(Eq)
+pub enum Command {
+    Run { action: str, input: str, retry: Retry }
+    Call { target: Target, input: str }
+    Send { target: Target, input: str, delay_ms: u64 }
+    Sleep { ms: u64 }
+    /// The time, in milliseconds since the Unix epoch.
+    Now
+    Get { key: str }
+    Set { key: str, value: str }
+    Clear { key: str }
+    Awakeable
+    Complete { id: str, result: Result<str, Failure> }
+}
+
+/// Whether a cancellation interrupts the wait for its result. What always works, and most of it soon,
+/// isn't: the wait after it is. So a handler can undo what it did without looking out for that.
+priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Get { .. } | .Now }
+
+/// As a story tells it.
+impl std.Show for Command {
+    fn show(command: Self, mut out: str) {
+        out.push(match command {
+            .Run { action, input, .. } => "$action($input)",
+            .Call { target, input } => "call $target($input)",
+            .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
+            .Sleep { ms } => "a timer of $ms ms",
+            .Now => "read the time",
+            .Get { key } => "read $key",
+            .Set { key, value } => "set $key = $value",
+            .Clear { key } => "clear $key",
+            .Awakeable => "create an awakeable",
+            .Complete { id, result: .Ok(value) } => "complete $id with $value",
+            .Complete { id, result: .Err(failure) } => "reject $id: $failure",
+        })
+    }
+}
+
+impl std.Show for Target {
+    fn show(target: Self, mut out: str) {
+        out.push(if target.key.is_empty() { "${target.service}/${target.handler}" } else { "${target.service}[${target.key}]/${target.handler}" })
+    }
+}
+
+impl std.Show for Failure { fn show(failure: Self, mut out: str) { out.push("${failure.message} (${failure.code})") } }

@@ -23,8 +23,15 @@ The behavior is Rust's; the design leans on what Blood can prove:
 - **Faults.** Everything the VM can fail with is one closed enum, with its code and text in one place
   (`core/error.blood`).
 
+On top of it is an SDK, `sdk/`, small enough to learn from [one page](sdk/AGENTS.md), with an example in
+`examples/shop`. A handler decides and an action touches the world, and the compiler keeps them apart. So
+the test of a handler isn't an example but a law, that holds in every order of results, with answers that
+get lost, failures and cancellations; what breaks it is told as the shortest story that does.
+`sdk/conformance_tests.blood` checks that these stories are what the real VM does, in both directions.
+
 | | |
 |---|---|
+| `sdk/` | the SDK: `durable.blood` is what handlers use, `story.blood` and `explore.blood` what tests use, `live.blood` what runs them on the VM |
 | `core/` | the vocabulary: types, errors, retry policies |
 | `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
 | `log/` | the journal and the state an attempt knows |
@@ -35,12 +42,13 @@ The behavior is Rust's; the design leans on what Blood can prove:
 | `models/` | proofs over everything small: combinators, the lifecycle, framing, state |
 | `sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
 | `tests/`, `differential/` | what Rust does, recorded, and the recorders |
-| `mutants/` | bugs to plant in the VM, each of which a test has to catch |
+| `mutants/` | bugs to plant in the VM and the SDK, each of which a test has to catch |
 
 ## Checking it
 
     make toolchain    # Blood 0.0.20, in ~/.blood
     make verify       # type check, lint, all tests: before every push
+    make e2e          # the example, on a real restate-server from npm
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
 `tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
@@ -51,7 +59,9 @@ repository if it isn't there.
 
 ## Where it differs from Rust
 
-Protocol V9 only: a runtime that speaks an older version is refused with a 415. Everything else is in
+Protocol V9 only: a runtime that speaks an older version is refused with a 415. That is all there are so
+far: restate-server 1.8.2 knows V8 and runs handlers with V7, so `make e2e` goes through a proxy that
+changes the label (`sdk/e2e/as_v7.py`), as nothing newer is used. Everything else is in
 `differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) before the comparison:
 
 1. What the open pull requests fix. A cancellation that waits for a callee's id shows before any other

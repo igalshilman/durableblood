@@ -1,0 +1,133 @@
+/// What `explore` finds, on small handlers with the mistakes people make.
+namespace durable;
+
+priv const CHARGE: Action<u64, u64> = Action { name: "charge" }
+priv const SHIP: Action<u64, u64> = Action { name: "ship", retry: .AtMost(2) }
+priv const REFUND: Action<u64, Nothing> = Action { name: "refund", retry: .Forever }
+priv const PRICE: Handler<u64, u64> = Handler { service: "Shop", name: "price" }
+priv const ANSWER: Awakeable<u64> = Awakeable { name: "answer" }
+priv const TOTAL: State<u64> = State { name: "total" }
+
+/// Which mistake.
+priv const SHOP: Handler<str, u64> = Handler { service: "Shop", name: "shop" }
+
+priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
+    match how {
+        "forgets the money" => { let _ = CHARGE.run(5)?; SHIP.run(5)? },
+        "forgets the action" => { let _ = CHARGE.start(5)?; 0 },
+        "waits for nobody" => ANSWER.create()?.future.wait()?,
+        "waits for nobody, but not long" => ANSWER.create()?.future.wait_for(1_000)? ?? 7,
+        "answers itself" => {
+            let ticket: Ticket<u64> = ANSWER.create()?
+            ANSWER.resolve(ticket.id, 9)?
+            ticket.future.wait()?
+        },
+        "asks another" => PRICE.call(3)?,
+        "a long timer, then a short one" => durable.first([durable.timer(5)?, durable.timer(3)?])?,
+        "a short timer, then a long one" => durable.first([durable.timer(3)?, durable.timer(5)?])?,
+        "never ends" => { while CHARGE.run(1)? == 1 { durable.sleep(1)? }; 0 },
+        "retries by hand" => CHARGE.run(5) catch { Stop.Failed(_) => CHARGE.run(6)?, _ => ? },
+        "counts" => {
+            TOTAL.set((TOTAL.get()? ?? 0) + 1)?
+            let _ = CHARGE.run(1)?
+            TOTAL.set((TOTAL.get()? ?? 0) + 1)?
+            TOTAL.get()? ?? 0
+        },
+        "undoes it" => {
+            let paid = try CHARGE.run(5)
+            if paid is .Err(.Interrupted) { fail .Interrupted }
+            let _ = REFUND.run(5)?
+            let _ = durable.sleep(1)?
+            1
+        },
+        _ => 0,
+    }
+}
+
+priv layer Shop.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(SHOP) { how => shop(how)? }? } }
+
+priv layer Shop.World: Actions {
+    fn perform(mut call: Performing) fails { Trouble } {
+        call.on(CHARGE) { cents, _ => cents }
+        call.on(SHIP) { _, _ => fail .Retry("no truck") }?
+        call.on(REFUND) { _, _ => Nothing {} }
+        call.on_call(PRICE) { n => n * 2 }
+    }
+}
+
+priv fn stories_of(how: str, bounds: Bounds = Bounds {}) -> Stories<u64> {
+    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP, how, Start { bounds }) }
+}
+
+priv const NOTHING_GOES_WRONG: Bounds = Bounds { lost_answers: 0, failures: 0 }
+
+test "the shortest story that breaks a law is told" {
+    let broken: Option<str> = stories_of("forgets the money", NOTHING_GOES_WRONG).counterexample { end => end.performed(CHARGE).is_empty() || end.outcome is .Returned(_) }
+    assert (broken ?? "") == "  handler: charge(5)\n  world: charge gives 5\n  handler: ship(5)\n  world: ship fails, and is tried again: no truck\n  world: ship fails the last time: no truck\n  => fails: no truck (500)"
+}
+
+test "mistakes that break every law" {
+    let told: Vec<str> = []
+    for how in ["forgets the action", "waits for nobody", "never ends"] { told.push(stories_of(how, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "") }
+    assert told[0].ends_with("WRONG: starts charge, and never waits for it: it doesn't happen")
+    assert told[1].ends_with("STUCK: waits for what never comes")
+    assert told[2].ends_with("WRONG: never ends")
+}
+
+test "what isn't a mistake" {
+    for how in ["waits for nobody, but not long", "answers itself", "asks another", "counts", "undoes it"] {
+        stories_of(how, Bounds { cancellations: 1 }).expect_always("it ends") { _ => true }
+    }
+    assert stories_of("waits for nobody, but not long").endings.all { end => end.outcome == .Returned(7) }
+    assert stories_of("answers itself").endings.all { end => end.outcome == .Returned(9) }
+    assert stories_of("asks another").endings.all { end => end.outcome is .Returned(6) | .Failed(_) && end.called(PRICE) == [3] }
+}
+
+test "a call can fail" {
+    stories_of("asks another").expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
+}
+
+test "time passes between setting two timers" {
+    let stories: Stories<u64> = stories_of("a long timer, then a short one")
+    stories.expect_sometimes("the long one is over first") { end => end.outcome == .Returned(0) }
+    stories.expect_sometimes("the short one is") { end => end.outcome == .Returned(1) }
+    stories_of("a short timer, then a long one").expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
+}
+
+test "state is kept, and nothing is written twice" {
+    stories_of("counts").expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL) == .Some(2) }
+}
+
+test "an answer that gets lost has the action tried again" {
+    let stories: Stories<u64> = stories_of("retries by hand")
+    stories.expect_sometimes("the same again") { end => end.performed(CHARGE) == [5, 5] }
+    stories.expect_sometimes("another one") { end => end.performed(CHARGE) == [6] }
+    stories.expect_always("one loss, one failure at most") { end => end.performed(CHARGE).len() <= 2 }
+}
+
+test "a cancellation waits for what undoes things" {
+    let stories: Stories<u64> = stories_of("undoes it", Bounds { cancellations: 1 })
+    stories.expect_always("undone") { end => end.performed(REFUND).len() >= 1 }
+    stories.expect_sometimes("and is heard after") { end => end.outcome == .Failed(CANCELLED) }
+}
+
+/// Does another thing every time, which takes some doing: a handler can't even read a clock.
+priv layer Fickle.Handlers: Handlers needs { Journal } {
+    let runs: Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn serve(mut call: Serving) fails { Stop } {
+        let run: u64 = Shared.with_mutex<u64, u64>(runs, { mut n: u64 => n += 1; n })
+        call.on(SHOP) { _ => CHARGE.run(run)? }?
+    }
+}
+
+test "a handler that isn't deterministic" {
+    let told: str = provide { Journal.Model, Fickle.Handlers, Shop.World } { explore(SHOP, "", Start { bounds: NOTHING_GOES_WRONG }).counterexample({ _ => true }) ?? "" }
+    assert told.ends_with("WRONG: the handler isn't deterministic: in a replay it did `charge(2)`, and before `charge(1)`")
+}
+
+test "what the test forgot" {
+    provide { Journal.Model, Shop.Handlers, Shop.World } {
+        let unserved: str = explore(PRICE, 1).counterexample({ _ => true }) ?? ""
+        assert unserved.ends_with("WRONG: isn't served: `Handlers` has no call.on for it")
+    }
+}

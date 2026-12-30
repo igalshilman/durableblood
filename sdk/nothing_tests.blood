@@ -1,0 +1,9 @@
+namespace durable;
+test "json of the small ones" {
+    assert std.json.encode(Nothing {}) == "null"
+    let _ = std.json.decode<Nothing>("null")?
+    let _ = std.json.decode<Nothing>("{\"a\": 1}")?
+    assert std.json.encode(Option<u64>.None) == "null" && std.json.encode(true) == "true"
+    assert std.json.decode<u64>("5")? == 5 && std.json.decode<str>("\"a\"")? == "a"
+    assert std.json.decode<Vec<str>>("[\"a\"]")? == ["a"]
+}

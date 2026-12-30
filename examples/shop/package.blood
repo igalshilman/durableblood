@@ -1,0 +1,7 @@
+Package {
+    name: "shop"
+    entry: "shop.main"
+    deps: [
+        Dep { name: "durable", source: .Path { path: "../../sdk" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

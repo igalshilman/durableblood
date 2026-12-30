@@ -1,0 +1,407 @@
+/// The model tells the truth. Whatever a handler does, every story `explore` tells of it goes the same
+/// way on the real state machine, and whatever happens there is one of the stories.
+namespace durable;
+
+/// What a random handler does. Waits are for what was started before.
+@derive(Copy, std.Json, Eq, Show)
+priv enum Op {
+    Try(u64)
+    TryTwice(u64)
+    Insist(u64)
+    Call(u64)
+    Send(u64)
+    Sleep(u64)
+    Await
+    Read
+    Write(u64)
+    Erase
+    Clock
+    WaitFor(u64)
+    First
+    /// Waits for what it had already: that never comes.
+    Again
+}
+
+priv const TRY: Action<u64, u64> = Action { name: "try" }
+priv const TRY_TWICE: Action<u64, u64> = Action { name: "try twice", retry: .AtMost(2) }
+priv const INSIST: Action<u64, u64> = Action { name: "insist", retry: .Forever }
+priv const OTHER: Handler<u64, u64> = Handler { service: "Other", name: "other", kind: .Exclusive }
+priv const ANY: Handler<Vec<Op>, Vec<str>> = Handler { service: "Any", name: "any", kind: .Exclusive }
+priv const KEPT: State<u64> = State { name: "kept" }
+priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
+
+priv enum Started { Result(Future<u64>), Timer(Slot) }
+
+/// Does all of it, and gives back what it saw.
+priv fn any(ops: Vec<Op>) -> Vec<str> needs { Journal } fails { Stop } {
+    let seen: Vec<str> = []
+    let started: Vec<Started> = []
+    let had: Vec<Slot> = []
+    for op in ops {
+        match op {
+            .Try(n) => started.push(.Result(TRY.start(n)?)),
+            .TryTwice(n) => started.push(.Result(TRY_TWICE.start(n)?)),
+            .Insist(n) => started.push(.Result(INSIST.start(n)?)),
+            .Call(n) => started.push(.Result(OTHER.of("key").start(n)?)),
+            .Send(n) => OTHER.of("key").send(n, n)?,
+            .Sleep(n) => started.push(.Timer(durable.timer(n)?)),
+            .Await => started.push(.Result(DECISION.create()?.future)),
+            .Read => seen.push("read ${KEPT.get()?}"),
+            .Write(n) => KEPT.set(n)?,
+            .Erase => KEPT.clear()?,
+            .Clock => { let _ = durable.now()? },
+            .WaitFor(i) => {
+                if started.is_empty() { continue }
+                let .Some(one) = started.try_remove(i % started.len()) else { continue }
+                if one is .Result(future) { had.push(future.slot()) }
+                seen.push(result_of(one)?)
+            },
+            .Again => if !had.is_empty() { let _ = durable.first(had)? },
+            .First => {
+                if started.is_empty() { continue }
+                let slots: Vec<Slot> = started.map { one => match one { .Result(future) => future.slot(), .Timer(slot) => slot } }
+                let first = try durable.first(slots)
+                match first {
+                    .Ok(i) => { let .Some(one) = started.try_remove(i) else { continue }; seen.push("$i: ${result_of(one)?}") },
+                    .Err(.Failed(why)) => seen.push("instead of any: $why"),
+                    .Err(.Interrupted) => fail .Interrupted,
+                }
+            },
+        }
+    }
+    // An action has to be waited for.
+    for one in started { seen.push(result_of(one)?) }
+    seen
+}
+
+priv fn result_of(one: Started) -> str needs { Journal } fails { Stop } {
+    let came = try waited_for(one)
+    match came {
+        .Ok(seen) => seen.clone(),
+        .Err(.Failed(why)) => "$why",
+        .Err(.Interrupted) => fail .Interrupted,
+    }
+}
+
+priv fn waited_for(one: Started) -> str needs { Journal } fails { Stop } {
+    match one {
+        .Result(future) => { let same: Future<u64> = Future<u64> { slot: future.slot() }; "${same.wait()?}" },
+        .Timer(slot) => { let _ = durable.first([slot])?; "a timer" },
+    }
+}
+
+priv layer Any.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(ANY) { ops => any(ops)? }? } }
+
+/// Refuses odd numbers.
+priv layer Any.World: Actions {
+    fn perform(mut call: Performing) fails { Trouble } {
+        call.on(TRY) { n, _ => if n % 2 == 1 { fail .ForGood(Failure { message: "odd" }) }; n + 1 }?
+        call.on(TRY_TWICE) { n, _ => if n % 2 == 1 { fail .Retry("odd") }; n + 1 }?
+        call.on(INSIST) { n, _ => n + 1 }
+        call.on_call(OTHER) { n => n + 1 }
+    }
+}
+
+/// Never gets anything done: what an action gives is then up to the runtime of the test.
+priv layer Nothing.Works: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("not now") } }
+
+// --- As much of Restate as one invocation needs
+
+/// A command of the handler.
+@derive(Copy, Eq)
+priv struct Issuance {
+    priv ty: restate.MessageType,
+    /// What its result goes by, 0 for none.
+    priv id: u32 = 0,
+    /// Of a call.
+    priv input: u64 = 0,
+    /// Of a timer, or a call that is sent.
+    priv due: u64 = 0,
+    priv is_done: bool = false,
+}
+
+priv struct Restate {
+    priv journal: Vec<Vec<u8>> = [],
+    priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
+    priv commands: Vec<Issuance> = [],
+    priv now: u64 = 0,
+    /// The results the SDK proposed for its actions.
+    priv proposed: Vec<(u32, Result<Vec<u8>, Failure>)> = [],
+    priv output: Option<Result<str, Failure>> = .None,
+    /// How often an attempt ended with an error since the last entry was stored.
+    priv retries: u32 = 0,
+    priv errors: u32 = 0,
+    priv is_over: bool = false,
+}
+
+priv fn Restate.new(input: str) -> Restate {
+    let value = restate.pb.Value { content: std.bytes.of_str(input) }
+    let r = Restate { journal: [restate.frame(restate.pb.InputCommandMessage { value: .Some(value) })] }
+    for (key, value) in WITH_A_CANCELLATION.state { r.state.insert(key.clone(), std.bytes.of_str(value)) }
+    r
+}
+
+priv const NO_SERVICE: str = "/invoke/Any/any"
+
+/// One attempt: sends the journal, and stores what comes back.
+priv fn Restate.attempt(mut r: Restate) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let start = restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", known_entries: r.journal.len().to_u32(), retry_count_since_last_stored_entry: r.retries }
+    r.proposed = []
+    for (key, value) in r.state.entries_cloned() { start.state_map.push(restate.pb.StartMessage_StateEntry { key: std.bytes.of_str(key), value: value.clone() }) }
+    let body: Vec<u8> = restate.frame(start)
+    for one in r.journal { body.push_bytes(one.view_of()) }
+    let response: Response = respond(Request { path: NO_SERVICE, content_type: restate.CONTENT_TYPE.clone(), body })
+    assert response.status == 200
+    let decoder: restate.Decoder<restate.MessageType> = restate.Decoder.new<restate.MessageType>()
+    decoder.push(response.body.view_of())
+    while decoder.next()? is .Some(raw) { r.store(raw)? }
+}
+
+priv fn Restate.store(mut r: Restate, raw: restate.RawMessage<restate.MessageType>) fails { restate.Fault } {
+    let ty: restate.MessageType = raw.header.ty
+    let issuance: Issuance = match ty {
+        .End => { r.is_over = true; return },
+        .Error => { r.retries += 1; r.errors += 1; return },
+        .ProposeRunCompletion => {
+            let proposal: restate.pb.ProposeRunCompletionMessage = raw.decode_to<restate.pb.ProposeRunCompletionMessage>(0)?
+            match proposal.result {
+                .Some(.Value(bytes)) => r.proposed.push((proposal.result_completion_id, .Ok(bytes.clone()))),
+                .Some(.Failure(why)) => r.proposed.push((proposal.result_completion_id, .Err(Failure { code: why.code.to_u16(), message: why.message.clone() }))),
+                .None => {},
+            }
+            return
+        },
+        .OutputCommand => {
+            let output: restate.pb.OutputCommandMessage = raw.decode_to<restate.pb.OutputCommandMessage>(0)?
+            r.output = match output.result {
+                .Some(.Value(value)) => .Some(.Ok(std.text.from_utf8_lossy(value.content.view_of()))),
+                .Some(.Failure(why)) => .Some(.Err(Failure { code: why.code.to_u16(), message: why.message.clone() })),
+                .None => .None,
+            }
+            return
+        },
+        .RunCommand => Issuance { ty, id: raw.decode_to<restate.pb.RunCommandMessage>(0)?.result_completion_id },
+        .SleepCommand => {
+            // The clock of the SDK stands at 0.
+            let sleep: restate.pb.SleepCommandMessage = raw.decode_to<restate.pb.SleepCommandMessage>(0)?
+            Issuance { ty, id: sleep.result_completion_id, due: r.now + sleep.wake_up_time }
+        },
+        .CallCommand => {
+            let call: restate.pb.CallCommandMessage = raw.decode_to<restate.pb.CallCommandMessage>(0)?
+            r.keep(raw)
+            r.journal.push(restate.frame(restate.pb.CallInvocationIdCompletionNotificationMessage { completion_id: call.invocation_id_notification_idx, invocation_id: "callee" }))
+            let input: Option<u64> = try std.json.decode<u64>(std.text.from_utf8_lossy(call.parameter.view_of()))
+            r.commands.push(Issuance { ty, id: call.result_completion_id, input: input ?? 0 })
+            return
+        },
+        .SetStateCommand => {
+            let set: restate.pb.SetStateCommandMessage = raw.decode_to<restate.pb.SetStateCommandMessage>(0)?
+            r.state.insert(std.text.from_utf8_lossy(set.key.view_of()), (set.value ?? restate.pb.Value {}).content.clone())
+            Issuance { ty }
+        },
+        .ClearStateCommand => { let _ = r.state.remove(std.text.from_utf8_lossy(raw.decode_to<restate.pb.ClearStateCommandMessage>(0)?.key.view_of())); Issuance { ty } },
+        .OneWayCallCommand => Issuance { ty, due: raw.decode_to<restate.pb.OneWayCallCommandMessage>(0)?.invoke_time },
+        // The state machine cancels the callees by itself.
+        .SendSignalCommand => { r.keep(raw); return },
+        _ => Issuance { ty },
+    }
+    if !raw.header.ty.is_command() { return }
+    r.keep(raw)
+    r.commands.push(issuance)
+}
+
+priv fn Restate.keep(mut r: Restate, raw: restate.RawMessage<restate.MessageType>) {
+    let bytes: Vec<u8> = []
+    let header: u64 = restate.pack_header(raw.header.ty.id(), 0, raw.payload.len().to_u32())
+    for i in 0..8 { bytes.push(((header >> (56 - 8 * i)) & 0xFF).to_u8()) }
+    bytes.push_bytes(raw.payload.view_of())
+    r.journal.push(bytes)
+    r.retries = 0
+}
+
+priv fn to_pb(why: Failure) -> restate.pb.Failure { restate.pb.Failure { code: why.code.to_u32(), message: why.message.clone() } }
+
+/// Tells the handler, in the next attempt, the result of a command.
+priv fn Restate.complete(mut r: Restate, ty: restate.MessageType, completion_id: u32, result: Result<Option<str>, Failure>) {
+    let value = restate.pb.Value { content: std.bytes.of_str(if result is .Ok(.Some(text)) { text } else { "" }) }
+    r.journal.push(match ty {
+        .SleepCommand => restate.frame(restate.pb.SleepCompletionNotificationMessage { completion_id, void: .Some(restate.pb.Void {}) }),
+        .CallCommand => restate.frame(restate.pb.CallCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Value(value) }) }),
+        _ => restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Value(value) }) }),
+    })
+}
+
+priv fn Restate.signal(mut r: Restate, id: u32, value: Option<str>) {
+    r.journal.push(restate.frame(restate.pb.SignalNotificationMessage {
+        signal_id: .Some(.Idx(id)),
+        result: .Some(if value is .Some(text) { .Value(restate.pb.Value { content: std.bytes.of_str(text) }) } else { .Void(restate.pb.Void {}) }),
+    }))
+}
+
+/// Has the story happen to the handler on the real state machine, and tells how it ends there.
+priv fn retell(input: str, story: Story) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let r: Restate = Restate.new(input)
+    r.attempt()?
+    for slot in story.settled {
+        if r.is_over { break }
+        if slot == CANCEL { r.signal(1, .None); r.attempt()?; continue }
+        let at: u64 = slot.raw.to_u64()
+        // An awakeable has no command.
+        let awakeables: u64 = 0
+        for i in 0..at { if story.entries[i].command is .Awakeable { awakeables += 1 } }
+        let result: Result<Option<str>, Failure> = match story.entries[at].result { .Some(result) => result.clone(), .None => return .Err("settled, and has no result") }
+        match story.entries[at].command {
+            .Get { .. } => continue,
+            .Awakeable => r.signal(17 + awakeables.to_u32(), match result { .Ok(value) => value.clone(), .Err(_) => .None }),
+            _ => {
+                if at - awakeables >= r.commands.len() { return .Err("the model is ahead, at ${story.entries[at].command}") }
+                r.finish(at - awakeables, result)
+            },
+        }
+        r.attempt()?
+    }
+    let issued: u64 = 0
+    for entry in story.entries {
+        if entry.command is .Awakeable { continue }
+        let due: u64 = match entry.command { .Sleep { ms } => ms, .Send { delay_ms, .. } => delay_ms, _ => 0 }
+        if issued < r.commands.len() && r.commands[issued].due != due { return .Err("$due ms, and here ${r.commands[issued].due}") }
+        issued += 1
+    }
+    if issued != r.commands.len() { return .Err("$issued commands in the model, and here ${r.commands.len()}") }
+    .Ok(r.output.clone())
+}
+
+/// Has random things happen until the invocation is over, or nothing can happen any more.
+priv fn live_through(mut t: std.Tape, input: str) -> Option<Result<str, Failure>> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let r: Restate = Restate.new(input)
+    let is_cancelled: bool = false
+    let is_lost: bool = false
+    for _ in 0..500 {
+        let errors: u32 = r.errors
+        r.attempt()?
+        if r.is_over { break }
+        let is_active: bool = r.errors > errors || !r.proposed.is_empty()
+        for (id, result) in r.proposed.clone() {
+            // The attempt dies, and this answer and the ones after it don't arrive.
+            if !is_lost && t.pick(5) == 0 { is_lost = true; r.retries += 1; break }
+            let at: u64 = r.commands.find_index({ one => one.id == id }) ?? 0
+            r.finish(at, match result { .Ok(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))), .Err(why) => .Err(why.clone()) })
+        }
+        // Something else happens, or nothing.
+        let next: Vec<u64> = []
+        for i in 0..r.commands.len() { if r.can_finish(i) { next.push(i) } }
+        let picked: u64 = t.pick(next.len() + 2)
+        if picked < next.len() {
+            let i: u64 = next[picked]
+            if r.now < r.commands[i].due { r.now = r.commands[i].due }
+            let answer: u64 = r.commands[i].input + 1
+            r.finish(i, .Ok(.Some("$answer")))
+        } else if !is_cancelled && (picked == next.len() || next.is_empty()) { is_cancelled = true; r.signal(1, .None) }
+        else if next.is_empty() && !is_active { break }
+    }
+    r.output.clone()
+}
+
+priv fn Restate.finish(mut r: Restate, at: u64, result: Result<Option<str>, Failure>) {
+    r.commands[at].is_done = true
+    r.retries = 0
+    let (ty, id): (restate.MessageType, u32) = (r.commands[at].ty, r.commands[at].id)
+    r.complete(ty, id, result)
+}
+
+/// Whether it is a call, or a timer that no other is certainly before.
+priv fn Restate.can_finish(r: Restate, at: u64) -> bool {
+    let one: Issuance = r.commands[at]
+    if one.is_done { return false }
+    if one.ty == .CallCommand { return true }
+    one.ty == .SleepCommand && r.commands.find_index({ other => other.ty == .SleepCommand && !other.is_done && other.due <= one.due }) == .Some(at)
+}
+
+/// Fails twice, as it is told, before it works.
+priv layer Fails.Twice(fails: Trouble): Actions, Count {
+    let tries: Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn perform(mut call: Performing) fails { Trouble } {
+        let before: u64 = Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n += 1; n - 1 })
+        if before < 2 { fail fails.clone() }
+        call.on(TRY) { n, _ => n }
+        call.on(TRY_TWICE) { n, _ => n }
+        call.on(INSIST) { n, _ => n }
+    }
+    fn of_tries() -> u64 { Shared.with_mutex<u64, u64>(tries, { mut n: u64 => n }) }
+}
+priv service Count { fn of_tries() -> u64; }
+
+/// What the handler sees of the action, and after how many tries.
+priv fn persist(op: Op) -> (str, u64) needs { Handlers, Connection, Count, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let ops: Vec<Op> = [op]
+    let r: Restate = Restate.new(std.json.encode(ops))
+    for _ in 0..10 {
+        if r.is_over { break }
+        r.attempt()?
+        for (id, result) in r.proposed.clone() {
+            r.finish(r.commands.find_index({ one => one.id == id }) ?? 0, match result { .Ok(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))), .Err(why) => .Err(why.clone()) })
+        }
+    }
+    (match r.output { .Some(.Ok(text)) => text.clone(), _ => "nothing" }, Count.of_tries())
+}
+
+test "an action is tried as often as it says" {
+    for (op, trouble, seen, tries) in [
+        (Op.Try(5), Trouble.Retry("busy"), "[\"5\"]", 3u64),
+        (Op.Try(5), Trouble.ForGood(Failure { message: "no" }), "[\"no (500)\"]", 1),
+        (Op.TryTwice(5), Trouble.Retry("busy"), "[\"busy (500)\"]", 2),
+        (Op.Insist(5), Trouble.Retry("busy"), "[\"5\"]", 3),
+        (Op.Insist(5), Trouble.ForGood(Failure { message: "no" }), "[\"5\"]", 3),
+    ] {
+        let (there, count): (str, u64) = provide { Output, std.sys.Clock.Test, Fails.Twice(trouble), Journal.Live, Any.Handlers } { persist(op)? }
+        assert there == seen && count == tries
+    }
+}
+
+priv fn some_ops(mut t: std.Tape, most: u64) -> Vec<Op> {
+    let ops: Vec<Op> = []
+    for _ in 0..t.uint_span(1, most) {
+        ops.push(match t.pick(17) {
+            0 => .Try(t.pick(2)), 1 => .TryTwice(t.pick(2)), 2 => .Insist(t.pick(2)), 3 => .Call(t.pick(2)), 4 => .Send(t.pick(2)),
+            5 => .Sleep(t.pick(3)), 6 => .Await, 7 => .Read, 8 => .Write(t.pick(3)), 9 => .Erase, 10 => .Clock, 11 | 12 => .WaitFor(t.pick(3)), 13 => .Again, _ => .First,
+        })
+    }
+    ops
+}
+
+priv const WITH_A_CANCELLATION: Start = Start { state: [("kept", "7")], bounds: Bounds { cancellations: 1 } }
+
+test "every story goes the same way on the real state machine" {
+    verify.property(.{ name: "retold", trials: 150 }) { mut t =>
+        let ops: Vec<Op> = some_ops(mut t, 5)
+        let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
+        let wrong: Option<str> = .None
+        for ending in told.endings {
+            let there = try { provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), ending.story)? } }
+            let is_same: bool = match there {
+                .Ok(.Ok(.Some(.Ok(text)))) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
+                .Ok(.Ok(.Some(.Err(why)))) => ending.outcome is .Failed(told) && told == why,
+                .Ok(.Ok(.None)) => ending.outcome is .Stuck,
+                _ => false,
+            }
+            if !is_same { wrong = .Some("${ending.story()}\nand there: $there"); break }
+        }
+        if wrong is .Some(how) { t.show("story", "$ops\n$how") }
+        wrong.is_none()
+    }
+}
+
+test "whatever happens on the real state machine is one of the stories" {
+    verify.property(.{ name: "foretold", trials: 1_000 }) { mut t =>
+        let ops: Vec<Op> = some_ops(mut t, 5)
+        let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
+        let there: Option<Result<str, Failure>> = provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Any.Handlers } { live_through(mut t, std.json.encode(ops))? }
+        let is_told: bool = told.endings.any { ending => match there {
+            .Some(.Ok(text)) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
+            .Some(.Err(why)) => ending.outcome is .Failed(expected) && expected == why,
+            .None => ending.outcome is .Stuck,
+        } }
+        if !is_told { t.show("untold", "$ops: $there") }
+        is_told
+    }
+}

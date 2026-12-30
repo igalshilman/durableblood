@@ -1,0 +1,213 @@
+/// Handlers on Restate: every command goes to the state machine of the shared core, which replays it
+/// or writes it.
+namespace durable;
+
+/// An attempt of an invocation.
+priv struct Session {
+    priv vm: restate.CoreVm,
+    priv invocation: Invocation,
+    priv random: u64,
+    /// What to do for a run, by the slot of its result, until it is done.
+    priv to_perform: std.BTreeMap<Slot, ToPerform> = std.BTreeMap.new(),
+    /// The results a cancellation has to wait for: see `is_steady`.
+    priv steady: Vec<Slot> = [],
+    /// Whether the invocation was cancelled, and the handler has yet to hear of it.
+    priv is_cancelled: bool = false,
+    /// The actions that weren't waited for yet.
+    priv forgotten: Vec<Slot> = [],
+}
+
+priv enum ToPerform {
+    Action { name: str, input: str, retry: Retry }
+    ReadTime
+}
+
+/// The other side of the journal: `respond` opens it for the handler, and closes it.
+priv service Connection {
+    fn open(move session: Session);
+    fn close() -> Option<Session>;
+}
+
+pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.sys.Clock } {
+    let session: Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
+    fn open(move opened: Session) { Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
+    fn close() -> Option<Session> { Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
+    fn issue(command: Command) -> Issued fails { Stop } {
+        Shared.with_mutex<Option<Session>, Result<Issued, Stop>>(session, { mut at: Option<Session> =>
+            let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
+            let s: Session = open
+            let issued = try s.issue(command)
+            at = .Some(s)
+            match move issued { .Ok(done) => .Ok(done), .Err(_) => .Err(.Interrupted) }
+        })?
+    }
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop } {
+        Shared.with_mutex<Option<Session>, Result<u64, Stop>>(session, { mut at: Option<Session> =>
+            let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
+            let s: Session = open
+            let done = try s.first(slots)
+            at = .Some(s)
+            done
+        })?
+    }
+    fn take(slot: Slot) -> Option<str> fails { Stop } {
+        Shared.with_mutex<Option<Session>, Result<Option<str>, Stop>>(session, { mut at: Option<Session> =>
+            let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
+            let s: Session = open
+            let taken = try s.take(slot)
+            at = .Some(s)
+            taken
+        })?
+    }
+    fn invocation() -> Invocation { invocation_of(session) }
+    fn random() -> u64 { draw(session) }
+}
+
+priv fn no_session() -> Option<Session> { .None }
+priv fn invocation_of(at: Shared<Mutex<Option<Session>>>) -> Invocation {
+    Shared.with_mutex<Option<Session>, Invocation>(at, { mut s: Option<Session> => if s is .Some(open) { open.invocation.clone() } else { Invocation {} } })
+}
+priv fn draw(at: Shared<Mutex<Option<Session>>>) -> u64 {
+    Shared.with_mutex<Option<Session>, u64>(at, { mut s: Option<Session> =>
+        let .Some(open) = std.mem.take(mut s) else { return 0 }
+        let next: Session = open
+        let drawn: u64 = splitmix(mut next.random)
+        s = .Some(next)
+        drawn
+    })
+}
+
+/// The SplitMix64 generator: enough for ids and sampling, and nothing secret.
+@overflow(wrap)
+priv fn splitmix(mut seed: u64) -> u64 {
+    seed = seed + 0x9E37_79B9_7F4A_7C15
+    let z: u64 = (seed ^ (seed >> 30)) * 0xBF58_476D_1CE4_E5B9
+    let y: u64 = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    y ^ (y >> 31)
+}
+
+priv fn Session.issue(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
+    let issued: Issued = s.write(command)?
+    if is_steady(command) { s.steady.push(issued.slot) }
+    issued
+}
+
+priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
+    let handle: restate.NotificationHandle = match command {
+        .Run { action, input, retry } => return s.start_run(action, .Action { name: action.clone(), input: input.clone(), retry })?,
+        .Now => return s.start_run("now", .ReadTime)?,
+        .Call { target, input } => s.vm.sys_call(to_core(target), std.bytes.of_str(input))?.result,
+        .Send { target, input, delay_ms } => {
+            let at: Option<restate.Duration> = if delay_ms == 0 { .None } else { .Some(restate.Duration.from_millis(now_ms().saturating_add(delay_ms))) }
+            s.vm.sys_send(to_core(target), std.bytes.of_str(input), at)?
+        },
+        .Sleep { ms } => s.vm.sys_sleep(restate.Duration.from_millis(now_ms().saturating_add(ms)))?,
+        .Get { key } => s.vm.sys_state_get(key)?,
+        .Set { key, value } => { s.vm.sys_state_set(key, std.bytes.of_str(value))?; return Issued { slot: NO_RESULT } },
+        .Clear { key } => { s.vm.sys_state_clear(key)?; return Issued { slot: NO_RESULT } },
+        .Awakeable => {
+            let awakeable: restate.AwakeableHandle = s.vm.sys_awakeable()?
+            return Issued { slot: Slot { raw: awakeable.handle.raw }, id: awakeable.id.clone() }
+        },
+        .Complete { id, result } => {
+            s.vm.sys_complete_awakeable(id, match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?
+            return Issued { slot: NO_RESULT }
+        },
+    }
+    Issued { slot: Slot { raw: handle.raw } }
+}
+
+priv const NO_RESULT: Slot = Slot { raw: 0 }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+priv fn Session.start_run(mut s: Session, name: str, move what: ToPerform) -> Issued needs { restate.Wire } fails { restate.Error } {
+    let run: restate.RunHandle = s.vm.sys_run(name)?
+    let slot = Slot { raw: run.handle.raw }
+    // Of one whose result is there, nothing asks for it.
+    s.to_perform.insert(slot, what)
+    s.forgotten.push(slot)
+    Issued { slot }
+}
+
+priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { Actions, restate.Wire, std.sys.Clock } fails { Stop } {
+    let any: restate.UnresolvedFuture = restate.UnresolvedFuture.first_completed(slots.map { slot => .Single(restate.NotificationHandle { raw: slot.raw }) })
+    s.forgotten = s.forgotten.filter { slot => !slots.contains(slot) }
+    let is_steady: bool = slots.all { slot => s.steady.contains(slot) }
+    loop {
+        if s.is_cancelled && !is_steady {
+            s.is_cancelled = false
+            fail .Failed(CANCELLED.clone())
+        }
+        let told = try s.vm.do_await(any)
+        match told {
+            .Ok(.AnyCompleted) => for i in 0..slots.len() {
+                if s.vm.is_completed(restate.NotificationHandle { raw: slots[i].raw }) { return i }
+            },
+            .Ok(.ExecuteRun(run)) => { let proposed = try s.perform(Slot { raw: run.raw }); if proposed is .Err(_) { fail .Interrupted } },
+            .Ok(.CancelSignalReceived) => s.is_cancelled = true,
+            // Suspended, or failed: the runtime was told.
+            .Err(_) | .Ok(_) => fail .Interrupted,
+        }
+    }
+}
+
+/// Performs an action, and proposes its result to the runtime.
+priv fn Session.perform(mut s: Session, slot: Slot) needs { Actions, restate.Wire, std.sys.Clock } fails { restate.Error } {
+    let handle = restate.NotificationHandle { raw: slot.raw }
+    let .Some(what) = s.to_perform.remove(slot) else { return }
+    let .Action { name, input, retry } = what else {
+        return s.vm.propose_run_completion(handle, .Success(std.bytes.of_str("${now_ms()}")))?
+    }
+    let started: u64 = std.sys.Clock.now()
+    let call = Performing { name: name.clone(), input: input.clone(), once: "${s.invocation.id}/${slot.raw}" }
+    let tried = try Actions.perform(mut call)
+    let result: restate.RunExitResult = match tried {
+        .Err(.ForGood(failure)) => if retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
+        .Err(.Retry(why)) => failed_once(started, why),
+        .Ok(_) => match call.output {
+            .Some(.Ok(output)) => .Success(std.bytes.of_str(output)),
+            .Some(.Err(failure)) => .TerminalFailure(failure_to_core(failure)),
+            .None => failed_once(started, "`Actions` has no call.on for $name"),
+        },
+    }
+    s.vm.propose_run_completion(handle, result, match retry {
+        .AtMost(most) => .Exponential {
+            initial_interval: restate.Duration.from_millis(100), factor: 2.0, max_interval: .Some(restate.Duration.from_millis(10_000)), max_attempts: .Some(most),
+        },
+        .UntilRefused | .Forever => .Infinite,
+    })?
+}
+
+priv fn failed_once(started: u64, why: str) -> restate.RunExitResult needs { std.sys.Clock } {
+    .RetryableFailure { attempt_duration: restate.Duration.from_millis((std.sys.Clock.now() - started) / 1_000_000), error: restate.Error.new(500, why.clone()) }
+}
+
+priv fn Session.take(mut s: Session, slot: Slot) -> Option<str> needs { restate.Wire } fails { Stop } {
+    let taken = try s.vm.take_notification(restate.NotificationHandle { raw: slot.raw })
+    match taken {
+        .Ok(.Some(.Success(bytes))) => .Some(std.text.from_utf8_lossy(bytes.view_of())),
+        .Ok(.Some(.Failure(failure))) => fail .Failed(Failure { message: failure.message.clone(), code: failure.code }),
+        .Ok(.Some(_)) => .None,
+        .Ok(.None) | .Err(_) => fail .Interrupted,
+    }
+}
+
+priv fn to_core(target: Target) -> restate.Target {
+    restate.Target {
+        service_name: target.service.clone(), handler_name: target.handler.clone(),
+        key: if target.key.is_empty() { .None } else { .Some(target.key.clone()) },
+        headers: [restate.Header { key: "content-type", value: "application/json" }],
+    }
+}
+
+priv fn failure_to_core(failure: Failure) -> restate.TerminalFailure { restate.TerminalFailure { code: failure.code, message: failure.message.clone() } }
+
+/// The output of one attempt after the other.
+priv layer Output: restate.Wire, restate.Wire.Reader {
+    let written: Shared<Mutex<Vec<u8>>> = std.sync.Shared.new_mutex<Vec<u8>>(Vec.new<u8>())
+    fn send(frame: [u8]) { Shared.with_mutex<Vec<u8>, ()>(written, { mut w: Vec<u8> => w.push_bytes(frame) }) }
+    fn finish() {}
+    fn take() -> Vec<u8> { Shared.with_mutex<Vec<u8>, Vec<u8>>(written, { mut w: Vec<u8> => std.mem.take(mut w) }) }
+    fn is_finished() -> bool { false }
+}

@@ -1,0 +1,35 @@
+/// The endpoint over HTTP/1.1.
+namespace durable;
+
+/// What runs handlers on Restate. It goes between your two layers, as each needs the one before:
+///
+///     provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+pub bundle Live = { Output, Journal.Live }
+
+/// Listens on every interface, and doesn't check who asks: only Restate should be able to reach it.
+/// It takes one request after the other, so a slow action holds the others up.
+pub fn serve(port: u16 = 9080) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_JOURNAL } }
+    try { provide { Endpoint } { http.serve_with(port, options, { _ms => http.TickAction.Continue })? } } catch {
+        // The routes are always the same.
+        http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+        | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => assert false,
+        _ => ?,
+    }
+}
+
+priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
+
+priv layer Endpoint: http.App needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 0)?
+        b.add(.Get, "/discover", 1)?
+        b.add(.Post, "/invoke/{service}/{handler}", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let request = Request { path: std.text.from_utf8_lossy(req.path()), content_type: req.header("content-type") ?? "" }
+        request.body.push_bytes(req.body_bytes())
+        let response: Response = respond(request)
+        http.Response.bytes(response.status, response.body.clone()).with_header("content-type", response.content_type).with_header("x-restate-server", "restate-sdk-blood/0.1.0")
+    }
+}

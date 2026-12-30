@@ -1,0 +1,150 @@
+/// What handlers are written with. Everything has a name and a type, declared once as a constant:
+/// the compiler infers and checks the rest.
+namespace durable;
+
+/// Something that touches the world: a payment, a mail, a query. `Actions` says what it does. Once it
+/// worked its result is recorded, and it never runs again.
+pub struct Action<In, Out> {
+    pub name: str,
+    pub retry: Retry = .UntilRefused,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Service
+    /// Of an object: one at a time for each key. The only kind that writes state.
+    Exclusive
+    /// Of an object, beside the exclusive one. Only reads state.
+    Shared
+}
+
+/// A handler, for others to call and for `Handlers` to serve.
+pub struct Handler<In, Out> {
+    pub service: str,
+    pub name: str,
+    pub kind: Kind = .Service,
+    /// The object it is of: see `of`.
+    pub key: str = "",
+}
+
+/// A value an object keeps, by its key.
+pub struct State<T> { pub name: str }
+
+/// A result that comes from outside of Restate, such as the decision of a person.
+pub struct Awakeable<T> { pub name: str }
+
+/// A result to come. It doesn't copy: who waited for it can't wait again.
+pub struct Future<T> { priv slot: Slot }
+
+/// An awakeable that was created: whoever is given the `id` can complete it.
+pub struct Ticket<T> { pub id: str, pub future: Future<T> }
+
+// --- Actions and calls
+
+pub fn Action.run<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+    action.start(input)?.wait()?
+}
+
+/// Starts an action without waiting for it, to do several at once. It has to be waited for.
+pub fn Action.start<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry })?
+    Future<Out> { slot: issued.slot }
+}
+
+/// The handler of the object with the key: `ADD.of("book").call(1)?`. One of an object is only called so.
+pub fn Handler.of<In, Out>(handler: Handler<In, Out>, key: str) -> Handler<In, Out> {
+    Handler<In, Out> { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind, key: key.clone() }
+}
+
+/// Calls the handler and waits for its result.
+pub fn Handler.call<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+    handler.start(input)?.wait()?
+}
+
+pub fn Handler.start<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Call { target: target_of(handler), input: std.json.encode(input) })?
+    Future<Out> { slot: issued.slot }
+}
+
+/// Has the handler called, now or later, and doesn't wait.
+pub fn Handler.send<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) needs { Journal } fails { Stop } {
+    let _ = Journal.issue(.Send { target: target_of(handler), input: std.json.encode(input), delay_ms })?
+}
+
+priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
+    Target { service: handler.service.clone(), handler: handler.name.clone(), key: handler.key.clone() }
+}
+
+// --- State
+
+pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Get { key: state.name.clone() })?
+    let _ = Journal.first([issued.slot])?
+    if Journal.take(issued.slot)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+}
+
+pub fn State.set<T: std.Json>(state: State<T>, value: T) needs { Journal } fails { Stop } {
+    let _ = Journal.issue(.Set { key: state.name.clone(), value: std.json.encode(value) })?
+}
+
+pub fn State.clear<T>(state: State<T>) needs { Journal } fails { Stop } {
+    let _ = Journal.issue(.Clear { key: state.name.clone() })?
+}
+
+// --- Awakeables
+
+pub fn Awakeable.create<T>(_awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Awakeable)?
+    Ticket<T> { id: issued.id.clone(), future: Future<T> { slot: issued.slot } }
+}
+
+pub fn Awakeable.resolve<T: std.Json>(_awakeable: Awakeable<T>, id: str, value: T) needs { Journal } fails { Stop } {
+    let _ = Journal.issue(.Complete { id: id.clone(), result: .Ok(std.json.encode(value)) })?
+}
+
+pub fn Awakeable.reject<T>(_awakeable: Awakeable<T>, id: str, failure: Failure) needs { Journal } fails { Stop } {
+    let _ = Journal.issue(.Complete { id: id.clone(), result: .Err(failure.clone()) })?
+}
+
+// --- Waiting
+
+pub fn Future.wait<T: std.Json>(move future: Future<T>) -> T needs { Journal } fails { Stop } {
+    let _ = Journal.first([future.slot])?
+    from_json<T>(Journal.take(future.slot)? ?? "null")?
+}
+
+/// Waits so long at most, and then gives the result up.
+pub fn Future.wait_for<T: std.Json>(move future: Future<T>, ms: u64) -> Option<T> needs { Journal } fails { Stop } {
+    if durable.first([future.slot(), durable.timer(ms)?])? == 0 { .Some(future.wait()?) } else { .None }
+}
+
+/// For `durable.first`, which takes futures of any type.
+pub fn Future.slot<T>(future: Future<T>) -> Slot { future.slot }
+
+/// Waits for the first result, and tells whose it is. The future still has it.
+pub fn durable.first(slots: Vec<Slot>) -> u64 needs { Journal } fails { Stop } { Journal.first(slots)? }
+
+pub fn durable.sleep(ms: u64) needs { Journal } fails { Stop } {
+    let _ = Journal.first([durable.timer(ms)?])?
+}
+
+/// For `durable.first`.
+pub fn durable.timer(ms: u64) -> Slot needs { Journal } fails { Stop } { Journal.issue(.Sleep { ms })?.slot }
+
+// --- What would differ in every attempt
+
+/// The time, in milliseconds since the Unix epoch.
+pub fn durable.now() -> u64 needs { Journal } fails { Stop } {
+    let issued: Issued = Journal.issue(.Now)?
+    let _ = Journal.first([issued.slot])?
+    from_json<u64>(Journal.take(issued.slot)? ?? "null")?
+}
+
+pub fn durable.random() -> u64 needs { Journal } { Journal.random() }
+
+/// The key of the object the handler is of.
+pub fn durable.key() -> str needs { Journal } { Journal.invocation().key.clone() }
+
+priv fn from_json<T: std.Json>(text: str) -> T fails { Stop } {
+    std.json.decode<T>(text) catch { _ => fail .Failed(Failure { message: "not the type it was declared with: $text" }) }
+}

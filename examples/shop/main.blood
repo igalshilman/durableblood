@@ -1,0 +1,19 @@
+/// Serves the shop at port 9080, for Restate to call.
+namespace shop;
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+}
+
+/// The world, in small: a real shop would call its bank here, and give it the key `once`.
+priv layer Shop.Actions: durable.Actions needs { std.sys.Stdio } {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(CHARGE) { order, once =>
+            if order.item == "nothing" { fail .ForGood(durable.Failure { message: "no money", code: 402 }) }
+            std.sys.Stdio.eprintln("charge ${order.cents} for ${order.id}, once: $once")
+            "payment-${order.id}"
+        }?
+        call.on(REFUND) { order, _ => std.sys.Stdio.eprintln("refund $order"); durable.Nothing {} }
+        call.on(ASK) { question, _ => std.sys.Stdio.eprintln("approve ${question.order.id}? ${question.approval}"); durable.Nothing {} }
+    }
+}

@@ -5,9 +5,9 @@ Usage: mutants/run.py [--jobs N] [--shard I/N] [--all] [part of a name]...
 
 Fails when a mutant survives. Stops at the first test that fails, unless told to run --all of them.
 """
-import concurrent.futures, os, re, shutil, subprocess, sys, tempfile
+import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
 
-import recovery
+import recovery, sdk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -181,10 +181,18 @@ MUTANTS = [
      "if max_attempts is .Some(max) && max <= info.retry_count", "if max_attempts is .Some(max) && max < info.retry_count"),
 ]
 
-MUTANTS += recovery.MUTANTS
+MUTANTS += recovery.MUTANTS + sdk.MUTANTS + sdk.REFUSED
+
+def targets_of(copy, path):
+    """What to test, one after the other: what is quick first."""
+    top = path.split("/")[0]
+    if top == "sdk": return [["sdk/", "examples/"]]
+    if top == "package.blood": return [[]]
+    parts = sorted(d + "/" for d in os.listdir(copy) if d not in ("sdk", "examples") and glob.glob(os.path.join(copy, d, "*_tests.blood")))
+    return [[f"{top}/"], parts] if top in SLICES else [parts]
 
 def run(original, mutant):
-    name, path, code, bug = mutant
+    name, path, code, bug, *refusal = mutant
     with tempfile.TemporaryDirectory(prefix="mutant-") as parent:
         copy = os.path.join(parent, "package")
         shutil.copytree(original, copy)
@@ -193,17 +201,18 @@ def run(original, mutant):
         if bug is None: code = bug = text
         if text.count(code) != 1: return name, "STALE: the code occurs %d times" % text.count(code), []
         open(target, "w").write(text.replace(code, bug))
-        # The tests of the slice are quick. What they miss is for all the others.
-        own = sorted(f"{SLICE}/{f}" for f in os.listdir(os.path.join(copy, SLICE)) if f.endswith("_tests.blood")) if (SLICE := path.split("/")[0]) in SLICES else []
-        for targets in ([own] if own else []) + [[]]:
+        if refusal:
+            out = subprocess.run(["blood", "check"], cwd=copy, capture_output=True, text=True)
+            return name, "caught by the compiler" if refusal[0] in out.stdout + out.stderr else "SURVIVED", []
+        for targets in targets_of(copy, path):
             out = subprocess.run(["blood", "test", *targets, "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
             text = out.stdout + out.stderr
             if not ALL and "failed=0" not in text: break
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
-    found = re.findall(r"^restate\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
+    found = re.findall(r"^(?:restate|durable|shop)\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
     caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
     if "failed=0" in text: return name, "SURVIVED", []
-    return name, "caught by its slice" if targets else "caught", caught
+    return name, "caught by its slice" if len(targets) == 1 and path.split("/")[0] in SLICES else "caught", caught
 
 def main():
     global ALL

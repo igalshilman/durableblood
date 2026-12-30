@@ -1,0 +1,74 @@
+/// The endpoint, but for what the conformance tests do with it.
+namespace durable;
+
+priv const ECHO: Handler<str, str> = Handler { service: "Echo", name: "say" }
+priv const NAMESAKE: Handler<str, str> = Handler { service: "Parrot", name: "say" }
+priv const DRAW: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "draw", kind: .Exclusive }
+priv const PEEK: Handler<Nothing, str> = Handler { service: "Dice", name: "peek", kind: .Shared }
+priv const FORGET: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "forget" }
+priv const PAY: Handler<Nothing, str> = Handler { service: "Echo", name: "pay" }
+priv const PAYMENT: Action<Nothing, str> = Action { name: "payment" }
+
+priv layer Echo.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(ECHO) { words => words.clone() }
+        call.on(NAMESAKE) { _ => "Polly" }
+        call.on(DRAW) { _ => [durable.random(), durable.random()] }
+        call.on(PEEK) { _ => durable.key() }
+        call.on(FORGET) { _ => let _ = PAYMENT.start(Nothing {})?; Nothing {} }?
+        call.on(PAY) { _ => PAYMENT.run(Nothing {})? }?
+    }
+}
+
+/// Gives back the key it was performed with.
+priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(PAYMENT) { _, once => once.clone() } } }
+
+/// The first frames of the response to an invocation with the input.
+priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
+    let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv_1", key: "a key", known_entries: 1, random_seed: 5 })
+    body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str(input) }) }).view_of())
+    let response: Response = respond(Request { path: path.clone(), content_type: restate.CONTENT_TYPE.clone(), body })
+    if response.status == 200 { std.text.from_utf8_lossy(response.body.view_of()) } else { "${response.status}" }
+}
+
+test "the manifest is what is served" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+        let response: Response = respond(Request { path: "/discover" })
+        assert response.status == 200 && response.content_type == "application/vnd.restate.endpointmanifest.v1+json"
+        let told: str = std.text.from_utf8_lossy(response.body.view_of())
+        let _ = std.json.decode<std.json.Value>(told)?
+        assert told.contains("\"name\":\"Echo\",\"ty\":\"SERVICE\",\"handlers\":[{\"name\":\"say\",\"input\"")
+        assert told.contains("\"name\":\"Dice\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"draw\",\"ty\":\"EXCLUSIVE\"")
+        assert told.contains("{\"name\":\"peek\",\"ty\":\"SHARED\"")
+    }
+}
+
+test "what isn't there, and what can't be read" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+        for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert respond(Request { path: path.clone() }).status == 404 }
+        assert respond(Request { path: "/health" }).status == 200
+        assert respond(Request { path: "/invoke/Echo/say", content_type: "application/vnd.restate.invocation.v5" }).status == 415
+        assert invoke_with("/invoke/Echo/say", "\"hello\"").contains("\"hello\"")
+        assert invoke_with("/invoke/Parrot/say", "\"hello\"").contains("\"Polly\"")
+        assert invoke_with("/invoke/Echo/say", "{").contains("not an input of Echo/say")
+    }
+}
+
+test "every attempt draws the same numbers" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+        let drawn: str = invoke_with("/invoke/Dice/draw", "")
+        assert drawn == invoke_with("/invoke/Dice/draw", "")
+        let tail: Vec<str> = drawn.split("[")
+        let numbers: Vec<u64> = std.json.decode<Vec<u64>>("[${tail[tail.len() - 1].split("]")[0]}]")?
+        assert numbers.len() == 2 && numbers[0] != numbers[1]
+        assert invoke_with("/invoke/Dice/peek", "").contains("\"a key\"")
+    }
+}
+
+test "an action has a key of its own, and has to be waited for" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+        let first: str = invoke_with("/invoke/Echo/pay", "")
+        assert first.contains("\"inv_1/") && first == invoke_with("/invoke/Echo/pay", "")
+        assert invoke_with("/invoke/Echo/forget", "").contains("never waited for it")
+    }
+}

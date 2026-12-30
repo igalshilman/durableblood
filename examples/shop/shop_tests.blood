@@ -1,0 +1,62 @@
+/// What has to hold however things go: whatever is late, lost, tried again or fails.
+namespace shop;
+
+/// What the world answers. `durable.explore` has it fail and get lost on top.
+priv layer World(stock: bool, approves: Option<bool>): durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(CHARGE) { order, _ => "payment-${order.id}" }
+        call.on(REFUND) { _, _ => durable.Nothing {} }
+        call.on(ASK) { _, _ => durable.Nothing {} }
+        if call.input_of(ASK) is .Some(question) && approves is .Some(answer) { call.completes(APPROVAL, question.approval, answer) }
+        call.on_call(RESERVE) { _ => stock }
+    }
+}
+
+priv fn book(cents: u64) -> Order { Order { id: "1", item: "book", cents } }
+
+/// Every way things can go for an order: also that somebody cancels.
+priv fn all_stories(order: Order) -> durable.Stories<str> needs { durable.Handlers, durable.Actions, durable.Model } {
+    durable.explore(CHECKOUT, order, durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+}
+
+test "money and goods change hands together, or not at all" {
+    provide { durable.Journal.Model, Shop.Handlers, World(true, .None) } {
+        let stories: durable.Stories<str> = all_stories(book(1_500))
+        stories.expect_always("what is reserved is paid, or given back") { end => end.outcome is .Returned(_) || end.returned(RESERVE) != [true] || end.called(ADD) == [1] }
+        stories.expect_always("what is paid is delivered, or refunded") { end => end.outcome is .Returned(_) || end.performed(CHARGE).is_empty() || !end.performed(REFUND).is_empty() }
+        stories.expect_always("nothing is refunded that was delivered") { end => !(end.outcome is .Returned(_)) || end.performed(REFUND).is_empty() }
+        stories.expect_sometimes("the charge is asked for twice") { end => end.performed(CHARGE).len() == 2 }
+        stories.expect_sometimes("a paid order is cancelled") { end => end.outcome is .Failed(_) && !end.performed(CHARGE).is_empty() }
+    }
+}
+
+test "what is sold out costs nothing" {
+    provide { durable.Journal.Model, Shop.Handlers, World(false, .None) } {
+        all_stories(book(1_500)).expect_always("nobody pays") { end => end.outcome is .Failed(_) && end.performed(CHARGE).is_empty() }
+    }
+}
+
+test "a large order needs a yes" {
+    provide { durable.Journal.Model, Shop.Handlers, World(true, .Some(true)) } {
+        let stories: durable.Stories<str> = all_stories(book(LARGE))
+        stories.expect_sometimes("it goes through") { end => end.outcome is .Returned(_) }
+        stories.expect_sometimes("the yes comes too late") { end => end.outcome == .Failed(durable.Failure { message: "not approved", code: 403 }) }
+    }
+    provide { durable.Journal.Model, Shop.Handlers, World(true, .Some(false)) } {
+        all_stories(book(LARGE)).expect_always("a no is a no") { end => end.performed(CHARGE).is_empty() }
+    }
+    provide { durable.Journal.Model, Shop.Handlers, World(true, .None) } {
+        all_stories(book(LARGE)).expect_always("no answer is a no") { end => end.performed(CHARGE).is_empty() }
+    }
+}
+
+test "the stock counts right" {
+    provide { durable.Journal.Model, Shop.Handlers, World(true, .None) } {
+        for count in [0u64, 1, 7, std.u64.MAX] {
+            let start = durable.Start { state: [COUNT.holding(count)] }
+            durable.explore(RESERVE.of("book"), durable.Nothing {}, start).expect_always("one less, unless there is none") { end =>
+                end.state(COUNT) == .Some(count.saturating_sub(1)) && end.outcome == .Returned(count > 0) }
+            durable.explore(ADD.of("book"), 2, start).expect_always("two more") { end => end.state(COUNT) == .Some(count.saturating_add(2)) }
+        }
+    }
+}

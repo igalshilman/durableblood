@@ -1,0 +1,61 @@
+/// The two layers a service consists of. `Handlers` decide, and touch nothing. `Actions` touch the
+/// world, and decide nothing.
+namespace durable;
+
+/// Serves the handlers: `call.on(CHECKOUT) { order => checkout(order)? }?`, one after the other.
+pub service Handlers { fn serve(mut call: Serving) fails { Stop }; }
+
+/// Performs the actions: `call.on(CHARGE) { charge, once => .. }?`, one after the other.
+pub service Actions { fn perform(mut call: Performing) fails { Trouble }; }
+
+/// Why an action didn't work.
+@derive(Eq, Show)
+pub enum Trouble {
+    /// It may the next time: the runtime tries again.
+    Retry(str)
+    /// It never will: the handler hears of it.
+    ForGood(Failure)
+}
+
+@derive(Eq, Show)
+priv struct Served { priv service: str, priv name: str, priv kind: Kind }
+
+/// A call of a handler.
+pub struct Serving {
+    priv target: Target,
+    priv input: str,
+    /// `.Ok` with what the handler returned, `.Err` if the input wasn't of its type.
+    priv output: Option<Result<str, Failure>> = .None,
+    priv served: Vec<Served> = [],
+}
+
+pub fn Serving.on<In: std.Json, Out: std.Json>(mut call: Serving, handler: Handler<In, Out>, serve: (In) -> Out fails E) fails E {
+    call.served.push(Served { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind })
+    if call.target.service != handler.service || call.target.handler != handler.name { return }
+    let decoded = try std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input })
+    call.output = .Some(match move decoded {
+        .Ok(input) => .Ok(std.json.encode(serve(input)?)),
+        .Err(_) => .Err(Failure { code: 400, message: "not an input of ${handler.service}/${handler.name}: ${call.input}" }),
+    })
+}
+
+/// A try of an action.
+pub struct Performing {
+    priv name: str,
+    priv input: str,
+    priv once: str,
+    priv output: Option<Result<str, Failure>> = .None,
+    priv completed: Vec<(str, Result<str, Failure>)> = [],
+}
+
+/// `perform` gets the input, and a key that is the same whenever this very action is tried again. An
+/// answer can get lost, and the action is then tried though it worked: give the key to the other side,
+/// for it to act once.
+pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: Action<In, Out>, perform: (In, str) -> Out fails E) fails E {
+    if call.name != action.name || call.output.is_some() { return }
+    let decoded = try std.json.decode<In>(call.input)
+    call.output = .Some(match move decoded {
+        .Ok(input) => .Ok(std.json.encode(perform(input, call.once)?)),
+        .Err(_) => .Err(Failure { message: "not an input of ${action.name}: ${call.input}" }),
+    })
+}
