@@ -30,11 +30,10 @@ pub fn LocalState.get(state: LocalState, state_scope: StateScope, key: str) -> O
 pub fn LocalState.keys(state: LocalState, state_scope: StateScope) -> Option<Vec<str>> { state.scopes[index_of(state_scope)].keys() }
 
 /// Follows a change that was sent. A value of more than `keep_up_to` bytes is not kept.
-pub fn LocalState.apply(mut state: LocalState, state_scope: StateScope, change: StateChange, keep_up_to: u64) {
+pub fn LocalState.apply(mut state: LocalState, state_scope: StateScope, move change: StateChange, keep_up_to: u64) {
     let at: u64 = index_of(state_scope)
-    match change {
-        .Set { key, value } if value.len() > keep_up_to => state.scopes[at].set_without_value(key),
-        .Set { key, value } => state.scopes[at].set(key, value),
+    match move change {
+        .Set { key, value } => if value.len() > keep_up_to { state.scopes[at].set_without_value(key) } else { state.scopes[at].set(key, value) },
         .Clear { key } => state.scopes[at].clear(key),
         .ClearAll => state.scopes[at].clear_all(),
     }

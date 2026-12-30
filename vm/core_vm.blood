@@ -5,46 +5,25 @@
 /// it only for the error that ends the attempt.
 namespace restate;
 
-/// Where the attempt is:
-///
-///     Idle -> Preflight -> Replaying -> Processing -> Closed
-///
-/// and from each to `Failed`. `models/lifecycle_tests.blood` checks this graph, and that the VM
-/// follows it.
-@derive(Eq)
-priv enum Phase {
-    /// Nothing arrived yet.
-    Idle
-    /// The journal to replay is arriving.
-    Preflight
-    /// The handler reissues the commands of the journal, up to the last one.
-    Replaying
-    /// The handler goes where no attempt went before.
-    Processing
-    /// The invocation ended or suspended.
-    Closed
-    /// Every call fails with the error that ended the attempt.
-    Failed(Error)
-}
-
 pub struct CoreVm {
     priv options: VmOptions,
     priv decoder: Decoder<MessageType>,
     priv input_closed: bool = false,
     /// What the runtime said of the invocation. Empty until it did.
     priv start: restate.pb.StartMessage = restate.pb.StartMessage {},
-    priv phase: Phase = .Idle,
     priv journal: Journal = Journal {},
     priv results: Results,
     priv state: EagerState = EagerState {},
-    /// The runs whose result is neither recorded nor proposed, by whether the SDK executes them.
-    priv runs_to_execute: std.BTreeMap<NotificationHandle, CommandMetadata> = std.BTreeMap.new(),
-    priv runs_executing: std.BTreeMap<NotificationHandle, CommandMetadata> = std.BTreeMap.new(),
+    /// By the id of their completion.
+    priv runs: std.BTreeMap<u32, Run> = std.BTreeMap.new(),
     /// State read without recording it: `.None` until the runtime answers.
     priv ephemeral: std.BTreeMap<EphemeralId, Option<Value>> = std.BTreeMap.new(),
     priv last_ephemeral: u32 = 0,
     /// The invocations to cancel along with this one, and their ids once known.
     priv callees: std.BTreeMap<NotificationHandle, Option<str>> = std.BTreeMap.new(),
+    /// Whether the output ended, with the invocation or suspended.
+    priv is_closed: bool = false,
+    priv failure: Option<Error> = .None,
 }
 
 /// The version of the service protocol this VM speaks: the latest, and no other.
@@ -62,11 +41,11 @@ pub fn CoreVm.response_head(_vm: CoreVm) -> ResponseHead {
 }
 
 pub fn CoreVm.state(vm: CoreVm) -> State {
-    match vm.phase {
-        .Idle | .Preflight => .WaitingPreFlight,
+    match vm.phase() {
+        .WaitingStart | .WaitingReplayEntries => .WaitingPreFlight,
         .Replaying => .Replaying,
         .Processing => .Processing,
-        .Closed | .Failed(_) => .Closed,
+        .Closed | .Failed => .Closed,
     }
 }
 
@@ -84,7 +63,7 @@ pub fn CoreVm.notify_input(mut vm: CoreVm, chunk: [u8]) -> bool needs { Wire } {
         let next = try vm.decoder.next()
         let outcome: Result<(), Fault> = match next {
             .Ok(.None) => return made_progress,
-            .Ok(.Some(raw)) => if vm.phase is .Failed(_) { return true } else { try receive(mut vm, raw) },
+            .Ok(.Some(raw)) => if vm.failure.is_some() { return true } else { try receive(mut vm, raw) },
             .Err(fault) => .Err(fault),
         }
         made_progress = true
@@ -95,7 +74,7 @@ pub fn CoreVm.notify_input(mut vm: CoreVm, chunk: [u8]) -> bool needs { Wire } {
 /// The runtime sends nothing more. The VM then suspends instead of waiting for input.
 pub fn CoreVm.notify_input_closed(mut vm: CoreVm) needs { Wire } {
     vm.input_closed = true
-    if vm.phase is .Idle | .Preflight { let _ = fail_attempt(mut vm, Error.of(.InputClosedWhileWaitingEntries)) }
+    if vm.phase() is .WaitingStart | .WaitingReplayEntries { let _ = fail_attempt(mut vm, Error.of(.InputClosedWhileWaitingEntries)) }
 }
 
 /// Fails the attempt with an error of the SDK or of user code.
@@ -107,12 +86,9 @@ pub fn CoreVm.notify_error(mut vm: CoreVm, move error: Error, about: Option<Comm
 
 /// Whether the handler can start: the whole journal arrived.
 pub fn CoreVm.is_ready_to_execute(vm: CoreVm) -> bool fails { Error } {
-    match vm.phase {
-        .Idle | .Preflight => false,
-        .Replaying | .Processing => true,
-        .Closed => fail unexpected(vm, "IsReadyToExecute"),
-        .Failed(error) => fail error.clone(),
-    }
+    if vm.failure is .Some(error) { fail error.clone() }
+    if vm.is_closed { fail unexpected(vm, "IsReadyToExecute") }
+    handler_runs(vm)
 }
 
 // --- Results
@@ -124,291 +100,276 @@ pub fn CoreVm.is_completed(vm: CoreVm, handle: NotificationHandle) -> bool {
 
 /// Takes the result of the handle, once; `.None` while there is none.
 pub fn CoreVm.take_notification(mut vm: CoreVm, handle: NotificationHandle) -> Option<Value> needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try take(mut vm, handle) })?
+    if !handler_runs(vm) { fail refuse(mut vm, "TakeNotification") }
+    if hides(vm, handle) { return .None }
+    let taken: Option<Value> = vm.results.take(handle)
+    if taken is .Some(value) {
+        let learned = try learn_id(mut vm, handle, value)
+        settle(mut vm, learned)?
+    }
+    taken
 }
 
 /// Tells what to do about the future the handler awaits. Fails with `SUSPENDED` when the
 /// invocation suspended instead.
 pub fn CoreVm.do_await(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try next_step(mut vm, future) })?
+    check_alive(vm)?
+    let response = try next_step(mut vm, future)
+    settle(mut vm, response)?
 }
 
-// --- Operations of the handler
+// --- State
 
 /// The input of the invocation, the first command of every journal.
 pub fn CoreVm.sys_input(mut vm: CoreVm) -> Input needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let recorded: restate.pb.InputCommandMessage = replay_only(mut vm, restate.pb.InputCommandMessage {})?
-        Input {
-            invocation_id: vm.start.debug_id.clone(),
-            random_seed: vm.start.random_seed,
-            key: vm.start.key.clone(),
-            headers: recorded.headers.map { h => Header { key: h.key.clone(), value: h.value.clone() } },
-            input: if recorded.value is .Some(value) { value.content.clone() } else { [] },
-            r#scope: vm.start.r#scope.clone(),
-            limit_key: vm.start.limit_key.clone(),
-            idempotency_key: vm.start.idempotency_key.clone(),
-        }
-    } })?
+    let outcome = try repeat(mut vm, restate.pb.InputCommandMessage {}, PayloadOptions {})
+    let recorded: restate.pb.InputCommandMessage = settle(mut vm, outcome)?
+    Input {
+        invocation_id: vm.start.debug_id.clone(),
+        random_seed: vm.start.random_seed,
+        key: vm.start.key.clone(),
+        headers: recorded.headers.map { h => Header { key: h.key.clone(), value: h.value.clone() } },
+        input: if recorded.value is .Some(value) { value.content.clone() } else { [] },
+        r#scope: vm.start.r#scope.clone(),
+        limit_key: vm.start.limit_key.clone(),
+        idempotency_key: vm.start.idempotency_key.clone(),
+    }
 }
 
 pub fn CoreVm.sys_state_get(mut vm: CoreVm, key: str, name: str = "", options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if !handler_runs(vm) { fail refuse(vm, .GetState) }
-        let result: PendingResult = new_result(mut vm)
-        let known: Option<Value> = vm.state.get(key)
-        if was_known(vm, .GetEagerStateCommand, known.is_some()) {
-            let command: restate.pb.GetEagerStateCommandMessage = record(mut vm, restate.pb.GetEagerStateCommandMessage {
-                name: name.clone(), key: bytes_of(key), result: known_state_to_pb(known),
-            }, options)?
-            let value: Value = known_state_from_pb(command.result) ?? fail about_last(vm, .EmptyEagerState)
-            vm.results.resolve(result.id, value)
-        } else {
-            issue(mut vm, restate.pb.GetLazyStateCommandMessage {
-                name: name.clone(), key: bytes_of(key), result_completion_id: result.id,
-            }, options)?
-        }
-        result.handle
-    } })?
+    check_can_read(mut vm, .GetState)?
+    let result: PendingResult = new_result(mut vm)
+    let known: Option<Value> = vm.state.get(key)
+    if reads_eagerly(vm, .GetEagerStateCommand, known.is_some()) {
+        let recorded = issue_known(mut vm, restate.pb.GetEagerStateCommandMessage {
+            name: name.clone(), key: bytes_of(key), result: known_state_to_pb(known),
+        }, options)?
+        if recorded is .Some(command) { known = known_state_from_pb(command.result) }
+        let .Some(value) = known else { fail fail_attempt(mut vm, about_last(vm, .EmptyEagerState)) }
+        vm.results.resolve(result.id, value.clone())
+    } else {
+        issue(mut vm, restate.pb.GetLazyStateCommandMessage {
+            name: name.clone(), key: bytes_of(key), result_completion_id: result.id,
+        }, options)?
+    }
+    result.handle
 }
 
 pub fn CoreVm.sys_state_get_keys(mut vm: CoreVm, name: str = "") -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if !handler_runs(vm) { fail refuse(vm, .GetStateKeys) }
-        let result: PendingResult = new_result(mut vm)
-        let known: Option<Vec<str>> = vm.state.keys()
-        if was_known(vm, .GetEagerStateKeysCommand, known.is_some()) {
-            let command: restate.pb.GetEagerStateKeysCommandMessage = record(mut vm, restate.pb.GetEagerStateKeysCommandMessage {
-                name: name.clone(), value: state_keys_to_pb(known),
-            })?
-            let .Some(keys) = command.value else { fail about_last(vm, .EmptyEagerStateKeys) }
-            vm.results.resolve(result.id, .StateKeys(state_keys_from_pb(keys)))
-        } else {
-            issue(mut vm, restate.pb.GetLazyStateKeysCommandMessage { name: name.clone(), result_completion_id: result.id })?
-        }
-        result.handle
-    } })?
+    check_can_read(mut vm, .GetStateKeys)?
+    let result: PendingResult = new_result(mut vm)
+    let known: Option<restate.pb.StateKeys> = state_keys_to_pb(vm.state.keys())
+    if reads_eagerly(vm, .GetEagerStateKeysCommand, known.is_some()) {
+        let recorded = issue_known(mut vm, restate.pb.GetEagerStateKeysCommandMessage { name: name.clone(), value: known.clone() })?
+        if recorded is .Some(command) { known = command.value.clone() }
+        let .Some(keys) = known else { fail fail_attempt(mut vm, about_last(vm, .EmptyEagerStateKeys)) }
+        vm.results.resolve(result.id, .StateKeys(state_keys_from_pb(keys)))
+    } else {
+        issue(mut vm, restate.pb.GetLazyStateKeysCommandMessage { name: name.clone(), result_completion_id: result.id })?
+    }
+    result.handle
 }
 
-pub fn CoreVm.sys_state_set(mut vm: CoreVm, key: str, value: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        issue(mut vm, restate.pb.SetStateCommandMessage {
-            name: name.clone(), key: bytes_of(key), value: .Some(restate.pb.Value { content: value.clone() }),
-        }, options)?
-        vm.state.set(key, value)
-    } })?
+pub fn CoreVm.sys_state_set(mut vm: CoreVm, key: str, move value: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
+    issue(mut vm, restate.pb.SetStateCommandMessage {
+        name: name.clone(), key: bytes_of(key), value: .Some(restate.pb.Value { content: value.clone() }),
+    }, options)?
+    vm.state.set(key, value)
 }
 
 pub fn CoreVm.sys_state_clear(mut vm: CoreVm, key: str, name: str = "") needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        issue(mut vm, restate.pb.ClearStateCommandMessage { name: name.clone(), key: bytes_of(key) })?
-        vm.state.clear(key)
-    } })?
+    issue(mut vm, restate.pb.ClearStateCommandMessage { name: name.clone(), key: bytes_of(key) })?
+    vm.state.clear(key)
 }
 
 pub fn CoreVm.sys_state_clear_all(mut vm: CoreVm, name: str = "") needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        issue(mut vm, restate.pb.ClearAllStateCommandMessage { name: name.clone() })?
-        vm.state.clear_all()
-    } })?
+    issue(mut vm, restate.pb.ClearAllStateCommandMessage { name: name.clone() })?
+    vm.state.clear_all()
 }
 
 /// Reads a key without recording it in the journal, for use inside of a run. The result may differ
 /// in another attempt, so there is none while replaying.
 pub fn CoreVm.ephemeral_state_get(mut vm: CoreVm, key: str) -> EphemeralId needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if vm.phase is .Replaying { fail Error.of(.EphemeralCommandDuringReplay) }
-        if !(vm.phase is .Processing) { fail unexpected(vm, "SysEphemeralStateGet") }
-        let known: Option<Value> = vm.state.get(key)
-        if known.is_none() && vm.input_closed { fail Error.of(.EphemeralStateNeedsInput { key: key.clone() }) }
-        vm.last_ephemeral += 1
-        let id = EphemeralId { raw: vm.last_ephemeral }
-        if known.is_none() { send(vm, restate.pb.GetStateEphemeralCommandMessage { ephemeral_completion_id: id.raw, key: bytes_of(key) }) }
-        vm.ephemeral.insert(id, known)
-        id
-    } })?
+    if vm.phase() == .Replaying { fail fail_attempt(mut vm, Error.of(.EphemeralCommandDuringReplay)) }
+    if vm.phase() != .Processing { fail refuse(mut vm, "SysEphemeralStateGet") }
+    let known: Option<Value> = vm.state.get(key)
+    if known.is_none() && vm.input_closed { fail fail_attempt(mut vm, Error.of(.EphemeralStateNeedsInput { key: key.clone() })) }
+    vm.last_ephemeral += 1
+    let id = EphemeralId { raw: vm.last_ephemeral }
+    if known.is_none() { send(vm, restate.pb.GetStateEphemeralCommandMessage { ephemeral_completion_id: id.raw, key: bytes_of(key) }) }
+    vm.ephemeral.insert(id, known)
+    id
 }
 
 /// Takes the result of an ephemeral command, once; `.None` while there is none.
 pub fn CoreVm.take_ephemeral_notification(mut vm: CoreVm, id: EphemeralId) -> Option<Value> needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if !(vm.phase is .Processing) { fail unexpected(vm, "TakeEphemeralNotification") }
-        let result: Option<Value> = vm.ephemeral.get_cloned(id) ?? .None
-        if result.is_some() { let _ = vm.ephemeral.remove(id) }
-        result
-    } })?
+    if vm.phase() != .Processing { fail refuse(mut vm, "TakeEphemeralNotification") }
+    let result: Option<Value> = vm.ephemeral.get_cloned(id) ?? .None
+    if result.is_some() { let _ = vm.ephemeral.remove(id) }
+    result
 }
+
+// --- Time and invocations
 
 /// Sleeps until `wake_up_time`, counted from the Unix epoch.
 pub fn CoreVm.sys_sleep(mut vm: CoreVm, wake_up_time: Duration, name: str = "") -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let millis: u64 = millis_of(wake_up_time, "sleep duration")?
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.SleepCommandMessage { wake_up_time: millis, result_completion_id: result.id, name: name.clone() })?
-        result.handle
-    } })?
+    let millis: u64 = settle(mut vm, try millis_of(wake_up_time, "sleep duration"))?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.SleepCommandMessage { wake_up_time: millis, result_completion_id: result.id, name: name.clone() })?
+    result.handle
 }
 
 /// Calls a handler, and gives back the handles of its invocation id and of its result.
-pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, input: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) -> CallHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        check_target(target)?
-        let invocation_id: PendingResult = new_result(mut vm)
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.CallCommandMessage {
-            service_name: target.service_name.clone(),
-            handler_name: target.handler_name.clone(),
-            key: target.key.clone() ?? "",
-            idempotency_key: target.idempotency_key.clone(),
-            r#scope: target.r#scope.clone(),
-            limit_key: target.limit_key.clone(),
-            affinity: affinity_to_pb(target.affinity),
-            headers: headers_to_pb(target.headers),
-            parameter: input.clone(),
-            invocation_id_notification_idx: invocation_id.id,
-            result_completion_id: result.id,
-            name: name.clone(),
-        }, options)?
-        if vm.options.implicit_cancellation is .Enabled { calls: true, .. } { vm.callees.insert(invocation_id.handle, .None) }
-        CallHandle { invocation_id: invocation_id.handle, result: result.handle }
-    } })?
+pub fn CoreVm.sys_call(mut vm: CoreVm, target: Target, move input: Vec<u8>, name: str = "", options: PayloadOptions = PayloadOptions {}) -> CallHandle needs { Wire } fails { Error } {
+    settle(mut vm, try check_target(target))?
+    let invocation_id: PendingResult = new_result(mut vm)
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.CallCommandMessage {
+        service_name: target.service_name.clone(),
+        handler_name: target.handler_name.clone(),
+        key: target.key.clone() ?? "",
+        idempotency_key: target.idempotency_key.clone(),
+        r#scope: target.r#scope.clone(),
+        limit_key: target.limit_key.clone(),
+        affinity: affinity_to_pb(target.affinity),
+        headers: headers_to_pb(target.headers),
+        parameter: input,
+        invocation_id_notification_idx: invocation_id.id,
+        result_completion_id: result.id,
+        name: name.clone(),
+    }, options)?
+    follow(mut vm, invocation_id.handle, false)
+    CallHandle { invocation_id: invocation_id.handle, result: result.handle }
 }
 
 /// Has a handler invoked, without waiting for its result, and gives back the handle of the
 /// invocation id. `invoke_time` counts from the Unix epoch; zero is now.
-pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, input: Vec<u8>, invoke_time: Option<Duration> = .None, name: str = "", options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        check_target(target)?
-        let millis: u64 = millis_of(invoke_time ?? Duration.zero(), "send delay")?
-        let invocation_id: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.OneWayCallCommandMessage {
-            service_name: target.service_name.clone(),
-            handler_name: target.handler_name.clone(),
-            key: target.key.clone() ?? "",
-            idempotency_key: target.idempotency_key.clone(),
-            r#scope: target.r#scope.clone(),
-            limit_key: target.limit_key.clone(),
-            affinity: affinity_to_pb(target.affinity),
-            headers: headers_to_pb(target.headers),
-            parameter: input.clone(),
-            invoke_time: millis,
-            invocation_id_notification_idx: invocation_id.id,
-            name: name.clone(),
-        }, options)?
-        if vm.options.implicit_cancellation is .Enabled { one_way_calls: true, .. } { vm.callees.insert(invocation_id.handle, .None) }
-        invocation_id.handle
-    } })?
+pub fn CoreVm.sys_send(mut vm: CoreVm, target: Target, move input: Vec<u8>, invoke_time: Option<Duration> = .None, name: str = "", options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
+    settle(mut vm, try check_target(target))?
+    let millis: u64 = settle(mut vm, try millis_of(invoke_time ?? Duration.zero(), "send delay"))?
+    let invocation_id: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.OneWayCallCommandMessage {
+        service_name: target.service_name.clone(),
+        handler_name: target.handler_name.clone(),
+        key: target.key.clone() ?? "",
+        idempotency_key: target.idempotency_key.clone(),
+        r#scope: target.r#scope.clone(),
+        limit_key: target.limit_key.clone(),
+        affinity: affinity_to_pb(target.affinity),
+        headers: headers_to_pb(target.headers),
+        parameter: input,
+        invoke_time: millis,
+        invocation_id_notification_idx: invocation_id.id,
+        name: name.clone(),
+    }, options)?
+    follow(mut vm, invocation_id.handle, true)
+    invocation_id.handle
 }
+
+pub fn CoreVm.sys_cancel_invocation(mut vm: CoreVm, target_invocation_id: str) needs { Wire } fails { Error } {
+    issue(mut vm, cancel_of(target_invocation_id))?
+}
+
+/// Waits for the result of another invocation.
+pub fn CoreVm.sys_attach_invocation(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
+    settle(mut vm, try check_attach_target(target))?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.AttachInvocationCommandMessage { target: attach_target_to_pb(target), result_completion_id: result.id })?
+    result.handle
+}
+
+/// The result of another invocation as it is now, `.Void` while it runs.
+pub fn CoreVm.sys_get_invocation_output(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
+    settle(mut vm, try check_attach_target(target))?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.GetInvocationOutputCommandMessage { target: attach_target_to_pb(target), result_completion_id: result.id })?
+    result.handle
+}
+
+// --- Signals, awakeables and promises
 
 /// Creates an awakeable: its id, for others to complete it with, and the handle of its result.
 pub fn CoreVm.sys_awakeable(mut vm: CoreVm) -> AwakeableHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if !handler_runs(vm) { fail unexpected(vm, "awakeable") }
-        let signal: u32 = vm.journal.new_signal_id()
-        AwakeableHandle { id: awakeable_id(vm.start, signal), handle: vm.results.new_handle(.Signal(signal)) }
-    } })?
+    if !handler_runs(vm) { fail refuse(mut vm, "awakeable") }
+    let signal: u32 = vm.journal.new_signal_id()
+    AwakeableHandle { id: awakeable_id(vm.start, signal), handle: vm.results.new_handle(.Signal(signal)) }
+}
+
+pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, move value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
+    issue(mut vm, restate.pb.CompleteAwakeableCommandMessage { awakeable_id: id.clone(), result: result_to_pb(value) }, options)?
 }
 
 /// The handle of the next delivery of a named signal.
 pub fn CoreVm.create_signal_handle(mut vm: CoreVm, name: str) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        if !handler_runs(vm) { fail unexpected(vm, "named awakeable") }
-        vm.results.new_handle(.NamedSignal(name.clone()))
-    } })?
-}
-
-pub fn CoreVm.sys_complete_awakeable(mut vm: CoreVm, id: str, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        issue(mut vm, restate.pb.CompleteAwakeableCommandMessage { awakeable_id: id.clone(), result: result_to_pb(value) }, options)?
-    } })?
+    if !handler_runs(vm) { fail refuse(mut vm, "named awakeable") }
+    vm.results.new_handle(.NamedSignal(name.clone()))
 }
 
 /// Sends a named signal to another invocation.
-pub fn CoreVm.sys_complete_signal(mut vm: CoreVm, target_invocation_id: str, signal_name: str, value: NonEmptyValue) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        issue(mut vm, restate.pb.SendSignalCommandMessage {
-            target_invocation_id: target_invocation_id.clone(), signal_id: .Some(.Name(signal_name.clone())), result: result_to_pb(value),
-        })?
-    } })?
-}
-
-pub fn CoreVm.sys_cancel_invocation(mut vm: CoreVm, target_invocation_id: str) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try send_cancel(mut vm, target_invocation_id) })?
+pub fn CoreVm.sys_complete_signal(mut vm: CoreVm, target_invocation_id: str, signal_name: str, move value: NonEmptyValue) needs { Wire } fails { Error } {
+    issue(mut vm, restate.pb.SendSignalCommandMessage {
+        target_invocation_id: target_invocation_id.clone(), signal_id: .Some(.Name(signal_name.clone())), result: result_to_pb(value),
+    })?
 }
 
 /// The result of the promise, once it is completed.
 pub fn CoreVm.sys_get_promise(mut vm: CoreVm, key: str) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.GetPromiseCommandMessage { key: key.clone(), result_completion_id: result.id })?
-        result.handle
-    } })?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.GetPromiseCommandMessage { key: key.clone(), result_completion_id: result.id })?
+    result.handle
 }
 
 /// The result of the promise as it is now, `.Void` when it isn't completed.
 pub fn CoreVm.sys_peek_promise(mut vm: CoreVm, key: str) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.PeekPromiseCommandMessage { key: key.clone(), result_completion_id: result.id })?
-        result.handle
-    } })?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.PeekPromiseCommandMessage { key: key.clone(), result_completion_id: result.id })?
+    result.handle
 }
 
-pub fn CoreVm.sys_complete_promise(mut vm: CoreVm, key: str, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.CompletePromiseCommandMessage {
-            key: key.clone(), result_completion_id: result.id, completion: result_to_pb(value),
-        }, options)?
-        result.handle
-    } })?
+pub fn CoreVm.sys_complete_promise(mut vm: CoreVm, key: str, move value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) -> NotificationHandle needs { Wire } fails { Error } {
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.CompletePromiseCommandMessage {
+        key: key.clone(), result_completion_id: result.id, completion: result_to_pb(value),
+    }, options)?
+    result.handle
 }
+
+// --- Runs
 
 /// Records a run. Its closure is executed when `do_await` says so, unless the journal holds the
 /// result. Whether it does is known here: the journal arrives before the handler starts, and a
 /// result this attempt proposes comes after its run.
 pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.RunCommandMessage { name: name.clone(), result_completion_id: result.id })?
-        let replayed: bool = vm.results.has_arrived(result.id)
-        if !replayed { vm.runs_to_execute.insert(result.handle, vm.journal.last_command()) }
-        RunHandle { replayed, handle: result.handle }
-    } })?
+    let result: PendingResult = new_result(mut vm)
+    issue(mut vm, restate.pb.RunCommandMessage { name: name.clone(), result_completion_id: result.id })?
+    let replayed: bool = vm.results.has_arrived(result.id)
+    if !replayed { vm.runs.insert(result.id, Run { command: vm.journal.last_command(), stage: .ToExecute }) }
+    RunHandle { replayed, handle: result.handle }
 }
 
 /// Proposes how the closure of a run ended. A retryable failure ends the attempt, until the policy
 /// gives up. Out of processing there is no run to end, and nothing happens.
-pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle, result: RunExitResult, policy: RetryPolicy = .Infinite) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try { if vm.phase is .Processing { propose(mut vm, handle, result, policy)? } } })?
+pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle, move result: RunExitResult, policy: RetryPolicy = .Infinite) needs { Wire } fails { Error } {
+    check_alive(vm)?
+    if vm.phase() != .Processing { return }
+    let proposed = try propose(mut vm, handle, result, policy)
+    settle(mut vm, proposed)?
 }
 
-/// Waits for the result of another invocation.
-pub fn CoreVm.sys_attach_invocation(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        check_attach_target(target)?
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.AttachInvocationCommandMessage { target: attach_target_to_pb(target), result_completion_id: result.id })?
-        result.handle
-    } })?
-}
-
-/// The result of another invocation as it is now, `.Void` while it runs.
-pub fn CoreVm.sys_get_invocation_output(mut vm: CoreVm, target: AttachTarget) -> NotificationHandle needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try {
-        check_attach_target(target)?
-        let result: PendingResult = new_result(mut vm)
-        issue(mut vm, restate.pb.GetInvocationOutputCommandMessage { target: attach_target_to_pb(target), result_completion_id: result.id })?
-        result.handle
-    } })?
-}
+// --- The end
 
 /// Records the result of the invocation. `sys_end` then ends it.
-pub fn CoreVm.sys_write_output(mut vm: CoreVm, value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try { issue(mut vm, restate.pb.OutputCommandMessage { result: result_to_pb(value) }, options)? } })?
+pub fn CoreVm.sys_write_output(mut vm: CoreVm, move value: NonEmptyValue, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
+    issue(mut vm, restate.pb.OutputCommandMessage { result: result_to_pb(value) }, options)?
 }
 
 /// Ends the invocation. Nothing happens when it is over already.
 pub fn CoreVm.sys_end(mut vm: CoreVm) needs { Wire } fails { Error } {
-    during(mut vm, { mut vm => try end(mut vm) })?
+    if vm.phase() == .Closed { return }
+    if vm.phase() == .Processing { return close(mut vm, restate.pb.EndMessage {}) }
+    if vm.phase() == .Replaying && vm.journal.next_recorded() is .Some(recorded) {
+        // The handler ends before the journal does.
+        fail fail_attempt(mut vm, Error.of(.CommandTypeMismatch { index: vm.journal.issued, recorded, issued: .End }))
+    }
+    fail refuse(mut vm, "end invocation")
 }

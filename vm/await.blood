@@ -1,0 +1,81 @@
+/// Awaiting: what the SDK has to do until the handler can go on.
+namespace restate;
+
+/// What the SDK should do about the future the handler awaits.
+priv fn next_step(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
+    if first_ephemeral_ready(vm) is .Some(id) { return .EphemeralNotificationReady(id) }
+    if vm.options.implicit_cancellation is .Disabled { return progress(mut vm, future)? }
+
+    // A cancellation has to wake us too. A future of nothing never completes: it is left out.
+    let cancellation: UnresolvedFuture = .Single(CANCEL_HANDLE)
+    let awaits_nothing: bool = future is .Combined { combinator: .FirstCompleted, children } && children.is_empty()
+    let either: UnresolvedFuture = UnresolvedFuture.first_completed(if awaits_nothing { [cancellation] } else { [future.clone(), cancellation] })
+    let response: AwaitResponse = progress(mut vm, either)?
+    if response == .AnyCompleted && vm.results.is_ready(CANCEL_HANDLE) { cancel_callees(mut vm)? } else { response }
+}
+
+priv fn first_ephemeral_ready(vm: CoreVm) -> Option<EphemeralId> {
+    let first: Option<EphemeralId> = .None
+    if vm.phase() == .Processing { vm.ephemeral.for_each { id, result => if first.is_none() && result.is_some() { first = .Some(id) } } }
+    first
+}
+
+/// Awaits, whatever becomes of a cancellation: looks at what arrived, and when it isn't enough finds
+/// the SDK something to do meanwhile. With nothing to do and nothing to come, the invocation suspends.
+priv fn progress(mut vm: CoreVm, future: UnresolvedFuture) -> AwaitResponse needs { Wire } fails { Error } {
+    if !handler_runs(vm) { fail unexpected(vm, "await") }
+    let .Some(remaining) = vm.results.look_for(future) else { return .AnyCompleted }
+    if vm.phase() == .Replaying { fail not_replayable(vm, remaining) }
+
+    let awaited: Vec<NotificationHandle> = remaining.handles()
+    if start_first_run(mut vm, awaited) is .Some(run) { return .ExecuteRun(run) }
+    let waiting_run_proposal: bool = awaited.any { handle => run_of(vm, handle) is .Some(run) && run.stage is .Executing }
+
+    if vm.input_closed {
+        // Its result will never come. Suspending wouldn't help: the command isn't recorded, and
+        // the code that waits for it would hang.
+        if !vm.ephemeral.is_empty() { fail Error.of(.InputClosedWhileWaitingEphemeral) }
+        // Not the time to suspend yet.
+        if waiting_run_proposal { return .WaitingExternalProgress { waiting_input: false, waiting_run_proposal } }
+        let awaiting_on: restate.pb.Future = vm.results.to_message(remaining)
+        close(mut vm, restate.pb.SuspensionMessage { awaiting_on: .Some(awaiting_on) })
+        fail Error.of(.Suspended)
+    }
+
+    // While runs execute, or their acks are on the way, the runtime shouldn't suspend us: the work
+    // would be lost, or done for nothing.
+    let useful_work: bool = is_any_run_executing(vm) || ends_with_acks(vm, remaining)
+    let tell: bool = match vm.options.awaiting_on_policy {
+        .SendAlways => true,
+        .DontSendWhenExecutingRun => !useful_work,
+        .DontSend => false,
+    }
+    // An empty future waits for ephemeral commands only, which get their answer anyway.
+    if tell && !awaited.is_empty() {
+        send(vm, restate.pb.AwaitingOnMessage { awaiting_on: .Some(vm.results.to_message(remaining)), executing_side_effects: useful_work })
+    }
+    .WaitingExternalProgress { waiting_input: true, waiting_run_proposal }
+}
+
+/// The error of an await in replay that the journal doesn't complete: the code changed.
+///
+/// 1. replaying ends with the last recorded command, so at least one more is recorded;
+/// 2. the attempt that recorded it got past this await, with the results that are in the journal;
+/// 3. those results don't complete the future: that attempt didn't have this await.
+priv fn not_replayable(vm: CoreVm, remaining: UnresolvedFuture) -> Error {
+    let awaited: std.BTreeMap<NotificationId, str> = std.BTreeMap.new()
+    let related: Option<CommandMetadata> = .None
+    for handle in remaining.handles() {
+        let .Some(id) = vm.results.ids.get_cloned(handle) else { continue }
+        let what: str = match id {
+            .Completion(n) => if vm.runs.get_view(n) is .Some(run) { related = .Some(run.command.clone()); "${run.command}" } else { "completion id $n" },
+            .NamedSignal(name) => "Named signal: $name",
+            .Signal(n) => "Awakeable ${awakeable_id(vm.start, n)}",
+            .Cancel => "Cancellation",
+        }
+        awaited.insert(id, what)
+    }
+    let error: Error = Error.of(.AwaitNotReplayable { awaited: awaited.entries_cloned().map { entry => entry.1.clone() } })
+    error.related_command = related
+    error
+}

@@ -17,10 +17,77 @@ priv fn close_group(mut vm: RecoveryVm, event: str) -> Group fails { Fault } ens
     std.mem.replace(mut vm.group, Group {})
 }
 
-/// Writes the action, or keeps it in the open group.
-priv fn perform<M: Message + Groupable>(mut vm: RecoveryVm, move action: M) needs { restate.Wire } {
-    if !vm.in_group { return send(action) }
-    vm.group.actions.push(restate.pb.recovery.AtomicGroupActionMessage_Action { action: .Some(Groupable.into_group(action)) })
+/// An action that is allowed, and has its ids. It has to be written, or a result would be awaited
+/// that nobody was asked for: the compiler sees to that.
+priv linear struct Allowed {
+    /// The ids its message repeats, 0 for none.
+    priv result_id: u32,
+    priv parent_span_id: u32,
+    priv handle: Option<restate.NotificationHandle>,
+}
+
+/// What an action requires, besides a handler that runs.
+priv enum Requires {
+    Nothing
+    /// The invocation of an object, if the state is one's.
+    StateOf(StateScope)
+    /// No problem with what user code gave.
+    Valid(Option<str>)
+}
+
+/// Lets through an action that an atomic group can hold.
+priv fn allow(mut vm: RecoveryVm, event: str, condition: Requires, options: ActionOptions, expected: Option<Expected>) -> Allowed needs { restate.Wire } fails { restate.Error } {
+    let allowed = try allow_action(mut vm, event, false, condition, options, expected)
+    settle(mut vm, allowed)?
+}
+
+/// Lets through an action that no group can hold: it is about its result, which would wait for the
+/// group.
+priv fn allow_alone(mut vm: RecoveryVm, event: str, condition: Requires, options: ActionOptions, expected: Expected) -> Allowed needs { restate.Wire } fails { restate.Error } {
+    let allowed = try allow_action(mut vm, event, true, condition, options, .Some(expected))
+    settle(mut vm, allowed)?
+}
+
+/// Nothing is given out before everything was checked: a problem with what user code gave leaves the
+/// attempt as it was.
+priv fn allow_action(mut vm: RecoveryVm, event: str, alone: bool, condition: Requires, options: ActionOptions, expected: Option<Expected>) -> Allowed fails { Fault } {
+    check_action(vm, event, alone, condition)?
+    let parent_span_id: u32 = parent_of(vm, options)?
+    let result: Option<Awaited> = new_optional_result(mut vm, expected)?
+    Allowed { result_id: id_of(result), parent_span_id, handle: handle_of(result) }
+}
+
+priv fn check_action(vm: RecoveryVm, event: str, alone: bool, condition: Requires) fails { Fault } {
+    if alone { check_outside_group(vm, event)? } else { check_running(vm, event)? }
+    match condition {
+        .StateOf(state_scope) => if state_scope.is_object() && vm.start.key.is_empty() { fail .ObjectStateWithoutKey },
+        .Valid(.Some(why)) => fail .InvalidInput(why.clone()),
+        .Nothing | .Valid(.None) => {},
+    }
+}
+
+/// Writes the action, or keeps it in the open group. Gives back the handle of its result.
+priv fn perform<M: Message + Groupable>(mut vm: RecoveryVm, move action: M, move allowed: Allowed) -> Option<restate.NotificationHandle> needs { restate.Wire } {
+    if vm.in_group {
+        vm.group.actions.push(restate.pb.recovery.AtomicGroupActionMessage_Action { action: .Some(Groupable.into_group(action)) })
+    } else { send(action) }
+    let Allowed { handle, .. } = move allowed
+    handle
+}
+
+/// Writes an action that is about its result.
+priv fn send_for_result<M: Message>(action: M, move allowed: Allowed) -> restate.NotificationHandle needs { restate.Wire } {
+    send(action)
+    let Allowed { handle, .. } = move allowed
+    wanted(handle)
+}
+
+/// A read whose result the attempt knows already: nothing is written.
+priv fn answer(mut vm: RecoveryVm, event: str, state_scope: StateScope, options: ActionOptions, move value: restate.Value) -> restate.NotificationHandle needs { restate.Wire } fails { restate.Error } {
+    let checked = try { check_action(vm, event, true, .StateOf(state_scope))?; parent_of(vm, options)? }
+    let _ = settle(mut vm, checked)?
+    let handle = try vm.results.resolved(value)
+    settle(mut vm, handle)?
 }
 
 /// Follows a change of the state: now, or once the group is sent.
@@ -29,17 +96,17 @@ priv fn change_state(mut vm: RecoveryVm, state_scope: StateScope, move change: S
     vm.state.apply(state_scope, change, vm.options.keep_written_values_up_to)
 }
 
-/// A result id with its handle. A group awaits its results only once it is sent.
-priv fn new_result(mut vm: RecoveryVm, expected: Expected) -> Awaited fails { Fault } {
-    let awaited = Awaited { result_id: vm.ids.new_result()?, handle: vm.results.new_handle()?, expected }
+/// A result id with its handle, if a result is expected. A group awaits its results only once it is
+/// sent.
+priv fn new_optional_result(mut vm: RecoveryVm, expected: Option<Expected>) -> Option<Awaited> fails { Fault } {
+    let .Some(variants) = expected else { return .None }
+    let awaited = Awaited { result_id: vm.ids.new_result()?, handle: vm.results.new_handle()?, expected: variants }
     if vm.in_group { vm.group.awaited.push(awaited) } else { vm.results.expect(awaited) }
-    awaited
+    .Some(awaited)
 }
 
-/// The same for a result the caller may not want.
-priv fn new_optional_result(mut vm: RecoveryVm, wanted: bool, expected: Expected) -> Option<Awaited> fails { Fault } {
-    if wanted { .Some(new_result(mut vm, expected)?) } else { .None }
-}
+/// What an action expects whose result says only that it was applied, if the caller wants to know.
+priv fn applied(want_result: bool) -> Option<Expected> { if want_result { .Some(.Void) } else { .None } }
 
 /// The id on the wire, 0 for none.
 priv fn id_of(awaited: Option<Awaited>) -> u32 { if awaited is .Some(a) { a.result_id } else { 0 } }
@@ -50,9 +117,6 @@ priv fn handle_of(awaited: Option<Awaited>) -> Option<restate.NotificationHandle
 priv fn wanted(handle: Option<restate.NotificationHandle>) -> restate.NotificationHandle requires handle.is_some() {
     handle ?? restate.CANCEL_HANDLE
 }
-
-/// The handle of a result the VM knows by itself.
-priv fn return_known(mut vm: RecoveryVm, move value: restate.Value) -> restate.NotificationHandle fails { Fault } { vm.results.resolved(value)? }
 
 /// The id of the span the action is inside of, 0 for none.
 priv fn parent_of(vm: RecoveryVm, options: ActionOptions) -> u32 fails { Fault } {
@@ -65,32 +129,25 @@ priv fn record_of(options: ActionOptions) -> restate.pb.recovery.RecordLevel {
     match options.record { .Default => .RecordDefault, .Nothing => .RecordNone, .Summary => .RecordSummary, .Full => .RecordFull }
 }
 
-priv fn check_has_object(vm: RecoveryVm, state_scope: StateScope) fails { Fault } {
-    if state_scope.is_object() && vm.start.key.is_empty() { fail .ObjectStateWithoutKey }
-}
-
-priv fn check_valid(problem: Option<str>) fails { Fault } { if problem is .Some(why) { fail .InvalidInput(why.clone()) } }
-
-/// A call whose own result may not be wanted. That of the invocation id always comes, and first.
-@derive(Copy)
-priv struct CallResults { priv invocation_id: Awaited, priv result: Option<Awaited> }
-
-priv fn make_call(mut vm: RecoveryVm, target: restate.Target, input: Vec<u8>, invoke_at: Option<restate.Duration>, options: ActionOptions, want_result: bool) -> CallResults needs { restate.Wire } fails { Fault } {
-    check_running(vm, "CmdCall")?
-    check_valid(problem_with_target(target))?
+/// Gives back the handle of the invocation id, which always comes, and that of the result, if it is
+/// wanted.
+priv fn make_call(
+    mut vm: RecoveryVm, target: restate.Target, move input: Vec<u8>, invoke_at: Option<restate.Duration>, options: ActionOptions, want_result: bool,
+) -> (restate.NotificationHandle, Option<restate.NotificationHandle>) needs { restate.Wire } fails { Fault } {
+    check_action(vm, "CmdCall", false, .Valid(problem_with_target(target)))?
     let invoke_time: u64 = (invoke_at ?? restate.Duration.zero()).to_millis() ?? fail .InvokeTimeOutOfBounds
     let parent_span_id: u32 = parent_of(vm, options)?
-    let invocation_id: Awaited = new_result(mut vm, .InvocationId)?
-    let result: Option<Awaited> = new_optional_result(mut vm, want_result, .ValueOrFailure)?
-    perform(mut vm, restate.pb.recovery.CallActionMessage {
+    let invocation_id: Option<Awaited> = new_optional_result(mut vm, .Some(.InvocationId))?
+    let result: Option<Awaited> = new_optional_result(mut vm, if want_result { .Some(.ValueOrFailure) } else { .None })?
+    let _ = perform(mut vm, restate.pb.recovery.CallActionMessage {
         service_name: target.service_name.clone(), handler_name: target.handler_name.clone(), key: target.key.clone() ?? "",
-        parameter: .Some(restate.pb.recovery.Value { content: input.clone() }),
+        parameter: .Some(restate.pb.recovery.Value { content: input }),
         headers: target.headers.map { h => restate.pb.recovery.Header { key: h.key.clone(), value: h.value.clone() } },
         idempotency_key: target.idempotency_key.clone(), r#scope: target.r#scope.clone(), limit_key: target.limit_key.clone(),
-        invoke_time, invocation_id_result_id: invocation_id.result_id,
+        invoke_time, invocation_id_result_id: id_of(invocation_id),
         result_id: id_of(result), name: options.name.clone(), parent_span_id, record: record_of(options),
-    })
-    CallResults { invocation_id, result }
+    }, Allowed { result_id: id_of(result), parent_span_id, handle: .None })
+    (wanted(handle_of(invocation_id)), handle_of(result))
 }
 
 priv fn attach_target_to_pb(target: restate.AttachTarget) -> restate.pb.recovery.AttachInvocationActionMessage_Target {

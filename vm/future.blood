@@ -88,18 +88,23 @@ pub enum Outcome { Succeeded, Failed }
 
 pub fn Value.outcome(value: Value) -> Outcome { if value is .Failure(_) { .Failed } else { .Succeeded } }
 
-/// Whether one child that ends so decides the combination by itself, whatever the others do.
-priv fn is_decided_by(combinator: Combinator, outcome: Outcome) -> bool {
+/// How something ended, and with which delivery.
+@derive(Copy, Eq, Show)
+pub struct Ending { pub at: u64, pub outcome: Outcome }
+
+/// How the combination ends when one child ends so, whatever the others do. A race that is won is a
+/// success, whoever won it.
+priv fn decided_by(combinator: Combinator, outcome: Outcome) -> Option<Outcome> {
     match combinator {
-        .FirstCompleted | .Unknown => true,
-        .AllCompleted => false,
-        .FirstSucceededOrAllFailed => outcome == .Succeeded,
-        .AllSucceededOrFirstFailed => outcome == .Failed,
+        .FirstCompleted | .Unknown => .Some(.Succeeded),
+        .AllCompleted => .None,
+        .FirstSucceededOrAllFailed => if outcome == .Succeeded { .Some(.Succeeded) } else { .None },
+        .AllSucceededOrFirstFailed => if outcome == .Failed { .Some(.Failed) } else { .None },
     }
 }
 
-/// How the combination ends when all its children did and none decided. A race never does: only
-/// one without children gets here.
+/// How it ends when all its children did and none decided. A race never does: only one without
+/// children gets here.
 priv fn undecided(combinator: Combinator) -> Option<Outcome> {
     match combinator {
         .FirstCompleted | .Unknown => .None,
@@ -108,34 +113,25 @@ priv fn undecided(combinator: Combinator) -> Option<Outcome> {
     }
 }
 
-/// What the deliveries there are make of a future.
-@derive(Copy, Eq, Show)
-pub enum Outlook {
-    Waits
-    /// With the delivery `at`.
-    Completes { at: u64, outcome: Outcome }
-    /// Some part is decided with the delivery `at`: enough for the SDK to act.
-    Interrupts { at: u64 }
-}
-
-pub fn Results.outlook(results: Results, future: UnresolvedFuture) -> Outlook {
-    match future {
-        .Single(handle) => match results.arrival(handle) { .Some((at, outcome)) => .Completes { at, outcome }, .None => .Waits },
-        .Combined { combinator, children } => {
-            let interrupted: Option<u64> = .None
-            let last: u64 = results.seen
-            let all: bool = true
-            for child in children {
-                match results.outlook(child) {
-                    .Waits => all = false,
-                    .Completes { at, outcome } if !is_decided_by(combinator, outcome) => last = later(last, at),
-                    .Completes { at, .. } | .Interrupts { at } => if at < (interrupted ?? at + 1) { interrupted = .Some(at) },
-                }
-            }
-            if interrupted is .Some(at) { return .Interrupts { at } }
-            if all && undecided(combinator) is .Some(outcome) { .Completes { at: last, outcome } } else { .Waits }
-        },
+/// How the future ends, given how its handles do. `wakes` comes down to the first delivery with
+/// which one child decides any part of it: enough for the SDK to act.
+pub fn UnresolvedFuture.ending(future: UnresolvedFuture, mut wakes: Option<u64>, arrival: NotificationHandle -> Option<Ending>) -> Option<Ending> {
+    let .Combined { combinator, children } = future else { return if future is .Single(handle) { arrival(handle) } else { .None } }
+    let decided: Option<Ending> = .None
+    let last: u64 = 0
+    let all: bool = true
+    for child in children {
+        let .Some(ended) = child.ending(mut wakes, arrival) else { all = false; continue }
+        last = later(last, ended.at)
+        if decided_by(combinator, ended.outcome) is .Some(outcome) && ended.at < (decided ?? Ending { at: ended.at + 1, outcome }).at {
+            decided = .Some(Ending { at: ended.at, outcome })
+        }
     }
+    if decided is .Some(ending) {
+        if ending.at < (wakes ?? ending.at + 1) { wakes = .Some(ending.at) }
+        return decided
+    }
+    if all && undecided(combinator) is .Some(outcome) { .Some(Ending { at: last, outcome }) } else { .None }
 }
 
 /// The tree without what completed, once everything was looked at; `.None` when that is all of it.
@@ -147,28 +143,6 @@ pub fn Results.remaining(results: Results, future: UnresolvedFuture) -> Option<U
             for child in children { if results.remaining(child) is .Some(rest) { kept.push(rest.clone()) } }
             if kept.is_empty() && undecided(combinator).is_some() { return .None }
             .Some(.Combined { combinator, children: kept })
-        },
-    }
-}
-
-/// How the future ends if every run proposed gets its ack and nothing else comes. When acks arrive
-/// isn't deterministic: this must never decide what user code sees, only what the runtime is told.
-pub fn Results.after_acks(results: Results, future: UnresolvedFuture) -> Option<Outcome> {
-    match future {
-        .Single(handle) => {
-            let .Some(.Completion(id)) = results.ids.get_view(handle) else { return .None }
-            let .Some(value) = results.unacked.get_view(id) else { return .None }
-            .Some(value.outcome())
-        },
-        .Combined { combinator, children } => {
-            let all: bool = true
-            for child in children {
-                let .Some(outcome) = results.after_acks(child) else { all = false; continue }
-                if !is_decided_by(combinator, outcome) { continue }
-                // A race that is won is a success, whoever won it.
-                return .Some(match combinator { .FirstCompleted | .Unknown => .Succeeded, _ => outcome })
-            }
-            if all { undecided(combinator) } else { .None }
         },
     }
 }

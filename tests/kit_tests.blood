@@ -94,3 +94,27 @@ test "an ack for a run nobody proposed fails the attempt" {
         assert vm.state() == .Closed
     }
 }
+
+/// Random attempts found these two; they are too rare to be in the corpus.
+test "ending before the journal arrived isn't a mismatch with what did" {
+    provide { Tape } {
+        let vm = new_vm()?
+        from_runtime(mut vm, start_message(2))
+        from_runtime(mut vm, input_command("my-data"))
+        let ended = try vm.sys_end()
+        assert ended is .Err(error) && error.code == 571
+    }
+}
+
+test "what the attempt knows stands, whatever the runtime sends" {
+    provide { Tape } {
+        let vm = processing_vm()?
+        vm.sys_state_set("key", [7])?
+        // A completion of a command that wasn't issued yet.
+        from_runtime(mut vm, restate.pb.GetLazyStateCompletionNotificationMessage {
+            completion_id: 1, result: .Some(.Value(restate.pb.Value { content: [8] })),
+        })
+        let read: NotificationHandle = vm.sys_state_get("key")?
+        assert vm.take_notification(read)? == .Some(.Success([7]))
+    }
+}

@@ -16,8 +16,6 @@ pub struct Results {
     priv seen: u64 = 0,
     /// The deliveries nobody took, in order. No list is empty.
     priv deliveries: std.BTreeMap<NotificationId, Vec<Delivery>> = std.BTreeMap.new(),
-    /// The results of the runs proposed in this attempt, until the runtime acks that it stored them.
-    priv unacked: std.BTreeMap<u32, Value> = std.BTreeMap.new(),
     priv ids: std.BTreeMap<NotificationHandle, NotificationId> = std.BTreeMap.new(),
     /// The first ones are reserved for signals built into the protocol.
     priv next_handle: u32 = 17,
@@ -40,29 +38,15 @@ pub fn Results.new_handle(mut results: Results, move id: NotificationId) -> Noti
 /// Takes a delivery of the runtime: the last one in the journal so far.
 pub fn Results.deliver(mut results: Results, move id: NotificationId, move value: Value) {
     results.arrived += 1
-    add(mut results, id, results.arrived, value)
-}
-
-/// Adds a result the VM knows by itself: it is there at once.
-pub fn Results.resolve(mut results: Results, completion_id: u32, move value: Value) {
-    add(mut results, .Completion(completion_id), results.seen, value)
-}
-
-priv fn add(mut results: Results, move id: NotificationId, at: u64, move value: Value) {
     let deliveries: Vec<Delivery> = results.deliveries.remove(id) ?? []
     // Of a completion the first counts: with it the awaits were resolved.
-    if deliveries.is_empty() || !(id is .Completion(_)) { deliveries.push(Delivery { at, value }) }
+    if deliveries.is_empty() || !(id is .Completion(_)) { deliveries.push(Delivery { at: results.arrived, value }) }
     results.deliveries.insert(id, deliveries)
 }
 
-/// Keeps the result of a run until the runtime acks it.
-pub fn Results.hold_until_acked(mut results: Results, completion_id: u32, move value: Value) {
-    results.unacked.insert(completion_id, value)
-}
-
-pub fn Results.ack(mut results: Results, completion_id: u32) fails { Fault } {
-    let .Some(value) = results.unacked.remove(completion_id) else { fail .UnknownRunAck(completion_id) }
-    results.deliver(.Completion(completion_id), value)
+/// Adds a result the VM knows by itself: it is there at once, whatever the runtime sends.
+pub fn Results.resolve(mut results: Results, completion_id: u32, move value: Value) {
+    results.deliveries.insert(.Completion(completion_id), [Delivery { at: results.seen, value }])
 }
 
 /// Whether there is a result for the completion, seen or not. How many there are isn't
@@ -85,9 +69,9 @@ priv fn next_for(results: Results, handle: NotificationHandle) -> Option<view De
 }
 
 /// When there is something for the handle, counting from what was seen, and how it ended.
-pub fn Results.arrival(results: Results, handle: NotificationHandle) -> Option<(u64, Outcome)> {
+pub fn Results.arrival(results: Results, handle: NotificationHandle) -> Option<Ending> {
     let .Some(next) = next_for(results, handle) else { return .None }
-    .Some((later(next.at, results.seen), next.value.outcome()))
+    .Some(Ending { at: later(next.at, results.seen), outcome: next.value.outcome() })
 }
 
 priv fn later(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
@@ -119,10 +103,11 @@ pub fn Results.take(mut results: Results, handle: NotificationHandle) -> Option<
 pub fn Results.look_for(mut results: Results, future: UnresolvedFuture) -> Option<UnresolvedFuture>
     ensures { _ => results.seen <= results.arrived }
 {
-    match results.outlook(future) {
-        .Completes { at, .. } | .Interrupts { at } => { results.seen = at; .None },
-        .Waits => { results.seen = results.arrived; results.remaining(future) },
-    }
+    let wakes: Option<u64> = .None
+    let ends: Option<Ending> = future.ending(mut wakes, { handle => results.arrival(handle) })
+    if ends is .Some(ending) && wakes.is_none() { wakes = .Some(ending.at) }
+    results.seen = later(results.seen, wakes ?? results.arrived)
+    if wakes.is_some() { .None } else { results.remaining(future) }
 }
 
 /// The future as the runtime is told about it, with ids in place of handles.

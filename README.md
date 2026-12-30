@@ -9,9 +9,14 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 - **Effects.** Writing to the runtime is `needs { restate.Wire }`. Replaying the journal and reading
   the input don't declare it, so the compiler proves that they write nothing.
-- **Phases.** Where an attempt is, is one enum, and every operation goes through one guard, `during`, that
-  ends the attempt with the first error (`vm/attempt.blood`, `recovery/attempt.blood`). What only one
-  phase may do says so: sending is `requires vm.phase is .Processing`.
+- **One log.** Replaying isn't a mode but a place in the journal: a command is compared where the journal
+  has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and sending
+  is `requires vm.phase() == .Processing`.
+- **Layers.** `journal`, `results`, `future` and `state` are data without effects. Runs, cancellation and
+  awaiting decide on top of them. The API says which command each operation is, line by line, and a failure
+  has one way out, `settle`, which ends the attempt.
+- **Obligations.** An action of the recovery VM that was given its ids is `linear`: code that doesn't
+  write it doesn't compile (`recovery/actions.blood`).
 - **Awaiting.** What a future waits for is worked out by one function without effects, in one pass
   (`vm/future.blood`), and compared with what the combinators mean over every small tree and order.
 - **Faults.** Everything the VM can fail with is one closed enum, with its code and text in one place

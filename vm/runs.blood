@@ -1,0 +1,96 @@
+/// The life of a run, whose result the SDK makes:
+///
+///     ToExecute -> Executing -> Proposed -> in the journal
+///
+/// A run whose result is in the journal isn't here: its handle is like any other.
+namespace restate;
+
+priv struct Run { priv command: CommandMetadata, priv stage: Stage }
+
+priv enum Stage {
+    ToExecute
+    /// The SDK executes its closure.
+    Executing
+    /// The runtime was sent its result, and sends back only that it stored it: the result waits here.
+    Proposed(Value)
+}
+
+priv fn run_of(vm: CoreVm, handle: NotificationHandle) -> Option<view Run> {
+    if vm.results.ids.get_view(handle) is .Some(.Completion(id)) { vm.runs.get_view(id) } else { .None }
+}
+
+/// Picks the first of the awaited runs that isn't executing yet, for the SDK to execute.
+priv fn start_first_run(mut vm: CoreVm, awaited: Vec<NotificationHandle>) -> Option<NotificationHandle> {
+    let first: Option<NotificationHandle> = .None
+    for handle in awaited {
+        if run_of(vm, handle) is .Some(run) && run.stage is .ToExecute && (first ?? handle) >= handle { first = .Some(handle) }
+    }
+    let .Some(handle) = first else { return .None }
+    if vm.results.ids.get_cloned(handle) is .Some(.Completion(id)) && vm.runs.remove(id) is .Some(run) {
+        vm.runs.insert(id, Run { stage: .Executing, command: run.command.clone() })
+    }
+    first
+}
+
+priv fn is_any_run_executing(vm: CoreVm) -> bool {
+    let found: bool = false
+    vm.runs.for_each { _id, run => if run.stage is .Executing { found = true } }
+    found
+}
+
+/// Whether the future ends if every run proposed gets its ack and nothing else comes. When acks
+/// arrive isn't deterministic: this must never decide what user code sees, only what the runtime
+/// is told.
+priv fn ends_with_acks(vm: CoreVm, future: UnresolvedFuture) -> bool {
+    let wakes: Option<u64> = .None
+    future.ending(mut wakes, { handle =>
+        if run_of(vm, handle) is .Some(run) && run.stage is .Proposed(value) { .Some(Ending { at: 0, outcome: value.outcome() }) } else { .None }
+    }).is_some()
+}
+
+/// Proposes the result of a run to the runtime, or fails the attempt for the runtime to retry it.
+priv fn propose(mut vm: CoreVm, handle: NotificationHandle, move result: RunExitResult, policy: RetryPolicy) needs { Wire } fails { Error } requires vm.phase() == .Processing {
+    let .Some(.Completion(id)) = vm.results.ids.get_cloned(handle) else { fail Error.of(.UnknownRun(handle.raw)) }
+    let .Some(run) = vm.runs.remove(id) else { fail Error.of(.UnknownRun(handle.raw)) }
+    if run.stage is .Proposed(_) { fail Error.of(.UnknownRun(handle.raw)) }
+    let value: NonEmptyValue = match move result {
+        .Success(bytes) => .Success(bytes),
+        .TerminalFailure(failure) => .Failure(failure),
+        .RetryableFailure { attempt_duration, error } => .Failure(give_up(vm, run.command, attempt_duration, error, policy)?),
+    }
+    let kept: Value = match value { .Success(bytes) => .Success(bytes.clone()), .Failure(failure) => .Failure(failure.clone()) }
+    Wire.send(frame_requesting_ack(restate.pb.ProposeRunCompletionMessage { result_completion_id: id, result: result_to_pb(value) }).view_of())
+    vm.runs.insert(id, Run { stage: .Proposed(kept), command: run.command.clone() })
+}
+
+/// The runtime stored the result: from here on it is one like any other.
+priv fn ack(mut vm: CoreVm, id: u32) fails { Fault } {
+    let .Some(Run { stage: .Proposed(value), .. }) = vm.runs.remove(id) else { fail .UnknownRunAck(id) }
+    vm.results.deliver(.Completion(id), value.clone())
+}
+
+/// The terminal failure a run ends with once its policy gives up. Fails when it doesn't, with the
+/// error that has the runtime try again.
+priv fn give_up(vm: CoreVm, command: CommandMetadata, attempt_duration: Duration, error: Error, policy: RetryPolicy) -> TerminalFailure fails { Error } {
+    let before: EntryRetryInfo = earlier_tries(vm)
+    let next: NextRetry = policy.next_retry(EntryRetryInfo {
+        retry_count: before.retry_count.saturating_add(1),
+        retry_loop_duration: before.retry_loop_duration.saturating_add(attempt_duration),
+    })
+    let again: Error = error.clone().about(command.clone())
+    match next {
+        .Retry(delay) => again.next_retry_delay = delay,
+        .Pause => again.behavior = .Pause,
+        .FailAsTerminal => return TerminalFailure { code: error.code, message: error.message.clone(), metadata: error.metadata.clone() },
+    }
+    fail again
+}
+
+/// How often the run was tried in earlier attempts. What the runtime counts since the last stored
+/// entry is about the command at the end of the journal, and about no other.
+priv fn earlier_tries(vm: CoreVm) -> EntryRetryInfo {
+    let retry_count: u32 = vm.start.retry_count_since_last_stored_entry
+    // Before the first retry, the time passed says how long the invocation waited to start.
+    if !vm.journal.is_at_end_of_recorded() || retry_count == 0 { return EntryRetryInfo {} }
+    EntryRetryInfo { retry_count, retry_loop_duration: Duration.from_millis(vm.start.duration_since_last_stored_entry) }
+}

@@ -15,6 +15,9 @@ pub struct Journal {
     priv next_signal: u32 = 17,
 }
 
+/// Whether there is more to replay. The input always is recorded: every handler starts in replay.
+pub fn Journal.is_replaying(journal: Journal) -> bool { journal.issued == 0 || journal.issued.to_u64() < journal.recorded.len() }
+
 /// Moves on to the next command.
 pub fn Journal.advance(mut journal: Journal, ty: MessageType, move name: str) requires ty.is_command() {
     journal.last = CommandMetadata { index: journal.issued, ty, name: if name.is_empty() { .None } else { .Some(name) } }
@@ -26,11 +29,16 @@ pub fn Journal.next_recorded(journal: Journal) -> Option<MessageType> {
     if journal.issued.to_u64() < journal.recorded.len() { .Some(journal.recorded[journal.issued.to_u64()].header.ty) } else { .None }
 }
 
-/// Takes the recorded command in the place of the last one issued.
-pub fn Journal.take_recorded(mut journal: Journal) -> Option<RawMessage<MessageType>> requires journal.issued > 0 {
-    let at: u64 = journal.last.index.to_u64()
-    if at >= journal.recorded.len() { return .None }
-    .Some(RawMessage { header: journal.recorded[at].header, payload: std.mem.take(mut journal.recorded[at].payload) })
+/// Takes the command recorded in the place of the last one issued, which it must repeat.
+pub fn Journal.take_repeated<M: Message + Command>(mut journal: Journal, issued: M, ignore_payload: bool) -> M fails { Fault } requires journal.issued > 0 {
+    let index: u32 = journal.last.index
+    if index.to_u64() >= journal.recorded.len() { fail .JournalExhausted { expected: journal.last.ty } }
+    let recorded: M = journal.recorded[index.to_u64()].decode_to<M>(index)?
+    let difference = Difference { ignore_payload }
+    Command.compare(recorded, issued, mut difference)
+    if difference.found { fail .CommandMismatch { index, ty: journal.last.ty, diff: difference.text.clone() } }
+    journal.recorded[index.to_u64()].payload = []
+    recorded
 }
 
 /// Whether the last command issued is the last of the earlier attempts: this one added nothing yet.

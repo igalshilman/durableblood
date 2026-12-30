@@ -1,49 +1,37 @@
-/// Issuing commands: replay compares each with the journal, processing sends it.
+/// Issuing commands. The journal is one log, and an attempt goes along it: where the log has a
+/// command, the handler's has to be the same, and after its end the handler's is added.
 namespace restate;
 
-/// Issues a command, and gives back the one in the journal. An error is about this command.
-priv fn record<M: Message + Command>(mut vm: CoreVm, move command: M, options: PayloadOptions = PayloadOptions {}) -> M needs { Wire } fails { Error } {
-    if vm.phase is .Processing {
-        advance_to(mut vm, command)
-        send(vm, command)
-        return command
-    }
-    replay_only(mut vm, command, options)?
+/// Puts a command in its place in the journal.
+priv fn issue<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
+    let _ = issue_known(mut vm, command, options)?
 }
 
-/// Issues a command that says all there is to know.
-priv fn issue<M: Message + Command>(mut vm: CoreVm, move command: M, options: PayloadOptions = PayloadOptions {}) needs { Wire } fails { Error } {
-    let _ = record(mut vm, command, options)?
+/// The same for a command that holds its result: what counts is the one an earlier attempt recorded,
+/// which this gives back if there is.
+priv fn issue_known<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions = PayloadOptions {}) -> Option<M> needs { Wire } fails { Error } {
+    let recorded = try place(mut vm, command, options)
+    settle(mut vm, recorded)?
 }
 
-priv fn advance_to<M: Message + Command>(mut vm: CoreVm, command: M) { vm.journal.advance(type_of(command), Command.name(command)) }
-
-/// Issues a command where it can only be a recorded one. This can't write: it doesn't declare
-/// `Wire`.
-priv fn replay_only<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions = PayloadOptions {}) -> M fails { Error } {
-    advance_to(mut vm, command)
-    replay(mut vm, command, !vm.options.check_payloads || options.unstable_serialization) catch { fault => fail about_last(vm, fault) }
+priv fn place<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions) -> Option<M> needs { Wire } fails { Error } {
+    if vm.phase() != .Processing { return .Some(repeat(mut vm, command, options)?) }
+    vm.journal.advance(type_of(command), Command.name(command))
+    send(vm, command)
+    .None
 }
 
-/// Takes the next recorded command, which must be the one the handler issues. With the last one the
-/// replay is over.
-priv fn replay<M: Message + Command>(mut vm: CoreVm, issued: M, ignore_payload: bool) -> M fails { Fault } {
-    let ty: MessageType = type_of(issued)
-    if !(vm.phase is .Replaying) { fail unexpected_fault(vm, "$ty") }
-    let .Some(raw) = vm.journal.take_recorded() else { fail .JournalExhausted { expected: ty } }
-    let index: u32 = vm.journal.last.index
-    let recorded: M = raw.decode_to<M>(index)?
-    let difference = Difference { ignore_payload }
-    Command.compare(recorded, issued, mut difference)
-    if difference.found { fail .CommandMismatch { index, ty, diff: difference.text.clone() } }
-    if vm.journal.next_recorded().is_none() { vm.phase = .Processing }
-    recorded
+/// Puts a command where only a recorded one can be. This can't write: it doesn't declare `Wire`.
+priv fn repeat<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions) -> M fails { Error } {
+    check_alive(vm)?
+    let is_replaying: bool = vm.phase() == .Replaying
+    vm.journal.advance(type_of(command), Command.name(command))
+    if !is_replaying { fail about_last(vm, unexpected_fault(vm, "${type_of(command)}")) }
+    let ignore_payload: bool = !vm.options.check_payloads || options.unstable_serialization
+    vm.journal.take_repeated(command, ignore_payload) catch { fault => fail about_last(vm, fault) }
 }
 
 priv fn about_last(vm: CoreVm, fault: Fault) -> Error { Error.of(fault).about(vm.journal.last_command()) }
-
-/// The error of an operation asked for out of turn, before it became a command.
-priv fn refuse(vm: CoreVm, ty: CommandType) -> Error { unexpected(vm, "$ty").about(vm.journal.resolve(.Next { ty })) }
 
 /// A result to come: its id in the journal, and its handle.
 @derive(Copy)
@@ -54,16 +42,23 @@ priv fn new_result(mut vm: CoreVm) -> PendingResult {
     PendingResult { id, handle: vm.results.new_handle(.Completion(id)) }
 }
 
-/// Whether to issue the form of a read that holds its result. An attempt that knows the result says
-/// so in the journal, for the next ones to know it too, whatever state they get.
-priv fn was_known(vm: CoreVm, with_result: MessageType, is_known: bool) -> bool {
-    match vm.journal.next_recorded() { .Some(recorded) => recorded == with_result, .None => is_known }
+/// A read of the state is no command yet when it is refused: the error is about the next one.
+priv fn check_can_read(mut vm: CoreVm, ty: CommandType) needs { Wire } fails { Error } {
+    if handler_runs(vm) { return }
+    let error: Error = unexpected(vm, "$ty").about(vm.journal.resolve(.Next { ty }))
+    fail fail_attempt(mut vm, error)
 }
 
-priv fn send_cancel(mut vm: CoreVm, invocation_id: str) needs { Wire } fails { Error } {
-    issue(mut vm, restate.pb.SendSignalCommandMessage {
+/// Whether to issue the form of a read that holds its result. What this attempt knows by itself it
+/// records, for the next ones to know it too, whatever state they get.
+priv fn reads_eagerly(vm: CoreVm, eager: MessageType, is_known: bool) -> bool {
+    match vm.journal.next_recorded() { .Some(recorded) => recorded == eager, .None => is_known }
+}
+
+priv fn cancel_of(invocation_id: str) -> restate.pb.SendSignalCommandMessage {
+    restate.pb.SendSignalCommandMessage {
         target_invocation_id: invocation_id.clone(), signal_id: .Some(.Idx(CANCEL_SIGNAL)), result: .Some(.Void(restate.pb.Void {})),
-    })?
+    }
 }
 
 priv fn millis_of(duration: Duration, what: str) -> u64 fails { Error } {

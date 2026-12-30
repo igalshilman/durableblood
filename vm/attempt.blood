@@ -1,71 +1,96 @@
-/// The life of the attempt: the one way through the VM, how it goes over to an error, and what a
-/// phase allows.
+/// The life of the attempt: where it is, and how it ends.
 namespace restate;
 
-/// Every operation runs inside of this. Once the attempt failed, each fails with the same error;
-/// one that fails now ends the attempt.
-priv fn during<Out>(mut vm: CoreVm, step: (mut CoreVm) -> Result<Out, Error>) -> Out needs { Wire } fails { Error } {
-    if vm.phase is .Failed(error) { fail error.clone() }
-    let outcome = step(mut vm)
+/// Where the attempt is. It goes down this list, and from anywhere to `Failed`. Nothing sets it: it
+/// follows from the journal. `models/lifecycle_tests.blood` checks the graph, and that the VM
+/// follows it.
+@derive(Copy, Eq)
+priv enum Phase {
+    WaitingStart
+    /// The journal to replay is arriving.
+    WaitingReplayEntries
+    /// The handler reissues the commands of the journal, up to the last one.
+    Replaying
+    /// The handler goes where no attempt went before.
+    Processing
+    /// The invocation ended or suspended.
+    Closed
+    /// Every call fails with the error that ended the attempt.
+    Failed
+}
+
+impl std.Show for Phase {
+    fn show(phase: Self, mut out: str) {
+        out.push(match phase {
+            .WaitingStart => "WaitingStart", .WaitingReplayEntries => "WaitingReplayEntries",
+            .Replaying => "Replaying", .Processing => "Processing", .Closed => "Closed", .Failed => "Failed",
+        })
+    }
+}
+
+pub fn CoreVm.phase(vm: CoreVm) -> Phase {
+    if vm.failure.is_some() { return .Failed }
+    if vm.is_closed { return .Closed }
+    // A start message says that there is an input, at least.
+    if vm.start.known_entries == 0 { return .WaitingStart }
+    if vm.journal.recorded.len() + vm.results.arrived < vm.start.known_entries.to_u64() { return .WaitingReplayEntries }
+    if vm.journal.is_replaying() { .Replaying } else { .Processing }
+}
+
+/// Whether the handler runs: it can have handles, and take results.
+priv fn handler_runs(vm: CoreVm) -> bool { vm.phase() is .Replaying | .Processing }
+
+/// The way out of every operation that can fail: a failure ends the attempt.
+priv fn settle<Out>(mut vm: CoreVm, move outcome: Result<Out, Error>) -> Out needs { Wire } fails { Error } {
     match move outcome {
         .Ok(out) => out,
         .Err(error) => {
             // The end of the attempt, not a failure of it.
-            if vm.phase is .Closed && error.is_suspended() { fail error }
+            if vm.phase() == .Closed && error.is_suspended() { fail error }
             fail fail_attempt(mut vm, error)
         },
     }
 }
 
-/// Ends the attempt with an error, which is told to the runtime unless the output ended already.
-/// Gives back the error every call fails with from here on: that of the first failure.
-priv fn fail_attempt(mut vm: CoreVm, move error: Error) -> Error needs { Wire } {
-    if vm.phase is .Failed(first) { return first.clone() }
+/// Nothing works in an attempt that failed: every call tells the first error again.
+priv fn check_alive(vm: CoreVm) fails { Error } { if vm.failure is .Some(error) { fail error.clone() } }
+
+/// Ends the attempt with an error, which the runtime hears unless the output ended already. Gives
+/// back the error every call fails with from here on: that of the first failure.
+priv fn fail_attempt(mut vm: CoreVm, move error: Error) -> Error needs { Wire } ensures { _ => vm.failure.is_some() } {
+    if vm.failure is .Some(first) { return first.clone() }
     let last_word: Error = error
     if last_word.code == JOURNAL_MISMATCH {
         last_word.behavior = match vm.options.on_journal_mismatch { .Pause => .Pause, .FailTerminally => .Fail, .FollowRetryPolicy => .Retry }
     }
-    if !(vm.phase is .Closed) {
+    if !vm.is_closed {
         Wire.send(frame(last_word.to_message()).view_of())
         Wire.finish()
     }
-    vm.phase = .Failed(last_word.clone())
+    vm.failure = .Some(last_word.clone())
     last_word
 }
 
 /// Ends the output with `message`, the last the runtime hears.
-priv fn close<M: Message>(mut vm: CoreVm, message: M) needs { Wire } requires vm.phase is .Processing ensures { _ => vm.phase is .Closed } {
+priv fn close<M: Message>(mut vm: CoreVm, message: M) needs { Wire } requires vm.phase() == .Processing ensures { _ => vm.phase() == .Closed } {
     send(vm, message)
     Wire.finish()
-    vm.phase = .Closed
+    vm.is_closed = true
 }
 
 /// Writes a message. Replaying writes nothing: that is a condition here, and most of what replays
 /// can't even get here, for it doesn't declare `Wire`.
-priv fn send<M: Message>(vm: CoreVm, message: M) needs { Wire } requires vm.phase is .Processing { Wire.send(frame(message).view_of()) }
+priv fn send<M: Message>(vm: CoreVm, message: M) needs { Wire } requires vm.phase() == .Processing { Wire.send(frame(message).view_of()) }
 
-/// Whether the handler runs: it can have handles, and take results.
-priv fn handler_runs(vm: CoreVm) -> bool { vm.phase is .Replaying | .Processing }
+/// Ends the attempt, for it asked for `event` in a phase that doesn't have it.
+priv fn refuse(mut vm: CoreVm, move event: str) -> Error needs { Wire } {
+    let error: Error = unexpected(vm, event)
+    fail_attempt(mut vm, error)
+}
 
 /// The error of asking for `event` in a phase that doesn't have it.
 priv fn unexpected(vm: CoreVm, move event: str) -> Error { Error.of(unexpected_fault(vm, event)) }
 
 priv fn unexpected_fault(vm: CoreVm, move event: str) -> Fault {
-    let state: str = match vm.phase {
-        .Closed => return .Closed { event },
-        .Idle => "WaitingStart",
-        .Preflight => "WaitingReplayEntries",
-        .Replaying => "Replaying",
-        .Processing => "Processing",
-        .Failed(_) => "Failed",
-    }
-    .UnexpectedState { state, event }
-}
-
-/// The id under which others complete the awakeable.
-priv fn awakeable_id(start: restate.pb.StartMessage, signal_id: u32) -> str {
-    let raw = std.bytes.Bytes.with_capacity(start.id.len() + 4)
-    raw.push_bytes(start.id.view_of())
-    raw.push_u32_be(signal_id)
-    "sign_1${std.enc.base64_str(raw.view_of(), .UrlNoPad)}"
+    if vm.phase() == .Closed { .Closed { event } } else { .UnexpectedState { state: "${vm.phase()}", event } }
 }

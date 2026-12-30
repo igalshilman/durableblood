@@ -16,11 +16,11 @@ priv fn issue_payload(mut vm: CoreVm, op: PayloadOp, value: NonEmptyValue, optio
         .SetState => vm.sys_state_set("key", bytes, "", options)?,
         .Call => { let _ = vm.sys_call(some_target(), bytes, "", options)? },
         .Send => { let _ = vm.sys_send(some_target(), bytes, .None, "", options)? },
-        .CompleteAwakeable => vm.sys_complete_awakeable("sign_1abc", value, options)?,
+        .CompleteAwakeable => vm.sys_complete_awakeable("sign_1abc", value.clone(), options)?,
         // The one that has no options of its own.
-        .CompleteSignal => vm.sys_complete_signal("inv", "signal", value)?,
-        .CompletePromise => { let _ = vm.sys_complete_promise("key", value, options)? },
-        .WriteOutput => vm.sys_write_output(value, options)?,
+        .CompleteSignal => vm.sys_complete_signal("inv", "signal", value.clone())?,
+        .CompletePromise => { let _ = vm.sys_complete_promise("key", value.clone(), options)? },
+        .WriteOutput => vm.sys_write_output(value.clone(), options)?,
     }
 }
 

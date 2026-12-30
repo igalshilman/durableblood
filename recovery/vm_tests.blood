@@ -707,3 +707,15 @@ test "nothing of a start that is refused is believed" {
         assert !vm.is_cancelled() && !vm.is_feature_supported(7)
     }
 }
+
+test "a commit doesn't join a group that is open" {
+    for puts in 0..2 {
+        provide { Tape } {
+            let vm = running(start_message(1))?
+            vm.atomic_group_start()?
+            let some: Vec<Put> = if puts == 0 { [] } else { [Put { key: "page", value: [1] }] }
+            assert (try vm.begin_commit(.UserInvocation, some, [], Put { key: "head", value: [2] })) is .Err(_)
+            assert vm.state() == .Closed
+        }
+    }
+}

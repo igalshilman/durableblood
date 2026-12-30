@@ -17,19 +17,17 @@ priv fn quietly() -> ActionOptions { ActionOptions { record: .Nothing } }
 /// in `budget` goes first as ordinary writes: nothing names those keys until the head does, so a
 /// crash can cut them anywhere. The rest is in an atomic group, open on return: add what commits
 /// with it, then call `end_commit`, or abort the group.
-pub fn RecoveryVm.begin_commit(mut vm: RecoveryVm, state_scope: StateScope, puts: Vec<Put>, deletes: Vec<str>, head: Put, budget: u64 = ATOMIC_GROUP_BUDGET) needs { restate.Wire } fails { restate.Error } {
+pub fn RecoveryVm.begin_commit(mut vm: RecoveryVm, state_scope: StateScope, move puts: Vec<Put>, deletes: Vec<str>, move head: Put, budget: u64 = ATOMIC_GROUP_BUDGET) needs { restate.Wire } fails { restate.Error } {
     let in_group: u64 = size_of(head)
     for put in puts { in_group += size_of(put) }
     for key in deletes { in_group += key.len() }
 
-    let next: u64 = 0
-    while in_group > budget && next < puts.len() {
-        in_group -= size_of(puts[next])
-        let _ = vm.state_set(state_scope, puts[next].key, puts[next].value, quietly())?
-        next += 1
+    let is_open: bool = false
+    for put in move puts {
+        if in_group > budget { in_group -= size_of(put) } else if !is_open { vm.atomic_group_start()?; is_open = true }
+        let _ = vm.state_set(state_scope, put.key, put.value, quietly())?
     }
-    vm.atomic_group_start()?
-    for i in next..puts.len() { let _ = vm.state_set(state_scope, puts[i].key, puts[i].value, quietly())? }
+    if !is_open { vm.atomic_group_start()? }
     for key in deletes { let _ = vm.state_clear(state_scope, key, quietly())? }
     let _ = vm.state_set(state_scope, head.key, head.value, quietly())?
 }

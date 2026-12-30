@@ -6,13 +6,13 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
     let ty: MessageType = raw.header.ty
     match ty {
         .Start => {
-            if !(vm.phase is .Idle) { fail unexpected_fault(vm, "NewStartMessage") }
+            if vm.phase() != .WaitingStart { fail unexpected_fault(vm, "NewStartMessage") }
             start(mut vm, raw.decode_to<restate.pb.StartMessage>(0)?)?
         },
-        .ProposeRunCompletionAck => if expects(vm, vm.phase is .Processing, "NewProposeRunCompletionAckMessage")? {
-            vm.results.ack(raw.decode_to<restate.pb.ProposeRunCompletionAckMessage>(0)?.completion_id)?
+        .ProposeRunCompletionAck => if expects(vm, vm.phase() == .Processing, "NewProposeRunCompletionAckMessage")? {
+            ack(mut vm, raw.decode_to<restate.pb.ProposeRunCompletionAckMessage>(0)?.completion_id)?
         },
-        .GetStateEphemeralNotification => if expects(vm, vm.phase is .Processing, "NewGetStateEphemeralNotificationMessage")? {
+        .GetStateEphemeralNotification => if expects(vm, vm.phase() == .Processing, "NewGetStateEphemeralNotificationMessage")? {
             let answer: restate.pb.GetStateEphemeralNotificationMessage = raw.decode_to<restate.pb.GetStateEphemeralNotificationMessage>(0)?
             let id = EphemeralId { raw: answer.ephemeral_completion_id }
             let value: Value = match answer.result {
@@ -24,23 +24,21 @@ priv fn receive(mut vm: CoreVm, move raw: RawMessage<MessageType>) fails { Fault
             if vm.ephemeral.contains(id) { vm.ephemeral.insert(id, .Some(value)) }
         },
         _ if ty.is_command() => {
-            if !(vm.phase is .Preflight) { fail .UnexpectedEntryMessage }
+            if vm.phase() != .WaitingReplayEntries { fail .UnexpectedEntryMessage }
             vm.journal.recorded.push(raw)
         },
-        _ if ty.is_notification() => if expects(vm, handler_runs(vm) || vm.phase is .Preflight, "NewNotificationMessage")? {
+        _ if ty.is_notification() => if expects(vm, handler_runs(vm) || vm.phase() == .WaitingReplayEntries, "NewNotificationMessage")? {
             let Notification { id, result } = raw.decode_notification()?
             vm.results.deliver(id, result)
         },
         _ => fail .UnexpectedInputMessage,
     }
-    // The handler can start once the whole journal is there, commands and notifications.
-    if vm.phase is .Preflight && vm.journal.recorded.len() + vm.results.arrived >= vm.start.known_entries.to_u64() { vm.phase = .Replaying }
 }
 
 /// Whether to take a message the VM is `ready` for. One that crossed the end of the invocation on
 /// its way is dropped.
 priv fn expects(vm: CoreVm, ready: bool, event: str) -> bool fails { Fault } {
-    if !ready && !(vm.phase is .Closed) { fail unexpected_fault(vm, event.clone()) }
+    if !ready && !vm.is_closed { fail unexpected_fault(vm, event.clone()) }
     ready
 }
 
@@ -48,9 +46,8 @@ priv fn start(mut vm: CoreVm, move message: restate.pb.StartMessage) fails { Fau
     if message.known_entries == 0 { fail .KnownEntriesIsZero }
     vm.start = message
     vm.state = EagerState.new(vm.start.partial_state)
-    for entry in std.mem.take(mut vm.start.state_map) {
+    for entry in move std.mem.take(mut vm.start.state_map) {
         let key: str = std.bytes.to_str(entry.key.view_of()) catch { bad => fail .BadEagerStateKey { at: bad.at } }
         vm.state.set(key, entry.value)
     }
-    vm.phase = .Preflight
 }

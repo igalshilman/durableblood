@@ -73,9 +73,9 @@ priv trait ResultField {
     fn failure(move f: restate.pb.Failure) -> Self;
 }
 
-priv fn result_to_pb<R: ResultField>(value: NonEmptyValue) -> Option<R> {
-    .Some(match value {
-        .Success(bytes) => R.value(restate.pb.Value { content: bytes.clone() }),
+priv fn result_to_pb<R: ResultField>(move value: NonEmptyValue) -> Option<R> {
+    .Some(match move value {
+        .Success(bytes) => R.value(restate.pb.Value { content: bytes }),
         .Failure(failure) => R.failure(failure_to_pb(failure)),
     })
 }
@@ -130,4 +130,12 @@ impl TargetField for restate.pb.GetInvocationOutputCommandMessage_Target {
     fn invocation(move id: str) -> Self { .InvocationId(id) }
     fn workflow(move target: restate.pb.WorkflowTarget) -> Self { .WorkflowTarget(target) }
     fn request(move target: restate.pb.IdempotentRequestTarget) -> Self { .IdempotentRequestTarget(target) }
+}
+
+/// The id under which others complete the awakeable.
+priv fn awakeable_id(start: restate.pb.StartMessage, signal_id: u32) -> str {
+    let raw = std.bytes.Bytes.with_capacity(start.id.len() + 4)
+    raw.push_bytes(start.id.view_of())
+    raw.push_u32_be(signal_id)
+    "sign_1${std.enc.base64_str(raw.view_of(), .UrlNoPad)}"
 }

@@ -37,7 +37,7 @@ pub fn EagerState.keys(state: EagerState) -> Option<Vec<str>> {
     .Some(found)
 }
 
-pub fn EagerState.set(mut state: EagerState, key: str, value: Vec<u8>) { state.keys.insert(key.clone(), .Value(value.clone())) }
+pub fn EagerState.set(mut state: EagerState, key: str, move value: Vec<u8>) { state.keys.insert(key.clone(), .Value(value)) }
 
 /// Follows a write of a value too large to keep.
 pub fn EagerState.set_without_value(mut state: EagerState, key: str) { state.keys.insert(key.clone(), .Written) }

@@ -1,15 +1,14 @@
-/// The life of the attempt: the one way through the VM, and what a phase allows.
+/// The life of the attempt: what a phase allows, and how it ends.
 namespace restate.recovery;
 
-/// Every operation that can end the attempt runs inside of this. Once it is over, each fails with
-/// the same error; one that fails now ends it, but for two: what user code got wrong fails that
-/// action alone, and nothing disturbs an invocation that ended.
-priv fn during<Out>(mut vm: RecoveryVm, step: (mut RecoveryVm) -> Result<Out, Fault>) -> Out needs { restate.Wire } fails { restate.Error } {
-    if vm.phase is .Over(error) { fail error.clone() }
-    let outcome = step(mut vm)
+/// The way out of every operation that can fail. A failure ends the attempt, but for two: what user
+/// code got wrong fails that action alone, and nothing disturbs an invocation that ended. Once the
+/// attempt is over, every call tells the same error.
+priv fn settle<Out: ?Discard>(mut vm: RecoveryVm, move outcome: Result<Out, Fault>) -> Out needs { restate.Wire } fails { restate.Error } {
     match move outcome {
         .Ok(out) => out,
         .Err(fault) => {
+            if vm.phase is .Over(first) { fail first.clone() }
             let error: restate.Error = fault.to_error()
             if !(vm.phase is .Closed || fault is .InvalidInput(_)) { fail_attempt(mut vm, error) }
             fail error

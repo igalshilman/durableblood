@@ -34,6 +34,15 @@ priv fn acked(world: Timeline) -> Timeline {
     next
 }
 
+/// How a run ends whose ack is on the way.
+priv fn ack_of(world: Timeline, handle: NotificationHandle) -> Option<Ending> {
+    match world.fates[handle.raw.to_u64() - 17] {
+        .AckedSuccess => .Some(Ending { at: 0, outcome: .Succeeded }),
+        .AckedFailure => .Some(Ending { at: 0, outcome: .Failed }),
+        _ => .None,
+    }
+}
+
 priv fn results_of(world: Timeline) -> Results {
     let results = Results.new(.Queued)
     for i in 1..4 { let _ = results.new_handle(.Completion(i.to_u32())) }
@@ -41,11 +50,6 @@ priv fn results_of(world: Timeline) -> Results {
     for now in 1..world.arrived + 1 {
         for i in 0..3 {
             if world.at[i] == now { results.deliver(.Completion(i.to_u32() + 1), if world.fates[i] is .Succeeded { .Void } else { failure.clone() }) }
-        }
-    }
-    for i in 0..3 {
-        if world.fates[i] is .AckedSuccess | .AckedFailure {
-            results.hold_until_acked(i.to_u32() + 1, if world.fates[i] is .AckedSuccess { .Void } else { failure.clone() })
         }
     }
     results.seen = world.seen
@@ -111,7 +115,9 @@ priv fn broken_by(future: UnresolvedFuture, world: Timeline, move given: Results
     if due.is_some() { return .Some("waits for what is there") }
     if results.seen != world.arrived { return .Some("waits before it looked at everything") }
     if rest.handles().any({ handle => ended(world, handle, world.arrived).is_some() }) { return .Some("keeps what completed") }
-    if results.after_acks(rest).is_some() && !wakes(future, acked(world), acked(world).arrived) { return .Some("counts on acks in vain") }
+    let ignored: Option<u64> = .None
+    let ends_with_acks: bool = rest.ending(mut ignored, { handle => ack_of(world, handle) }).is_some()
+    if ends_with_acks && !wakes(future, acked(world), acked(world).arrived) { return .Some("counts on acks in vain") }
     // Whatever comes next, what remains is worth what the whole is.
     let changed: bool = false
     for a in 0..3 { for b in 0..3 {

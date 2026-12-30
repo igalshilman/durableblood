@@ -5,27 +5,19 @@ namespace restate;
 
 priv fn print_vm(vm: CoreVm, mut out: str) {
     let CoreVm {
-        options: _, decoder, input_closed, start, phase, journal, results, state, runs_to_execute, runs_executing, ephemeral,
-        last_ephemeral, callees,
+        options: _, decoder, input_closed, start, journal, results, state, runs, ephemeral, last_ephemeral, callees, is_closed, failure,
     } = vm
-    // What is left in a VM that is done makes no difference.
-    match phase {
-        .Closed => { out.push("closed $input_closed"); return },
-        .Failed(error) => { out.push("failed $input_closed ${error.code} ${error.message}"); return },
-        .Idle => out.push("idle"),
-        .Preflight => out.push("preflight"),
-        .Replaying => out.push("replaying"),
-        .Processing => out.push("processing"),
-    }
+    // The phase follows from the rest. What is left in a VM that is done makes no difference.
+    if failure is .Some(error) { out.push("failed $input_closed ${error.code} ${error.message}"); return }
+    if is_closed { out.push("closed $input_closed"); return }
     // The rest of the start is told by the attempt it started.
-    out.push(" $input_closed ${decoder.has_partial_frame()} ${start.known_entries} ${start.retry_count_since_last_stored_entry}")
+    out.push("$input_closed ${decoder.has_partial_frame()} ${start.known_entries} ${start.retry_count_since_last_stored_entry}")
     print_journal(journal, mut out)
     print_results(results, mut out)
     let EagerState { is_partial, keys } = state
     out.push(" state $is_partial")
     keys.for_each { key, kept => out.push(match kept { .Value(value) => " $key=$value", .Nothing => " $key", .Written => " $key=?" }) }
-    runs_to_execute.for_each { handle, _command => out.push(" run $handle") }
-    runs_executing.for_each { handle, _command => out.push(" executing $handle") }
+    runs.for_each { id, run => out.push(match run.stage { .ToExecute => " run $id", .Executing => " executing $id", .Proposed(value) => " proposed $id=$value" }) }
     out.push(" ephemeral $last_ephemeral")
     ephemeral.for_each { id, result => out.push(" ${id.raw}=$result") }
     callees.for_each { handle, id => out.push(" callee $handle=$id") }
@@ -46,9 +38,8 @@ priv fn print_raw(raw: RawMessage<MessageType>, mut out: str) {
 }
 
 priv fn print_results(results: Results, mut out: str) {
-    let Results { delivery: _, arrived, seen, deliveries, unacked, ids, next_handle } = results
+    let Results { delivery: _, arrived, seen, deliveries, ids, next_handle } = results
     out.push(" $seen/$arrived $next_handle")
     deliveries.for_each { id, waiting => { out.push(" $id"); for one in waiting { out.push("@${one.at}=${one.value}") } } }
-    unacked.for_each { id, value => out.push(" unacked $id=$value") }
     ids.for_each { handle, id => out.push(" $handle=$id") }
 }
