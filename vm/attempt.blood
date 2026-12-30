@@ -44,11 +44,7 @@ priv fn handler_runs(vm: CoreVm) -> bool { vm.phase() is .Replaying | .Processin
 priv fn settle<Out>(mut vm: CoreVm, move outcome: Result<Out, Error>) -> Out needs { Wire } fails { Error } {
     match move outcome {
         .Ok(out) => out,
-        .Err(error) => {
-            // The end of the attempt, not a failure of it.
-            if vm.phase() == .Closed && error.is_suspended() { fail error }
-            fail fail_attempt(mut vm, error)
-        },
+        .Err(error) => fail fail_attempt(mut vm, error),
     }
 }
 
