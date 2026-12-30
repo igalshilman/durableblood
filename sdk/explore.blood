@@ -20,6 +20,9 @@ pub struct Bounds {
     pub failures: u32 = 1,
     /// Someone cancels an invocation while it waits.
     pub cancellations: u32 = 0,
+    /// Something is there while the handler waits for something else: an awakeable is completed, a call is
+    /// answered, or a timer is over. Then nobody may listen to it any more, or several are there at once.
+    pub early: u32 = 0,
 }
 
 /// Where a story starts.
@@ -257,7 +260,6 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
             },
             .Waits(slots) => {
                 let results: Vec<Story> = []
-                // Of what isn't waited for, nobody can tell whether it is there: so it isn't yet.
                 story.every_result(at, slots, bounds, mut results)?
                 for later in results { next.push(Move { story: later.clone(), call: id.clone() }) }
                 // Another wait is to be interrupted, or a call to be cancelled.
@@ -278,7 +280,7 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
             next.push(Move { story: later, call: id.clone() })
         }
     }
-    story.every_timer(mut next)
+    story.every_timer(bounds, mut next)
     next
 }
 
@@ -309,10 +311,10 @@ fn Story.cancel(mut story: Story, at: u64) {
 ///
 /// How much time passes in between nobody knows: the later of two timers is over first only if it is
 /// the shorter one, and then it needn't be.
-fn Story.every_timer(story: Story, mut next: Vec<Move>) {
+fn Story.every_timer(story: Story, bounds: Bounds, mut next: Vec<Move>) {
     let matters: Vec<bool> = story.timers.map { timer => timer.slot == NO_RESULT && story.is_later(timer.call) || story.waits_for(timer) }
     for t in 0..story.timers.len() {
-        if !matters[t] { continue }
+        if !matters[t] && story.spent.early >= bounds.early { continue }
         let timer: Timer = story.timers[t].clone()
         let before: Vec<Timer> = []
         let is_first: bool = for i in 0..t {
@@ -322,6 +324,7 @@ fn Story.every_timer(story: Story, mut next: Vec<Move>) {
         } else { true }
         if !is_first { continue }
         let later: Story = story.clone()
+        if !matters[t] { later.spent.early += 1 }
         if later.now < timer.due { later.now = timer.due }
         for one in before { later.end_timer(one) }
         later.end_timer(timer)
@@ -342,7 +345,8 @@ fn Story.end_timer(mut story: Story, timer: Timer) {
     } else { story.settle(at, timer.slot.raw.to_u64(), .Ok(.None), "world: it is ${story.now} ms, ${story.calls[at].entries[timer.slot.raw.to_u64()].command} is over") }
 }
 
-/// The story with each of the results that can come next, to a handler that waits for `slots`.
+/// The story with each of the results that can come next, to a handler that waits for `slots`. An action isn't
+/// performed before it is waited for.
 fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let ran: Call = story.calls[at].clone()
     // The SDK performs all actions that are waited for, one after the other. Restate stores their
@@ -352,16 +356,19 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
     for i in 0..ran.entries.len() {
         let entry: Entry = ran.entries[i].clone()
         if entry.under_way.is_some() { under_way.push(i); continue }
-        if entry.result.is_some() || !slots.contains(Slot { raw: i.to_u32() }) { continue }
+        if entry.result.is_some() { continue }
+        let is_early: bool = !slots.contains(Slot { raw: i.to_u32() })
+        if is_early && story.spent.early >= bounds.early { continue }
+        let come: Vec<Story> = []
         match entry.command {
-            .Run { .. } => to_perform.push(i),
+            .Run { .. } => if !is_early { to_perform.push(i) },
             .Call { target, input } => if story.find("${ran.id}/$i") is .Some(called) {
                 if story.calls[called].status is .Over(result) {
                     let later: Story = story.clone()
                     later.settle(at, i, with_value(result), "")
-                    next.push(later)
+                    come.push(later)
                 }
-            } else { story.answer_call(at, i, target, input, bounds, mut next)? },
+            } else { story.answer_call(at, i, target, input, bounds, mut come)? },
             .Awakeable { name } => for c in 0..story.completed.len() {
                 let id: str = awakeable_id(name, ran.id, i)
                 if story.completed[c].id != id { continue }
@@ -369,10 +376,15 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
                     let later: Story = story.clone()
                     let _ = later.completed.try_remove(c)
                     later.settle(at, i, with_value(result), "world: $id is ${match result { .Ok(value) => "completed with $value", .Err(why) => "rejected: $why" }}")
-                    next.push(later)
+                    come.push(later)
                 }
             },
             _ => {},
+        }
+        for later in come {
+            let later: Story = later.clone()
+            if is_early { later.spent.early += 1 }
+            next.push(later)
         }
     }
     if !to_perform.is_empty() { story.try_action(at, to_perform[0], to_perform.len() == 1 && under_way.is_empty(), bounds, mut next)? }

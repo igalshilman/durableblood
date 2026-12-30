@@ -79,7 +79,8 @@ priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Actio
     found
 }
 
-/// What the awakeables of the name were completed with, as far as a handler waited for it.
+/// What the awakeables of the name were completed with. One the handler doesn't wait for is completed only with
+/// `early` in `Bounds`.
 pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
     let found: Vec<T> = []
     for call in ending.story.calls {

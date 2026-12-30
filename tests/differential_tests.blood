@@ -167,6 +167,16 @@ priv fn read_vm(w: Vec<str>) -> CoreVm fails { Error } {
 
 priv fn show_bit(bit: bool) -> str { if bit { "t" } else { "f" } }
 
+/// A fuzzed text may have any character, and a line none that ends it.
+priv fn printable(text: str) -> str {
+    let bytes: [u8] = std.bytes.of_str(text).view_of()
+    let out: str = ""
+    for i in 0..bytes.len() {
+        if bytes[i] >= 32 && bytes[i] <= 126 { out.push(text[i..i + 1]) } else { out.push("<${hex(bytes[i..i + 1])}>") }
+    }
+    out
+}
+
 priv fn show_option(text: Option<str>) -> str { match text { .Some(t) => "Some(\"$t\")", .None => "None" } }
 
 priv fn show_value(value: Option<Value>) -> str {
@@ -208,7 +218,7 @@ priv fn call(mut vm: CoreVm, w: Vec<str>) -> str needs { Wire } fails { Error } 
         "input" => {
             let i: Input = vm.sys_input()?
             let headers: Vec<str> = i.headers.map { h => "${h.key}=${h.value}" }
-            "${i.invocation_id} ${i.random_seed} [${i.key}] [${std.text.join(headers, ",")}] ${hex(i.input.view_of())} ${show_option(i.r#scope)} ${show_option(i.limit_key)} ${show_option(i.idempotency_key)}"
+            printable("${i.invocation_id} ${i.random_seed} [${i.key}] [${std.text.join(headers, ",")}] ${hex(i.input.view_of())} ${show_option(i.r#scope)} ${show_option(i.limit_key)} ${show_option(i.idempotency_key)}")
         },
         "get" => "h${vm.sys_state_get(w[1], label(w[2]), read_options(w[3]))?}",
         "keys" => "h${vm.sys_state_get_keys(label(w[1]))?}",

@@ -108,7 +108,7 @@ fn Story.tell_of(mut story: Story, at: u64, line: str, move event: Event) {
     story.told.push(Told { line: line.clone(), call: id, service: target.service, handler: target.handler, event: .Some(event), faults: story.faults() })
 }
 
-fn Story.faults(story: Story) -> u32 { story.spent.lost_answers + story.spent.failures + story.spent.cancellations }
+fn Story.faults(story: Story) -> u32 { story.spent.lost_answers + story.spent.failures + story.spent.cancellations + story.spent.early }
 
 /// For people, a story is simple with few faults, and then if it is short.
 fn Story.simplicity(story: Story) -> (u32, u64) { (story.faults(), story.lines().len()) }
@@ -119,8 +119,8 @@ fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.
 /// them. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations }, told: _, omission: _ } = story
-    out.push("$now $lost_answers $failures $cancellations")
+    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, early }, told: _, omission: _ } = story
+    out.push("$now $lost_answers $failures $cancellations $early")
     for call in calls {
         let Call { id, who: _, target, input, status, entries, settled, performed, is_cancel_coming } = call
         print_text(id, mut out); print_text("$target", mut out); print_text(input, mut out)

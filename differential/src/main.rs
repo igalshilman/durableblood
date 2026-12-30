@@ -51,6 +51,21 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+fn quoted(text: &Option<String>) -> String {
+    text.as_ref()
+        .map_or("None".into(), |t| format!("Some(\"{t}\")"))
+}
+
+/// A fuzzed text may have any character, and a line none that ends it.
+fn printable(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b' '..=b'~' => (b as char).to_string(),
+            _ => format!("<{b:02x}>"),
+        })
+        .collect()
+}
+
 fn unhex(s: &str) -> Vec<u8> {
     if s == "-" {
         return vec![];
@@ -313,17 +328,17 @@ fn apply(vm: &mut CoreVM, w: &Op) -> String {
                 .iter()
                 .map(|h| format!("{}={}", h.key, h.value))
                 .collect();
-            format!(
-                "{} {} [{}] [{}] {} {:?} {:?} {:?}",
+            printable(&format!(
+                "{} {} [{}] [{}] {} {} {} {}",
                 i.invocation_id,
                 i.random_seed,
                 i.key,
                 headers.join(","),
                 hex(&i.input),
-                i.scope,
-                i.limit_key,
-                i.idempotency_key
-            )
+                quoted(&i.scope),
+                quoted(&i.limit_key),
+                quoted(&i.idempotency_key)
+            ))
         }),
         "get" => handle(vm.sys_state_get(w[1].clone(), name(&w[2]), payload_options(&w[3]))),
         "keys" => handle(vm.sys_state_get_keys(name(&w[1]))),

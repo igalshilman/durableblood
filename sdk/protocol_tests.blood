@@ -170,6 +170,41 @@ test "the first to come wins, or the first in the list when all came before" {
     }
 }
 
+/// Waits for an approval, but asks somebody something first.
+priv const LATE: Handler<bool, str> = Handler { service: "Late", name: "run" }
+priv layer Late.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(LATE) { lists_answer_first =>
+            let ticket: Ticket<bool> = OK.create()?
+            let late = durable.timer(5)?
+            let _ = ASK_SOMEBODY.run(ticket.id)?
+            let _ = WHO.of("x").call(Nothing {})?
+            let answer: Slot = ticket.future.slot()
+            let first: u64 = durable.first(if lists_answer_first { [answer, late] } else { [late, answer] })?
+            if (first == 0) == lists_answer_first { "answered" } else { "too late" }
+        }?
+    }
+}
+
+test "what comes early is there when it is waited for" {
+    provide { Journal.Model, Late.Handlers, Waiter.World } {
+        for lists_answer_first in [true, false] {
+            let stories: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: Bounds { early: 2, ..SMOOTH } })
+            // Both are there before it asks for either.
+            stories.expect_always("an answer in time") { end => end.time() > 0 || end.outcome == .Returned("answered") }
+            let wins: str = if lists_answer_first { "answered" } else { "too late" }
+            stories.expect_sometimes("both are there") { end => end.time() == 5 && end.answers(OK).len() == 1 && end.outcome == .Returned(wins.clone()) }
+            let has_late_answer: bool = stories.endings.any { end => end.time() == 5 && end.outcome == .Returned("answered") }
+            assert has_late_answer == lists_answer_first
+            let once: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: Bounds { early: 1, ..SMOOTH } })
+            once.expect_always("one of them early isn't both") { end => end.time() == 0 || end.answers(OK).is_empty() }
+            // Nothing else shows it.
+            let punctual: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: SMOOTH })
+            punctual.expect_always("one of them is there") { end => (end.time() == 5) == (end.outcome == .Returned("too late")) }
+        }
+    }
+}
+
 test "an empty body is nothing, and no number" {
     assert from_json<Nothing>("")? == Nothing {}
     assert from_json<Option<u64>>("")? == .None

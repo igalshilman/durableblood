@@ -28,3 +28,10 @@ test "who clicks is welcome, once, and left alone" {
         }
     }
 }
+
+test "a click counts, in whichever mail" {
+    provide { durable.Journal.Model, Signup.Handlers, Anybody } {
+        let stories: durable.Stories<bool> = durable.explore(SIGN_UP, "ann@example.com", durable.Start { bounds: durable.Bounds { failures: 0, early: 1 } })
+        stories.expect_always("whoever clicks is welcome") { end => end.answers(CLICKED).is_empty() || end.outcome == .Returned(true) }
+    }
+}

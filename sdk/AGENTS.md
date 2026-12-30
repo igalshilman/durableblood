@@ -176,12 +176,16 @@ laws.
   (`performed`, `state`) are better than laws about what the handler says of itself.
 - `durable.explore(HANDLER, input, start)` gives the same `stories` without leaving anything out, for a
   narrow question. Bind them to a name first: `let stories = ..`.
+- Explore with `early: 1` when the handler waits for one thing after the other: then an answer, or a deadline,
+  may be there while it waits for something else. It shows who no longer listens to an answer
+  (`end.answers(AWAKEABLE)`), and who lists a deadline before the answer. Use laws there: a protocol takes an
+  answer for heard when it is there.
 - Check with `cancellations: 1`, and with `beside` whenever two calls share an object.
 - A law that needs a loop goes in a function of its own.
 - The real `Actions` have a test as well: `ACTION.perform(input)` performs one, and
   `stories.expect_performed_by_actions()`, where they are provided, sees that none is missing.
 - "Too many stories", or seconds: make the input smaller, or check twice, each time with other bounds at 0
-  (`lost_answers` and `failures` are 1 unless you say so, `cancellations` 0).
+  (`lost_answers` and `failures` are 1 unless you say so, `cancellations` and `early` 0).
 - What it doesn't tell: whether new code can replay the journals that old code wrote. Let invocations end
   on the old deployment, as with any Restate SDK.
 
