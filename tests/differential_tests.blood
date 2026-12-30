@@ -1,0 +1,300 @@
+/// Repeats what the Rust VM did: `differential.corpus` holds random attempts, with the answer to
+/// every call and every byte written. See `differential/src/main.rs`, which writes it.
+namespace restate;
+
+priv fn absent(word: str) -> Option<str> {
+    if word == "-" { .None } else if word == "''" { .Some("") } else { .Some(word.clone()) }
+}
+
+priv fn label(word: str) -> str { absent(word) ?? "" }
+
+/// Zero when it isn't one: a corpus that can't be read shows as a difference.
+priv fn number(word: str) -> u64 { std.text.parse_u64(word) ?? 0 }
+
+priv fn small(word: str) -> u32 { number(word).to_u32() }
+
+priv fn unhex(word: str) -> Vec<u8> {
+    if word == "-" { [] } else { std.enc.hex_decode_vec(word) ?? [] }
+}
+
+priv fn hex(bytes: [u8]) -> str { if bytes.len() == 0 { "-" } else { std.enc.hex_str(bytes) } }
+
+priv fn handle_of(word: str) -> NotificationHandle { NotificationHandle { raw: small(word) } }
+
+priv fn after_kind(word: str) -> str {
+    let parts: Vec<str> = std.text.splitn(word, ":", 2)
+    parts[1].clone()
+}
+
+priv fn read_failure(text: str) -> TerminalFailure {
+    let p: Vec<str> = std.text.split(text, ":")
+    TerminalFailure {
+        code: number(p[0]).to_u16(),
+        message: p[1].clone(),
+        metadata: if p.len() > 2 { [Metadata { key: p[2].clone(), value: p[3].clone() }] } else { [] },
+    }
+}
+
+priv fn read_value(word: str) -> NonEmptyValue {
+    if word.starts_with("s:") { .Success(unhex(after_kind(word))) } else { .Failure(read_failure(after_kind(word))) }
+}
+
+priv fn read_options(word: str) -> PayloadOptions { PayloadOptions { unstable_serialization: word == "1" } }
+
+priv fn read_millis(word: str) -> Option<Duration> {
+    if word == "-" { .None } else { .Some(Duration.from_millis(number(word))) }
+}
+
+priv fn read_count(word: str) -> Option<u32> {
+    if word == "-" { .None } else { .Some(small(word)) }
+}
+
+priv fn read_policy(word: str) -> RetryPolicy {
+    let p: Vec<str> = std.text.split(word, ":")
+    if p[0] == "inf" { return .Infinite }
+    if p[0] == "none" { return .None }
+    let on_max_attempts: OnMaxAttempts = if p[p.len() - 1] == "1" { .Pause } else { .FailAsTerminal }
+    if p[0] == "fix" {
+        return .FixedDelay {
+            interval: read_millis(p[1]), max_attempts: read_count(p[2]), max_duration: read_millis(p[3]), on_max_attempts,
+        }
+    }
+    .Exponential {
+        initial_interval: Duration.from_millis(number(p[1])),
+        factor: number(p[2]).to_f32() / 4.0,
+        max_interval: read_millis(p[3]), max_attempts: read_count(p[4]), max_duration: read_millis(p[5]), on_max_attempts,
+    }
+}
+
+priv fn read_target(w: Vec<str>) -> Target {
+    Target {
+        service_name: w[1].clone(), handler_name: w[2].clone(), key: absent(w[3]), idempotency_key: absent(w[4]),
+        r#scope: absent(w[5]), limit_key: absent(w[6]),
+        affinity: if w[7] == "0" { .None } else if w[7] == "1" { .Preferred } else { .Required },
+        headers: if w[8] == "-" { [] } else { [Header { key: w[8].clone(), value: "v" }] },
+    }
+}
+
+priv fn read_attach(word: str) -> AttachTarget {
+    let p: Vec<str> = std.text.split(word, ":")
+    if p[0] == "i" { return .InvocationId(p[1].clone()) }
+    if p[0] == "w" { return .Workflow { name: p[1].clone(), key: p[2].clone(), r#scope: absent(p[3]) } }
+    .IdempotentRequest {
+        service_name: p[1].clone(), service_key: absent(p[2]), handler_name: p[3].clone(),
+        idempotency_key: p[4].clone(), r#scope: absent(p[5]),
+    }
+}
+
+/// `17`, or a letter for the combinator and the children in parentheses.
+priv fn read_future(text: [u8], mut at: u64) -> UnresolvedFuture {
+    if text[at] >= '0' && text[at] <= '9' {
+        let raw: u32 = 0
+        while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+            raw = raw * 10 + (text[at] - '0').to_u32()
+            at += 1
+        }
+        return .Single(NotificationHandle { raw })
+    }
+    let kind: u8 = text[at]
+    at += 2
+    let children: Vec<UnresolvedFuture> = []
+    while text[at] != ')' {
+        children.push(read_future(text, mut at))
+        if text[at] == ',' { at += 1 }
+    }
+    at += 1
+    let combinator: Combinator = if kind == 'F' { .FirstCompleted } else if kind == 'A' { .AllCompleted }
+        else if kind == 'S' { .FirstSucceededOrAllFailed } else if kind == 'R' { .AllSucceededOrFirstFailed } else { .Unknown }
+    .Combined { combinator, children }
+}
+
+priv fn read_vm(w: Vec<str>) -> CoreVm fails { Error } {
+    CoreVm.new(.Some("application/vnd.restate.invocation.v${w[1]}"), VmOptions {
+        implicit_cancellation: if w[2] == "0" { .Disabled } else { .Enabled { calls: w[2] != "2", one_way_calls: w[2] != "1" } },
+        check_payloads: w[3] == "1",
+        awaiting_on_policy: if w[4] == "0" { .SendAlways } else if w[4] == "1" { .DontSendWhenExecutingRun } else { .DontSend },
+        on_journal_mismatch: if w[5] == "0" { .Pause } else if w[5] == "1" { .FailTerminally } else { .FollowRetryPolicy },
+        signal_delivery: if w[6] == "0" { .Queued } else { .Overwrite },
+    })?
+}
+
+priv fn show_bit(bit: bool) -> str { if bit { "t" } else { "f" } }
+
+priv fn show_option(text: Option<str>) -> str { match text { .Some(t) => "Some(\"$t\")", .None => "None" } }
+
+priv fn show_value(value: Option<Value>) -> str {
+    match value {
+        .None => "none",
+        .Some(.Void) => "void",
+        .Some(.Success(bytes)) => "s:${hex(bytes.view_of())}",
+        .Some(.Failure(failure)) => {
+            let out: str = "f:${failure.code}:${failure.message}"
+            for m in failure.metadata { out.push(":${m.key}:${m.value}") }
+            out
+        },
+        .Some(.StateKeys(keys)) => "keys:${std.text.join(keys, ",")}",
+        .Some(.InvocationId(id)) => "id:$id",
+    }
+}
+
+priv fn show_response(response: AwaitResponse) -> str {
+    match response {
+        .AnyCompleted => "any",
+        .WaitingExternalProgress { waiting_input, waiting_run_proposal } => "wait ${show_bit(waiting_input)}${show_bit(waiting_run_proposal)}",
+        .ExecuteRun(handle) => "run $handle",
+        .CancelSignalReceived => "cancel",
+        .EphemeralNotificationReady(id) => "eph ${id.raw}",
+    }
+}
+
+priv fn show_state(state: State) -> str {
+    match state { .WaitingPreFlight => "WaitingPreFlight", .Replaying => "Replaying", .Processing => "Processing", .Closed => "Closed" }
+}
+
+/// Makes the call of one line of the corpus.
+priv fn call(mut vm: CoreVm, w: Vec<str>) -> str needs { Wire } fails { Error } {
+    match w[0] {
+        "in" => show_bit(vm.notify_input(unhex(w[1]).view_of())),
+        "close" => { vm.notify_input_closed(); "ok" },
+        "ready" => show_bit(vm.is_ready_to_execute()?),
+        "state" => "${show_state(vm.state())} ${vm.last_command_index()}",
+        "input" => {
+            let i: Input = vm.sys_input()?
+            let headers: Vec<str> = i.headers.map { h => "${h.key}=${h.value}" }
+            "${i.invocation_id} ${i.random_seed} [${i.key}] [${std.text.join(headers, ",")}] ${hex(i.input.view_of())} ${show_option(i.r#scope)} ${show_option(i.limit_key)} ${show_option(i.idempotency_key)}"
+        },
+        "get" => "h${vm.sys_state_get(w[1], label(w[2]), read_options(w[3]))?}",
+        "keys" => "h${vm.sys_state_get_keys(label(w[1]))?}",
+        "set" => { vm.sys_state_set(w[1], unhex(w[2]), label(w[3]), read_options(w[4]))?; "ok" },
+        "clear" => { vm.sys_state_clear(w[1], label(w[2]))?; "ok" },
+        "clearall" => { vm.sys_state_clear_all(label(w[1]))?; "ok" },
+        "eget" => "e${vm.ephemeral_state_get(w[1])?.raw}",
+        "etake" => show_value(vm.take_ephemeral_notification(EphemeralId { raw: small(w[1]) })?),
+        "sleep" => "h${vm.sys_sleep(Duration.from_millis(number(w[1])), label(w[2]))?}",
+        "call" => {
+            let c: CallHandle = vm.sys_call(read_target(w), unhex(w[9]), label(w[10]), read_options(w[11]))?
+            "c${c.invocation_id} ${c.result}"
+        },
+        "send" => "h${vm.sys_send(read_target(w), unhex(w[9]), read_millis(w[12]), label(w[10]), read_options(w[11]))?}",
+        "awk" => { let a: AwakeableHandle = vm.sys_awakeable()?; "a${a.handle} ${a.id}" },
+        "awkdone" => { vm.sys_complete_awakeable(w[1], read_value(w[2]), read_options(w[3]))?; "ok" },
+        "sig" => "h${vm.create_signal_handle(w[1])?}",
+        "sigdone" => { vm.sys_complete_signal(w[1], w[2], read_value(w[3]))?; "ok" },
+        "cancel" => { vm.sys_cancel_invocation(w[1])?; "ok" },
+        "pget" => "h${vm.sys_get_promise(w[1])?}",
+        "ppeek" => "h${vm.sys_peek_promise(w[1])?}",
+        "pdone" => "h${vm.sys_complete_promise(w[1], read_value(w[2]), read_options(w[3]))?}",
+        "run" => { let r: RunHandle = vm.sys_run(w[1])?; "r${r.handle} ${show_bit(r.replayed)}" },
+        "prop" => {
+            let result: RunExitResult = if w[2].starts_with("s:") {
+                .Success(unhex(after_kind(w[2])))
+            } else {
+                let failure: TerminalFailure = read_failure(after_kind(w[2]))
+                if w[2].starts_with("f:") { .TerminalFailure(failure) } else {
+                    .RetryableFailure {
+                        attempt_duration: Duration.from_millis(number(w[3])),
+                        error: Error { code: failure.code, message: failure.message.clone(), metadata: failure.metadata.clone() },
+                    }
+                }
+            }
+            vm.propose_run_completion(handle_of(w[1]), result, read_policy(w[4]))?
+            "ok"
+        },
+        "attach" => "h${vm.sys_attach_invocation(read_attach(w[1]))?}",
+        "output" => "h${vm.sys_get_invocation_output(read_attach(w[1]))?}",
+        "out" => { vm.sys_write_output(read_value(w[1]), read_options(w[2]))?; "ok" },
+        "end" => { vm.sys_end()?; "ok" },
+        "await" => {
+            let at: u64 = 0
+            let future: UnresolvedFuture = read_future(bytes_of(w[1]).view_of(), mut at)
+            show_response(vm.do_await(future)?)
+        },
+        "take" => show_value(vm.take_notification(handle_of(w[1]))?),
+        "done" => show_bit(vm.is_completed(handle_of(w[1]))),
+        "err" => {
+            let about: Option<CommandRelationship> = if w[4] == "last" { .Some(.Last) }
+                else if w[4] == "next" { .Some(.Next { ty: .Sleep, name: .Some("nap") }) }
+                else if w[4] == "third" { .Some(.Specific { index: 3, ty: .Sleep }) }
+                else { .None }
+            vm.notify_error(Error {
+                code: number(w[1]).to_u16(), message: w[2].clone(), stacktrace: "at line 1",
+                behavior: if w[3] == "1" { .Pause } else { .Retry },
+            }, about)
+            "ok"
+        },
+        other => "unknown operation $other",
+    }
+}
+
+/// Whether both are one frame of eager state with the same fields. Those commands declare `name`
+/// after a oneof with a higher number: prost writes them by number, bproto as declared, and
+/// protobuf doesn't tell the two apart. All other bytes have to be the same.
+priv fn same_eager_state(expected: Vec<u8>, actual: Vec<u8>) -> bool {
+    if expected.len() != actual.len() || expected.len() < 8 { return false }
+    // The two message types, 0x0407 and 0x0408.
+    if expected[0] != 4 || (expected[1] != 7 && expected[1] != 8) { return false }
+    if expected.view_range(0, 8) != actual.view_range(0, 8) { return false }
+    let left: Vec<str> = fields_of(expected)
+    let right: Vec<str> = fields_of(actual)
+    left.sort()
+    right.sort()
+    left == right
+}
+
+/// The fields of a frame's payload, all of them length-delimited and short.
+priv fn fields_of(frame: Vec<u8>) -> Vec<str> {
+    let fields: Vec<str> = []
+    let at: u64 = 8
+    while at + 1 < frame.len() {
+        let end: u64 = at + 2 + frame[at + 1].to_u64()
+        if end > frame.len() { fields.push("cut short"); return fields }
+        fields.push(std.enc.hex_str(frame.view_range(at, end)))
+        at = end
+    }
+    fields
+}
+
+/// What differs from the corpus, script by script: the first difference of each.
+priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs { Wire, Wire.Reader } fails { Error } {
+    let lines: Vec<str> = std.text.lines(corpus)
+    let differences: Vec<str> = []
+    let at: u64 = 0
+    while at < lines.len() {
+        if !lines[at].starts_with("new ") { at += 1; continue }
+        let vm: CoreVm = read_vm(std.text.split(lines[at], " "))?
+        let _ = Wire.Reader.take()
+        scripts += 1
+        at += 1
+        while at + 2 < lines.len() && !lines[at].is_empty() {
+            let outcome = try call(mut vm, std.text.split(lines[at], " "))
+            let answer: str = match outcome {
+                .Ok(text) => text.clone(),
+                .Err(error) => "E${error.code} ${std.text.replace(error.message, "\n", "\\n")}",
+            }
+            let bytes: Vec<u8> = Wire.Reader.take()
+            let output: str = hex(bytes.view_of())
+            calls += 1
+            let same_output: bool = lines[at + 2] == "> $output"
+                || same_eager_state(unhex(std.text.splitn(lines[at + 2], " ", 2)[1]), bytes)
+            if lines[at + 1] != "= $answer" || !same_output {
+                differences.push("line ${at + 1}: ${lines[at]}\n  rust  ${lines[at + 1]}\n        ${lines[at + 2]}\n  blood = $answer\n        > $output")
+                while at < lines.len() && !lines[at].is_empty() { at += 1 }
+                break
+            }
+            at += 3
+        }
+    }
+    differences
+}
+
+test "answers and writes what the Rust VM does" {
+    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/differential.corpus")? }
+    let scripts: u64 = 0
+    let calls: u64 = 0
+    // `Wire.Buffer` closes with a VM's output: each script gets its own bytes from `Tape`.
+    let differences: Vec<str> = provide { Tape } { compare(corpus, mut scripts, mut calls)? }
+    for i in 0..differences.len() { if i < 12 { let _ = dbg("${differences[i]}") } }
+    let _ = dbg("$scripts scripts, $calls calls, ${differences.len()} differ")
+    assert scripts > 100
+    assert differences.is_empty()
+}

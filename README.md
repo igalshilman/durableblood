@@ -1,0 +1,42 @@
+# Restate shared core, in Blood
+
+The state machine under Restate's SDKs, ported from
+[sdk-shared-core](https://github.com/restatedev/sdk-shared-core) (Rust, 9.0.0) to
+[Blood](https://github.com/anomalyco/blood) 0.0.20. Work in progress. Blood is a pre-alpha language
+without backward compatibility, and its cryptography is unaudited: this isn't for production.
+
+The behavior is Rust's; the design leans on what Blood can prove:
+
+- **Effects.** Writing to the runtime is `needs { restate.Wire }`. Replaying the journal and reading
+  the input don't declare it, so the compiler proves that they write nothing.
+- **Phases.** Each phase of an invocation is a type that owns what exists only in it (`vm/phase.blood`).
+- **Faults.** Everything the VM can fail with is one closed enum, with its code and text in one place
+  (`core/error.blood`).
+
+| | |
+|---|---|
+| `core/` | the vocabulary: types, errors, versions, retry policies |
+| `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
+| `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
+| `pb/` | generated from the protocol's schemas by `generate.sh` |
+| `tests/`, `differential/` | tests, and the generator of the corpus that compares with Rust |
+
+## Checking it
+
+    blood check && blood lint && blood test
+
+`tests/differential_tests.blood` repeats random attempts recorded from the Rust VM, and compares every
+answer and every byte. For another corpus, with sdk-shared-core checked out next to this repository:
+
+    cd differential && cargo run --release -- <seed> <scripts> > ../tests/differential.corpus
+
+## Where it differs from Rust
+
+- After `clear(key)`, `sys_state_get_keys` no longer lists the key. Rust still does when it knows the
+  whole state (`EagerState::get_keys`), which looks like a bug there. The generator avoids the case.
+- A second start message is an error; Rust starts over.
+- Proposing the result of an unknown run is an error; Rust panics.
+- `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
+
+Not ported yet: `explicit_recovery`. Left out: `sql`, `state`, `tunnel`, `cloud_keys`,
+`request_identity`, `tracing_pretty`, and the logs.

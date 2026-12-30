@@ -1,0 +1,13 @@
+[package]
+name = "differential"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Needs a checkout of sdk-shared-core next to this repository.
+[dependencies]
+restate-sdk-shared-core = { path = "../../sdk-shared-core", features = ["_protocol"] }
+bytes = "1"
+prost = "0.14"
+
+[workspace]
