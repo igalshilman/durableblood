@@ -55,7 +55,7 @@ For a project that you have already, this is the SDK alone. Blood fetches packag
 `package.lock` pins what is in it. [`template/workspace.blood`](template/workspace.blood) has the grants that go with it.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "999b708515ac4bc57e288e4af307afb6f951c11c", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "be2de46fa40531abb58b5d7479a01c15c012fdd9", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ```
 
 ## What it looks like
