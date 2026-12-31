@@ -2,8 +2,39 @@
 /// network, so the tests talk to it as Restate does.
 namespace durable;
 
-/// An action to perform, and who asked for it.
-struct Job { priv peer: u64, priv stream: u32, priv one: Try }
+/// Something to do for a request, by any thread.
+struct Job { priv peer: u64, priv stream: u32, priv work: Work }
+
+enum Work {
+    Perform(Try)
+    /// Has the handler go on, as this happened.
+    GoOn(Exchange, Happened)
+}
+
+/// What came of it.
+struct Done { priv peer: u64, priv stream: u32, priv came: Came }
+
+priv enum Came {
+    Performed(Try, restate.RunExitResult)
+    WentOn(Exchange, Reply)
+}
+
+/// Jobs that nobody does yet.
+struct Orders {
+    /// These take no time, but for what the handlers compute.
+    priv steps: Vec<Job> = [],
+    /// These may take long.
+    priv tries: Vec<Job> = [],
+}
+
+fn Job.do(move job: Job) -> Done needs { Actions, Runtime } {
+    let Job { peer, stream, work } = move job
+    let came: Came = match move work {
+        .Perform(one) => { let result: restate.RunExitResult = one.result(); .Performed(one, result) },
+        .GoOn(exchange, happened) => { let (next, reply): (Exchange, Reply) = exchange.go_on(happened); .WentOn(next, reply) },
+    }
+    Done { peer, stream, came }
+}
 
 struct Peer {
     priv id: u64,
@@ -13,7 +44,15 @@ struct Peer {
     priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
 }
 
-priv struct Talk { priv exchange: Exchange, priv heard: u64 = 0 }
+/// A request, which one thread at most is at.
+priv struct Talk {
+    /// `.None` while it is out.
+    priv exchange: Option<Exchange>,
+    /// What happened meanwhile.
+    priv news: Vec<Happened> = [],
+    /// How many bytes came.
+    priv heard: u64 = 0,
+}
 
 /// Of one request.
 priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
@@ -28,63 +67,94 @@ fn Peer.meet(id: u64) -> Peer {
 }
 
 /// `false` when the connection is over.
-fn Peer.hear(mut peer: Peer, bytes: [u8], keys: Vec<restate.IdentityKey>, mut queue: Vec<Job>) -> bool needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+fn Peer.hear(mut peer: Peer, bytes: [u8], keys: Vec<restate.IdentityKey>, mut orders: Orders) -> bool needs { Handlers, std.sys.Clock } {
     let at: u64 = 0
     while at < bytes.len() {
         let before: u64 = at
         let came = try peer.conn.receive_stream(bytes, mut at, mut peer.output)
         match move came {
-            .Ok(.Some(event)) => peer.note(keys, move event, mut queue),
+            .Ok(.Some(event)) => peer.note(keys, move event, mut orders),
             .Ok(.None) => (),
             // Of one request, which doesn't concern the others.
-            .Err(http.H2Error { stream, .. }) => { if stream == 0 || at == before { return false }; peer.forget(stream, mut queue) },
+            .Err(http.H2Error { stream, .. }) => { if stream == 0 || at == before { return false }; peer.forget(stream, mut orders) },
         }
     }
     true
 }
 
-priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: http.H2StreamEvent, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: http.H2StreamEvent, mut orders: Orders) needs { Handlers, std.sys.Clock } {
     match move event {
         .Headers { stream, headers, end_stream } => {
             let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
             let (exchange, head): (Exchange, Reply) = admit(keys, Request { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
-            peer.reply(stream, Talk { exchange }, head, mut queue)
-            if end_stream { peer.go_on(stream, [], true, mut queue) }
+            peer.talks.insert(stream, Talk { exchange: .Some(exchange) })
+            peer.reply(stream, head, mut orders)
+            if end_stream { peer.tell(stream, .Heard([], true), mut orders) }
         },
         .Data { stream, bytes, end_stream } => {
             let _more = try peer.conn.release_stream_capacity(stream, bytes.len(), mut peer.output)
-            peer.go_on(stream, bytes.view_of(), end_stream, mut queue)
+            peer.tell(stream, .Heard(bytes.view_of().to_vec(), end_stream), mut orders)
         },
-        .Trailers { stream, .. } => peer.go_on(stream, [], true, mut queue),
+        .Trailers { stream, .. } => peer.tell(stream, .Heard([], true), mut orders),
         // Restate has lost interest.
-        .Reset { stream, .. } => peer.forget(stream, mut queue),
+        .Reset { stream, .. } => peer.forget(stream, mut orders),
         .Informational { .. } | .GoAway { .. } => (),
     }
 }
 
-priv fn Peer.go_on(mut peer: Peer, stream: u32, said: [u8], is_all: bool, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
-    let .Some(Talk { exchange, heard }) = peer.talks.remove(stream) else { return }
-    let all: u64 = heard + said.len()
-    let (next, reply): (Exchange, Reply) = if all > MAX_JOURNAL { exchange.refuse("the journal is longer than 64 MB, which the SDK takes at most") } else { exchange.hear(said, is_all) }
-    peer.reply(stream, Talk { exchange: next, heard: all }, reply, mut queue)
+/// Takes what somebody did for one of its requests.
+fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
+    let Done { stream, came, .. } = move done
+    match move came {
+        .Performed(one, result) => peer.tell(stream, .Performed(one, result), mut orders),
+        .WentOn(exchange, reply) => {
+            let .Some(talk) = peer.talks.remove(stream) else { return }
+            peer.talks.insert(stream, Talk { exchange: .Some(exchange), ..talk })
+            peer.reply(stream, reply, mut orders)
+            peer.go_on(stream, mut orders)
+        },
+    }
 }
 
-/// An action that it asked for was performed.
-fn Peer.came(mut peer: Peer, job: Job, result: restate.RunExitResult, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
-    let .Some(Talk { exchange, heard }) = peer.talks.remove(job.stream) else { return }
-    let (next, reply): (Exchange, Reply) = exchange.came(job.one, result)
-    peer.reply(job.stream, Talk { exchange: next, heard }, reply, mut queue)
+priv fn Peer.tell(mut peer: Peer, stream: u32, move happened: Happened, mut orders: Orders) {
+    let .Some(found) = peer.talks.remove(stream) else { return }
+    let talk: Talk = found
+    match move happened {
+        .Heard(said, is_all) => {
+            talk.heard += said.len()
+            if talk.heard > MAX_JOURNAL { talk.news.push(.Broke("the journal is longer than 64 MB, which the SDK takes at most")) }
+            // What comes in many parts while it is out is one when it is back.
+            else if talk.news.try_pop() is .Some(last) {
+                match move last {
+                    .Heard(before, false) => { let all: Vec<u8> = before; all.push_bytes(said.view_of()); talk.news.push(.Heard(all, is_all)) },
+                    other => { talk.news.push(other); talk.news.push(.Heard(said, is_all)) },
+                }
+            } else { talk.news.push(.Heard(said, is_all)) }
+        },
+        other => talk.news.push(other),
+    }
+    peer.talks.insert(stream, talk)
+    peer.go_on(stream, mut orders)
+}
+
+/// Has somebody go on with it, if there is something new and nobody does.
+priv fn Peer.go_on(mut peer: Peer, stream: u32, mut orders: Orders) {
+    let .Some(found) = peer.talks.remove(stream) else { return }
+    let talk: Talk = found
+    if talk.exchange.is_some() && talk.news.try_remove(0) is .Some(happened) {
+        if std.mem.take(mut talk.exchange) is .Some(exchange) { orders.steps.push(Job { peer: peer.id, stream, work: .GoOn(exchange, happened) }) }
+    }
+    peer.talks.insert(stream, talk)
 }
 
 /// Has Restate make another connection for whatever it asks next.
 fn Peer.part(mut peer: Peer) { peer.conn.drain(mut peer.output) }
 
-priv fn Peer.reply(mut peer: Peer, stream: u32, move next: Talk, reply: Reply, mut queue: Vec<Job>) {
+priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders) {
     let said = try peer.say(stream, reply)
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
-    if reply.is_last || said is .Err(_) { return peer.forget(stream, mut queue) }
-    peer.talks.insert(stream, next)
-    for one in reply.tries { queue.push(Job { peer: peer.id, stream, one: one.clone() }) }
+    if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
+    for one in reply.tries { orders.tries.push(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
 }
 
 priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error } {
@@ -99,10 +169,10 @@ priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error
 }
 
 /// Nobody waits any more for what it asked for and wasn't begun.
-priv fn Peer.forget(mut peer: Peer, stream: u32, mut queue: Vec<Job>) {
+priv fn Peer.forget(mut peer: Peer, stream: u32, mut orders: Orders) {
     let _ = peer.talks.remove(stream)
     let id: u64 = peer.id
-    queue = queue.filter { job => job.peer != id || job.stream != stream }
+    orders.tries = orders.tries.filter { job => job.peer != id || job.stream != stream }
 }
 
 priv fn header(headers: Vec<http.H2Field>, name: str) -> str {

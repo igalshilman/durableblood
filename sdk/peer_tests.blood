@@ -3,12 +3,14 @@ namespace durable;
 
 priv const PARCEL: Handler<Nothing, str> = Handler { service: "Post", name: "parcel" }
 priv const LETTER: Handler<u64, str> = Handler { service: "Post", name: "letter" }
+priv const WEIGH_LETTER: Handler<str, u64> = Handler { service: "Post", name: "weigh" }
 priv const CARRY: Action<Nothing, str> = Action { name: "carry" }
 
 priv layer Post.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(PARCEL) { _ => CARRY.run(Nothing {})? }?
         call.on(LETTER) { length => "x".repeat(length) }
+        call.on(WEIGH_LETTER) { words => words.len() }
     }
 }
 
@@ -16,7 +18,9 @@ priv struct Caller {
     priv conn: http.H2Conn,
     priv output: std.bytes.Bytes,
     priv peer: Peer = Peer.meet(7),
-    priv queue: Vec<Job> = [],
+    priv orders: Orders = Orders {},
+    /// Whether no thread has time for the handlers.
+    priv is_busy: bool = false,
     /// Whether the connection is still there.
     priv goes_on: bool = true,
     priv heard: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new(),
@@ -28,11 +32,11 @@ priv struct Caller {
 
 priv fn Caller.new() -> Caller {
     let output: std.bytes.Bytes = std.bytes.Bytes.new()
-    let conn = http.H2Conn.open(.Client, http.H2Config { max_idle_frames: MANY, ..http.H2Config.streaming() }, mut output)
+    let conn = http.H2Conn.open(.Client, http.H2Config { max_idle_frames: MANY, max_send_buffered: 1 << 30, max_send_body: 1 << 30, ..http.H2Config.streaming() }, mut output)
     Caller { conn, output }
 }
 
-priv fn Caller.asks(mut c: Caller, path: str, body: Vec<u8>, is_all: bool = false) -> u32 needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { http.H2Error } {
+priv fn Caller.asks(mut c: Caller, path: str, body: Vec<u8>, is_all: bool = false) -> u32 needs { Runtime } fails { http.H2Error } {
     let headers: Vec<http.H2Field> = [http.H2Field { name: std.bytes.of_str(name), value: std.bytes.of_str(value) } for (name, value) in [
         (":method", "POST"), (":scheme", "http"), (":authority", "here"), (":path", path.clone()), ("content-type", restate.Version.V9.content_type())]]
     let stream: u32 = c.conn.open_stream(headers, false, mut c.output)?
@@ -41,16 +45,25 @@ priv fn Caller.asks(mut c: Caller, path: str, body: Vec<u8>, is_all: bool = fals
     stream
 }
 
+/// Whatever handler can go on does.
+priv fn Caller.steps(mut c: Caller) needs { Runtime } {
+    while !c.is_busy && c.orders.steps.try_remove(0) is .Some(Job { peer, stream, work: .GoOn(exchange, happened) }) {
+        let (next, reply): (Exchange, Reply) = exchange.go_on(happened)
+        c.peer.came(Done { peer, stream, came: .WentOn(next, reply) }, mut c.orders)
+    }
+}
+
 /// Each gives the other what it has to say, until neither has anything.
-priv fn Caller.talks(mut c: Caller) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+priv fn Caller.talks(mut c: Caller) needs { Runtime } {
     while c.goes_on && !(c.output.is_empty() && c.peer.output.is_empty()) {
         let asked: Vec<u8> = std.mem.replace(mut c.output, std.bytes.Bytes.new()).view_of().to_vec()
         let from: u64 = 0
         while c.goes_on && from < asked.len() {
             let to: u64 = std.num.min<u64>(from + c.portion, asked.len())
-            c.goes_on = c.peer.hear(asked[from..to], [], mut c.queue)
+            c.goes_on = c.peer.hear(asked[from..to], [], mut c.orders)
             from = to
         }
+        c.steps()
         let said: std.bytes.Bytes = std.mem.replace(mut c.peer.output, std.bytes.Bytes.new())
         let at: u64 = 0
         while at < said.len() {
@@ -76,20 +89,21 @@ priv fn Caller.has(c: Caller, stream: u32) -> Vec<u8> { c.heard.get_cloned(strea
 priv fn Caller.has_heard(c: Caller, stream: u32, words: str) -> bool { std.text.from_utf8_lossy(c.has(stream).view_of()).contains(words) }
 
 /// An action that was asked for is performed.
-priv fn Caller.performs(mut c: Caller, at: u64, result: str) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
-    let .Some(job) = c.queue.try_remove(at) else { assert false; return }
-    c.peer.came(job, .Success(std.bytes.of_str(result)), mut c.queue)
+priv fn Caller.performs(mut c: Caller, at: u64, result: str) needs { Runtime } {
+    let .Some(Job { peer, stream, work: .Perform(one) }) = c.orders.tries.try_remove(at) else { assert false; return }
+    c.peer.came(Done { peer, stream, came: .Performed(one, .Success(std.bytes.of_str(result))) }, mut c.orders)
+    c.steps()
     c.talks()
 }
 
 test "many talk over one connection, each with its own" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         // However the bytes are cut, as the network does.
         for portion in [1u64, 7, 1 << 20] {
             let c = Caller { portion, ..Caller.new() }
             let one: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
             let two: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
-            assert c.queue.len() == 2
+            assert c.orders.tries.len() == 2
             c.performs(1, "\"to two\"")
             assert c.has_heard(two, "to two") && !c.has_heard(one, "to two")
             let three: u32 = c.asks("/health", [], true)?
@@ -101,27 +115,27 @@ test "many talk over one connection, each with its own" {
 }
 
 test "who has lost interest gets nothing performed, and the others do" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         let two: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         c.conn.cancel(one, mut c.output)
         c.talks()
-        assert c.queue.len() == 1 && c.goes_on
+        assert c.orders.tries.len() == 1 && c.goes_on
         c.performs(0, "\"to two\"")
         assert c.has_heard(two, "to two")
     }
 }
 
 test "a request that breaks the rules ends, and the others go on" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         let two: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         // Room for no more bytes, of the first: nobody may say that.
         c.output.push_bytes([0, 0, 4, 8, 0, 0, 0, 0, one.to_u8(), 0, 0, 0, 0])
         c.talks()
-        assert c.goes_on && c.broken == [one] && c.queue.len() == 1
+        assert c.goes_on && c.broken == [one] && c.orders.tries.len() == 1
         c.performs(0, "\"to two\"")
         assert c.has_heard(two, "to two")
         // And what is no HTTP/2 at all ends all of it.
@@ -132,7 +146,7 @@ test "a request that breaks the rules ends, and the others go on" {
 }
 
 test "a long answer goes as the other side takes it" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/letter", journal_with("9000000"))?
         let two: u32 = c.asks("/invoke/Post/letter", journal_with("9000000"))?
@@ -141,19 +155,19 @@ test "a long answer goes as the other side takes it" {
 }
 
 test "a journal that is too long is refused, and Restate hears why" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/parcel", [])?
-        let .Some(Talk { exchange, .. }) = c.peer.talks.remove(one) else { assert false; return }
-        c.peer.talks.insert(one, Talk { exchange, heard: MAX_JOURNAL })
+        let .Some(talk) = c.peer.talks.remove(one) else { assert false; return }
+        c.peer.talks.insert(one, Talk { heard: MAX_JOURNAL, ..talk })
         c.conn.send_data(one, journal_with("").view_of(), false, mut c.output)?
         c.talks()
-        assert c.has_heard(one, "longer than 64 MB") && c.over == [one] && c.queue.is_empty() && c.goes_on
+        assert c.has_heard(one, "longer than 64 MB") && c.over == [one] && c.orders.tries.is_empty() && c.goes_on
     }
 }
 
 test "Restate may ask as often as it likes whether somebody is there" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         for _ in 0..2_000 { c.output.push_bytes([0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]); c.talks() }
@@ -163,7 +177,7 @@ test "Restate may ask as often as it likes whether somebody is there" {
 }
 
 test "a service that stops takes nothing new, and finishes what goes on" {
-    provide { std.sys.Clock.Test, Output, Journal.Live, Actor.Live, Post.Handlers } {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
         let c = Caller.new()
         let one: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
         c.peer.part()
@@ -172,5 +186,52 @@ test "a service that stops takes nothing new, and finishes what goes on" {
         assert more is .Err(_)
         c.performs(0, "\"at last\"")
         assert c.goes_on && c.has_heard(one, "at last")
+    }
+}
+
+test "a long journal is taken, whatever its parts" {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
+        let c = Caller.new()
+        // More than either side may send before the other one says that it took some.
+        let one: u32 = c.asks("/invoke/Post/weigh", journal_with("\"${"x".repeat(5_000_000)}\""))?
+        assert c.has_heard(one, "5000000") && c.over == [one]
+    }
+}
+
+test "what comes while a thread has the handler isn't lost, and it goes to the handler once" {
+    provide { std.sys.Clock.Test, OnRestate, Post.Handlers } {
+        let c = Caller { is_busy: true, ..Caller.new() }
+        let journal: Vec<u8> = journal_with("\"a letter\"")
+        let one: u32 = c.asks("/invoke/Post/weigh", journal[..5].to_vec())?
+        // No second thread gets it meanwhile, and the others are served.
+        for i in 5..journal.len() { c.conn.send_data(one, journal[i..i + 1], i + 1 == journal.len(), mut c.output)?; c.talks() }
+        assert c.orders.steps.len() == 1
+        let two: u32 = c.asks("/health", [], true)?
+        assert c.over == [two] && c.orders.steps.len() == 1
+        c.is_busy = false
+        c.steps()
+        c.talks()
+        assert c.over == [two, one] && c.has_heard(one, "8")
+        // What comes after the result of an action doesn't take its place, nor the other way around.
+        let paid: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
+        c.is_busy = true
+        let came: Vec<u8> = restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("\"carried\"") })) })
+        c.conn.send_data(paid, came[..1], false, mut c.output)?
+        c.talks()
+        c.performs(0, "\"carried\"")
+        c.conn.send_data(paid, came[1..], true, mut c.output)?
+        c.talks()
+        assert c.orders.steps.len() == 1 && !c.over.contains(paid)
+        c.is_busy = false
+        c.steps()
+        c.talks()
+        assert c.over.contains(paid) && c.has_heard(paid, "carried")
+        // And one that was given up while it was out is nobody's any more.
+        c.is_busy = true
+        let three: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
+        c.conn.cancel(three, mut c.output)
+        c.is_busy = false
+        c.talks()
+        assert c.goes_on && c.orders.tries.is_empty() && c.peer.talks.is_empty()
     }
 }

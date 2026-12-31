@@ -1,19 +1,18 @@
 /// The seam between a handler and what runs it. Everything a handler can do is a `Command`, and
-/// everything that comes back is JSON: so a handler runs the same on Restate (`Journal.Live`) and in
-/// a test that goes through all that can happen to it (`Journal.Model`).
+/// everything that comes back is JSON. A handler runs the same on Restate and in a test that goes
+/// through all that can happen to it, as the same code answers it: see `Attempt`.
 namespace durable;
 
 /// The effect of a handler. One that needs this and nothing else can't read a clock, draw a random
 /// number or call the network: it doesn't compile. What touches the world is an `Action`.
-pub service Journal {
-    /// Writes a command to the journal, or repeats it. Gives back the slot of its result.
-    fn issue(command: Command) -> Issued fails { Stop };
+pub shareable service Journal {
+    /// Writes a command to the journal, or repeats it. Gives back the slot of its result. `examples`: what may come there,
+    /// as JSON. A test takes it from these if it doesn't say more, and Restate has the real thing.
+    fn issue(command: Command, examples: () -> Vec<str>) -> Issued fails { Stop };
     /// Waits until one of the slots has its result, and tells which.
     fn first(slots: Vec<Slot>) -> u64 fails { Stop };
     /// The result in the slot, once `first` told it is there; `.None` for none.
     fn take(slot: Slot) -> Option<str> fails { Stop };
-    /// What may come there, as JSON: a test takes it from this if it doesn't say more, and Restate has the real thing.
-    fn may_give(slot: Slot, examples: () -> Vec<str>);
     /// Whether it looks like the id of an awakeable: Restate can't store the completion of anything else.
     fn is_awakeable(id: str) -> bool;
     /// Who the handler runs for.

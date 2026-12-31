@@ -77,6 +77,8 @@ priv struct Keeper {
     priv awaited: Option<u32> = .None,
     /// The calls it waits for, by the id of the result.
     priv waits: Vec<(u32, str)> = [],
+    /// How often it was asked to cancel a call.
+    priv cancels: u64 = 0,
 }
 
 priv fn Keeper.new() -> Keeper {
@@ -85,7 +87,7 @@ priv fn Keeper.new() -> Keeper {
     k
 }
 
-priv fn Keeper.begin(mut k: Keeper, input: str) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault, restate.recovery.Fault } {
+priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     k.attempts += 1
     k.is_down = false
     k.news = []
@@ -101,8 +103,8 @@ priv fn Keeper.begin(mut k: Keeper, input: str) needs { Handlers, Actions, Conne
 }
 
 /// `is_lost`: it dies, and nothing it says to that arrives.
-priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault, restate.recovery.Fault } {
-    k.visit.hear(said, false)
+priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.visit.hear(said.clone(), false)
     while !k.visit.going_on.is_empty() { k.visit.perform(0) }
     if is_lost { k.is_down = true; return }
     let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
@@ -110,7 +112,7 @@ priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Handler
     while decoder.next()? is .Some(raw) { k.obey(raw)? }
 }
 
-priv fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault, restate.recovery.Fault } {
+priv fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     let (id, next): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
     if k.awaited == .Some(id) { k.awaited = .None }
     k.tell(next, is_lost)?
@@ -158,6 +160,7 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
             let id: str = restate.recovery.decode<restate.pb.recovery.CancelInvocationActionMessage>(raw)?.invocation_id.clone()
             let known: Vec<str> = k.asked.keys_cloned().filter { key => (k.asked.get_cloned(key) ?? Asked { input: 0 }).id == id }
             assert known.len() == 1
+            k.cancels += 1
             k.asked.insert(known[0].clone(), Asked { is_cancelled: true, ..k.asked.get_cloned(known[0]) ?? Asked { input: 0 } })
         },
         .End => {
@@ -175,7 +178,7 @@ priv fn Keeper.answer(mut k: Keeper, result_id: u32, move value: restate.pb.reco
     k.news.push((result_id, restate.recovery.frame(restate.pb.recovery.ResultNotificationMessage { result_id, result: .Some(value) })))
 }
 
-priv fn Keeper.cancel(mut k: Keeper) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault, restate.recovery.Fault } {
+priv fn Keeper.cancel(mut k: Keeper) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     k.is_cancelled = true
     k.tell(restate.recovery.frame(restate.pb.recovery.SignalNotificationMessage { signal_id: .Cancel }), false)?
 }
@@ -191,7 +194,7 @@ priv fn Keeper.fail_call(mut k: Keeper, why: Failure) {
 priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key) ?? Asked { input: 0 }).input}" for key in k.asked.keys_cloned()] }
 
 /// Has random things happen until the invocation is over.
-priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault, restate.recovery.Fault } {
+priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     let k: Keeper = Keeper.new()
     let has_crashed: bool = false
     for _ in 0..500 {
@@ -249,7 +252,7 @@ test "whatever happens to an actor on the real state machine is one of the stori
         let deeds: Vec<Deed> = some_deeds(mut t, 5)
         let start = Start { state: [NOTE_KEPT.of("key").holding(7)], cancellations: 1, failures: 0 }
         let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, start) }
-        let there: Keeper = provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
+        let there: Keeper = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
         let kept: Option<str> = if there.state.get_cloned("kept") is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }
         let is_told: bool = stories.endings.any { ending =>
             let is_same: bool = match there.output {
@@ -268,7 +271,7 @@ test "whoever is cancelled cancels what it calls, until one has failed of it" {
     let deeds: Vec<Deed> = [.Ask(1), .Ask(2)]
     // Before it crashed, while the call has no id yet, and while it waits for the call.
     for told_at in 0u64..3 {
-        provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
+        provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
             let k: Keeper = Keeper.new()
             k.is_cancelled = told_at == 0
             k.begin(std.json.encode(deeds))?
@@ -279,6 +282,9 @@ test "whoever is cancelled cancels what it calls, until one has failed of it" {
             k.tell_next(false)?
             if told_at == 2 { k.cancel()? }
             assert k.has_cancelled("inv/ask 0")
+            // Once will do, whatever else it hears while it waits.
+            k.tell([], false)?
+            assert k.cancels == 1
             k.fail_call(CANCELLED)
             k.tell_next(false)?
             assert k.called() == ["inv/ask 0 1", "inv/ask 1 2"]
@@ -290,7 +296,7 @@ test "whoever is cancelled cancels what it calls, until one has failed of it" {
 
 test "a call that goes well although it was cancelled leaves that to the next" {
     let deeds: Vec<Deed> = [.Ask(1), .Ask(2)]
-    provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
         let k: Keeper = Keeper.new()
         k.begin(std.json.encode(deeds))?
         k.tell_next(false)?
@@ -300,6 +306,24 @@ test "a call that goes well although it was cancelled leaves that to the next" {
         k.tell_next(false)?
         k.tell_next(false)?
         assert k.has_cancelled("inv/ask 1")
+    }
+}
+
+test "the id of a call that is over already changes nothing" {
+    let deeds: Vec<Deed> = [.Ask(1), .Ask(2)]
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        let k: Keeper = Keeper.new()
+        k.begin(std.json.encode(deeds))?
+        let (_, its_id): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
+        let (id, _): (u32, str) = k.waits.try_remove(0) ?? (0, "")
+        k.answer(id, .Value(restate.pb.recovery.Value { content: std.bytes.of_str("2") }))
+        let (_, both): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
+        both.push_bytes(its_id.view_of())
+        k.awaited = .None
+        k.tell(both, false)?
+        assert k.called() == ["inv/ask 0 1", "inv/ask 1 2"]
+        k.tell_next(false)?
+        assert k.cancels == 0
     }
 }
 
@@ -327,14 +351,14 @@ priv fn first_start(attempt: u32) -> Vec<u8> {
 }
 
 /// Its attempt, with what it says to the start.
-priv fn opening(path: str, attempt: u32) -> Visit needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+priv fn opening(path: str, attempt: u32) -> Visit needs { Runtime } {
     let v: Visit = Visit.to(path, restate.recovery.CONTENT_TYPE)
     v.hear(first_start(attempt), false)
     v
 }
 
 test "an actor's action is tried in the next attempt, as often as it says" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
         // An error is 0x0002, and the end 0x0003.
         for (attempt, what) in [(1u32, "\0\u{2}"), (2, "\0\u{3}")] {
             let v: Visit = opening("/invoke/Tired/twice", attempt)
@@ -346,7 +370,7 @@ test "an actor's action is tried in the next attempt, as often as it says" {
 }
 
 test "an actor that doesn't stop when it has to wait does nothing" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
         let said: str = opening("/invoke/Tired/stubborn", 1).text()
         // It reads, 0x0410, and that is all.
         assert said.starts_with("\u{4}\u{10}") && !said.contains("\u{4}A") && said.len() < 40
@@ -354,7 +378,7 @@ test "an actor that doesn't stop when it has to wait does nothing" {
 }
 
 test "who has a journal is served beside actors, and answers once that is there" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
         let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", known_entries: 1 })
         body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str("\"hi\"") }) }).view_of())
         let v: Visit = Visit.to("/invoke/Plain/say", restate.Version.V9.content_type())
@@ -368,7 +392,7 @@ test "who has a journal is served beside actors, and answers once that is there"
 }
 
 test "what an endpoint with actors says to anything else" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
         for (path, content_type, status) in [("/discover", "", 200u16), ("/health", "", 200), ("/invoke/Tired/none", "", 404), ("/invoke/Tired/look", "text/plain", 415)] {
             let v: Visit = Visit.to(path, content_type)
             assert v.is_over && v.head.status == status
@@ -384,7 +408,7 @@ test "what an endpoint with actors says to anything else" {
 }
 
 test "when Restate stops listening the attempt is over" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
         let v: Visit = opening("/invoke/Tired/look", 1)
         assert !v.is_over
         v.said = []

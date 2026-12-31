@@ -134,8 +134,9 @@ that old code started. Restate avoids that by finishing a run on the version it 
 
 **Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited.
 
-A service talks HTTP/2 with Restate. Handlers don't take up a thread while they wait, so thousands can wait at the same time in one
-process. Up to 64 actions run at once, each result is stored as soon as it's there, and a handler can go on with the first one.
+A service talks HTTP/2 with Restate. An event loop has the connections, and hands the work to threads: one per core for handlers, and
+up to 64 for actions. A handler that waits takes up none of them, so thousands can wait at the same time in one process. Each result is
+stored as soon as it's there, and a handler can go on with the first one.
 When you stop a service it finishes the actions that are running. When it crashes it ends, so have whatever runs it start it again.
 An actor performs one action at a time. HTTP/1.1 isn't supported.
 

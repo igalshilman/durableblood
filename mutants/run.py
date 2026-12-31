@@ -207,7 +207,7 @@ def targets_of(copy, path):
     """What to test, one after the other: what is quick first."""
     top, inner = path.split("/")[:2]
     if top == "examples": return [[f"examples/{inner}/"]]
-    if top == "sdk": return [["sdk/", "examples/"]]
+    if top == "sdk": return [["sdk/"], ["examples/"]]
     if path == "restate/package.blood": return [[]]
     parts = sorted(f"restate/{d}/" for d in os.listdir(os.path.join(copy, "restate")) if glob.glob(os.path.join(copy, "restate", d, "*_tests.blood")))
     return [[f"restate/{inner}/"], parts] if inner in SLICES else [parts]

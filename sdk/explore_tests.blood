@@ -48,6 +48,18 @@ priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
             let _ = durable.sleep(1)?
             1
         },
+        "one after the other, as they come" => {
+            let one: Future<u64> = CHARGE.start(1)?
+            let two: Future<u64> = CHARGE.start(2)?
+            let both: Vec<Slot> = [one.slot(), two.slot()]
+            if durable.first(both)? == 0 { let _ = one.wait()?; durable.first(both)? } else { let _ = two.wait()?; 1 - durable.first(both)? }
+        },
+        "tidies up" => {
+            let answered = try ANSWER.create()?.future.wait()
+            if answered is .Err(.Interrupted) { fail .Interrupted }
+            let _ = durable.sleep(1)?
+            CHARGE.run(1)?
+        },
         _ => 0,
     }
 }
@@ -65,7 +77,7 @@ priv layer Shop.World: Actions {
 }
 
 priv fn stories_of(how: str, start: Start = Start {}) -> Stories<u64> {
-    provide { Journal.Simulated, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, start) }
+    provide { News.Never, Journal.Replayed, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, start) }
 }
 
 priv const NOTHING_GOES_WRONG: Start = Start { lost_answers: 0, failures: 0 }
@@ -206,6 +218,18 @@ test "a cancellation waits for what undoes things" {
         let stories: Stories<u64> = stories_of("undoes it", Start { cancellations: 1 })
         stories.expect_always("undone") { end => end.performed(REFUND).len() >= 1 }
         stories.expect_sometimes("and is heard after") { end => end.outcome == .Failed(CANCELLED) }
+    }
+}
+
+test "whoever has heard of a cancellation can tidy up, and wait as ever" {
+    let cancelled = stories_of("tidies up", Start { cancellations: 1, failures: 0 }).endings.filter { end => end.was_cancelled() }
+    assert !cancelled.is_empty() && cancelled.all { end => end.outcome == .Returned(1) }
+}
+
+test "a result that was taken isn't the first any more" {
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("one after the other, as they come", NOTHING_GOES_WRONG)
+        stories.expect_always("the second time it is the other one") { end => end.outcome == .Returned(1) }
     }
 }
 

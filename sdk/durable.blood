@@ -62,9 +62,7 @@ pub fn Action.run<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out
 /// Starts an action without waiting for it. It has to be waited for: then all that were started run at the same time, and the
 /// handler goes on when they came back.
 pub fn Action.start<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: "" })?
-    Journal.may_give(issued.slot, { => json_examples<Out>() })
-    Future<Out> { slot: issued.slot }
+    Future<Out> { slot: Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: "" }, { => json_examples<Out>() })?.slot }
 }
 
 /// The handler of the object with the key: `ADD.of("book").call(1)?`. One of an object is only called so.
@@ -92,13 +90,12 @@ pub fn Handler.until_done<In: std.Json, Out: std.Json>(handler: Handler<In, Out>
 }
 
 pub fn Handler.start<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Call { target: target_of(handler), input: std.json.encode(input), once: "" })?
-    Future<Out> { slot: issued.slot }
+    Future<Out> { slot: issue(.Call { target: target_of(handler), input: std.json.encode(input), once: "" })? }
 }
 
 /// Has the handler called, now or later, and doesn't wait.
 pub fn Handler.send<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) needs { Journal } fails { Stop } {
-    let _ = Journal.issue(.Send { target: target_of(handler), input: std.json.encode(input), delay_ms })?
+    let _ = issue(.Send { target: target_of(handler), input: std.json.encode(input), delay_ms })?
 }
 
 priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
@@ -108,24 +105,21 @@ priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
 // --- State
 
 pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Get { service: state.service.clone(), key: state.name.clone() })?
-    let _ = Journal.first([issued.slot])?
-    if Journal.take(issued.slot)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+    if ask(.Get { service: state.service.clone(), key: state.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 pub fn State.set<T: std.Json>(state: State<T>, value: T) needs { Journal } fails { Stop } {
-    let _ = Journal.issue(.Set { service: state.service.clone(), key: state.name.clone(), value: std.json.encode(value) })?
+    let _ = issue(.Set { service: state.service.clone(), key: state.name.clone(), value: std.json.encode(value) })?
 }
 
 pub fn State.clear<T>(state: State<T>) needs { Journal } fails { Stop } {
-    let _ = Journal.issue(.Clear { service: state.service.clone(), key: state.name.clone() })?
+    let _ = issue(.Clear { service: state.service.clone(), key: state.name.clone() })?
 }
 
 // --- Awakeables
 
 pub fn Awakeable.create<T: std.Json + std.Draw>(awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Awakeable { name: awakeable.name.clone() })?
-    Journal.may_give(issued.slot, { => json_examples<T>() })
+    let issued: Issued = Journal.issue(.Awakeable { name: awakeable.name.clone() }, { => json_examples<T>() })?
     Ticket<T> { id: issued.id.clone(), future: Future<T> { slot: issued.slot } }
 }
 
@@ -144,21 +138,19 @@ pub fn Awakeable.reject<T>(_awakeable: Awakeable<T>, id: str, failure: Failure) 
 /// Restate would have the handler try forever with an id that isn't one, and its object is blocked.
 priv fn complete(id: str, move result: Result<str, Failure>) needs { Journal } fails { Stop } {
     if !Journal.is_awakeable(id) { fail .Failed(Failure { message: "not the id of an awakeable: $id", code: 400 }) }
-    let _ = Journal.issue(.Complete { id: id.clone(), result })?
+    let _ = issue(.Complete { id: id.clone(), result })?
 }
 
 // --- Promises of a workflow
 
 /// Its result, once somebody completes it, or did.
 pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Journal } fails { Stop } {
-    Future<T> { slot: Journal.issue(.AwaitPromise { service: promise.service.clone(), name: promise.name.clone() })?.slot }
+    Future<T> { slot: issue(.AwaitPromise { service: promise.service.clone(), name: promise.name.clone() })? }
 }
 
 /// What it was completed with, if it was. One that was rejected fails.
 pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal } fails { Stop } {
-    let slot: Slot = Journal.issue(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })?.slot
-    let _ = Journal.first([slot])?
-    if Journal.take(slot)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+    if ask(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 /// Fails when it is completed already, whatever with: with the code 409.
@@ -171,9 +163,7 @@ pub fn Promise.reject<T>(promise: Promise<T>, failure: Failure) needs { Journal 
 }
 
 priv fn complete_promise(service: str, name: str, move result: Result<str, Failure>) needs { Journal } fails { Stop } {
-    let slot: Slot = Journal.issue(.CompletePromise { service: service.clone(), name: name.clone(), result })?.slot
-    let _ = Journal.first([slot])?
-    let _ = Journal.take(slot)?
+    let _ = ask(.CompletePromise { service: service.clone(), name: name.clone(), result })?
 }
 
 // --- Waiting
@@ -199,21 +189,29 @@ pub fn durable.sleep(ms: u64) needs { Journal } fails { Stop } {
 }
 
 /// For `durable.first`.
-pub fn durable.timer(ms: u64) -> Slot needs { Journal } fails { Stop } { Journal.issue(.Sleep { ms })?.slot }
+pub fn durable.timer(ms: u64) -> Slot needs { Journal } fails { Stop } { issue(.Sleep { ms })? }
 
 // --- What would differ in every attempt
 
 /// The time, in milliseconds since the Unix epoch.
 pub fn durable.now() -> u64 needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Now)?
-    let _ = Journal.first([issued.slot])?
-    from_json<u64>(Journal.take(issued.slot)? ?? "null")?
+    from_json<u64>(ask(.Now)? ?? "null")?
 }
 
 pub fn durable.random() -> u64 needs { Journal } { Journal.random() }
 
 /// The key of the object the handler is of.
 pub fn durable.key() -> str needs { Journal } { Journal.invocation().key.clone() }
+
+/// Does it, and doesn't wait for a result.
+priv fn issue(command: Command) -> Slot needs { Journal } fails { Stop } { Journal.issue(command, nothing_to_say)?.slot }
+
+/// Does it, and gives back what comes of it.
+priv fn ask(command: Command) -> Option<str> needs { Journal } fails { Stop } {
+    let slot: Slot = issue(command)?
+    let _ = Journal.first([slot])?
+    Journal.take(slot)?
+}
 
 /// Who has nothing to say, such as with an empty body, says `null`.
 priv fn from_json<T: std.Json>(text: str) -> T fails { Stop } {

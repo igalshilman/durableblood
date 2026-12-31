@@ -1,0 +1,277 @@
+/// How a handler runs. It decides by what it did and what came of it, and by nothing else. So nobody holds it while it
+/// waits: it is left, and called again from its first line when there is more to know. Up to where it was it does the same
+/// again, and gets the same.
+///
+/// `Attempt` is that handler, on its way: it has all it did, all that came, and the rules for which of it the handler gets to
+/// know when. Whose side it is on makes the rest happen. On Restate that is a `Session`, or `Acting` for an actor. In a test it is
+/// a `Story`, so what holds there holds for the same code.
+namespace durable;
+
+/// One thing that a handler did, and what came of it.
+struct Entry {
+    priv command: Command,
+    /// Of an awakeable, for others to complete it with.
+    priv id: str = "",
+    /// `.None` until it has one. `.Ok(.None)` is a result without a value.
+    priv result: Option<Result<Option<str>, Failure>> = .None,
+    priv was_waited_for: bool = false,
+    /// The handler was told that the result is there.
+    priv was_heard: bool = false,
+
+    // The rest is only for stories.
+
+    /// The JSON of what may come, if the world of the test says nothing.
+    priv examples: Vec<str> = [],
+    /// What the handler did, if the story has it do another thing: see `check`.
+    priv meant: Option<Command> = .None,
+    /// It didn't happen, and the handler believes that it did: see `check`.
+    priv is_left_out: bool = false,
+    /// The result of an action that ended, on its way to Restate.
+    priv under_way: Option<Result<Option<str>, Failure>> = .None,
+    /// How often an action was tried.
+    priv tries: u32 = 0,
+    /// Of a call that the test answers: its caller was cancelled, and so was it.
+    priv is_cancelled: bool = false,
+    /// What the handler waited for instead when the result came, if so.
+    priv came_while: str = "",
+}
+
+/// Stands for the cancellation among what came.
+const CANCEL: Slot = Slot { raw: 4_294_967_295 }
+
+struct Attempt {
+    priv target: Target,
+    priv input: str = "",
+    priv invocation: Invocation = Invocation {},
+    priv kind: Kind = .Service,
+    priv side: Side = .Story,
+    priv entries: Vec<Entry> = [],
+    /// The entries that have a result, in the order these came, and `CANCEL`.
+    priv settled: Vec<Slot> = [],
+    /// What the random numbers start from.
+    priv seed: u64 = 0,
+
+    // How far the handler is since it was called the last time.
+
+    priv at: u64 = 0,
+    /// How many of the settled it was let to see.
+    priv seen: u64 = 0,
+    /// Of each entry, whether there is a result that it may take: a future gives it once.
+    priv is_there: Vec<bool> = [],
+    /// Whether the invocation was cancelled, and it has yet to hear of it.
+    priv is_cancelled: bool = false,
+    priv random: u64 = 0,
+    priv rest: Rest = .Runs,
+
+    // What came of it, for whoever serves.
+
+    /// The actions to perform.
+    priv tries: Vec<Try> = [],
+    /// Restate was told all.
+    priv is_over: bool = false,
+}
+
+/// Who has things happen.
+@derive(std.Default)
+enum Side {
+    @std.Default(default)
+    Story
+    Handler(Session)
+    Actor(Acting)
+}
+
+/// What a side is told.
+enum Happened {
+    /// Restate said this, and whether that is all.
+    Heard(Vec<u8>, bool)
+    Performed(Try, restate.RunExitResult)
+    /// The handler got to know all there was.
+    Asked
+    Ended(Result<str, Failure>)
+    /// It can't go on.
+    Broke(str)
+}
+
+/// How far it got.
+enum Rest {
+    Runs
+    /// For one of these.
+    Waits(Vec<Slot>)
+    Ended(Result<str, Failure>)
+    /// The handler has a mistake.
+    Wrong(str)
+}
+
+/// The other side of the journal: whoever calls a handler enters an attempt before, and leaves it after.
+pub shareable service Replay {
+    fn enter(move attempt: Attempt);
+    fn leave() -> Attempt;
+}
+
+/// What the attempt asks when all it knows is told: whether there is more by now. The side it is on does what the handler did, and
+/// adds what came.
+pub shareable service News { fn more(mut a: Attempt) -> bool; }
+
+/// In a story nothing happens while the handler runs.
+pub layer News.Never: News { fn more(mut _a: Attempt) -> bool { false } }
+
+/// Each thread has an attempt of its own.
+pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
+    let all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>> = std.sync.Shared.new_mutex<std.BTreeMap<u64, Attempt>>(std.BTreeMap.new())
+    fn enter(move attempt: Attempt) { put_back(all, attempt) }
+    fn leave() -> Attempt { lift(all) }
+    fn issue(command: Command, examples: () -> Vec<str>) -> Issued fails { Stop } { let a: Attempt = lift(all); let came = try a.issue(command, examples); put_back(all, a); came? }
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { let a: Attempt = lift(all); let came = try a.first(slots); put_back(all, a); came? }
+    fn take(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.take(slot); put_back(all, a); came? }
+    fn does(commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.does(commands, examples); put_back(all, a); came? }
+    fn is_awakeable(id: str) -> bool { let a: Attempt = lift(all); let is_one: bool = if a.side is .Story { id.starts_with("awakeable ") } else { is_awakeable_id(id) }; put_back(all, a); is_one }
+    fn invocation() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
+    fn running() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
+    fn random() -> u64 { let a: Attempt = lift(all); let drawn: u64 = splitmix(mut a.random); put_back(all, a); drawn }
+}
+
+/// Nobody else asks for the one of this thread. So the others aren't held up while it is out.
+priv fn lift(all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>>) -> Attempt {
+    let me: u64 = this_thread()
+    std.sync.Shared.with_mutex<std.BTreeMap<u64, Attempt>, Attempt>(all, { mut all: std.BTreeMap<u64, Attempt> => all.remove(me) ?? nobody() })
+}
+
+priv fn put_back(all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>>, move attempt: Attempt) {
+    let me: u64 = this_thread()
+    let one: Option<Attempt> = .Some(attempt)
+    std.sync.Shared.with_mutex<std.BTreeMap<u64, Attempt>, ()>(all, { mut all: std.BTreeMap<u64, Attempt> => if std.mem.take(mut one) is .Some(a) { all.insert(me, a) } })
+}
+
+/// As many handlers run at the same time as there are threads, and each has what is its own under this.
+fn this_thread() -> u64 { std.perf.thread_id() }
+
+/// For a handler that nobody called.
+priv fn nobody() -> Attempt { Attempt { target: Target { service: "", handler: "" }, rest: .Waits([]) } }
+
+/// Calls the handler, from its first line.
+fn Attempt.run(move attempt: Attempt) -> Attempt needs { Handlers, Replay } {
+    let call = Serving { target: attempt.target.clone(), input: attempt.input.clone() }
+    Replay.enter(Attempt { at: 0, seen: 0, is_there: [], is_cancelled: false, random: attempt.seed, rest: .Runs, ..attempt })
+    let served = try Handlers.serve(mut call)
+    let ran: Attempt = Replay.leave()
+    if ran.rest is .Runs { ran.rest = ran.end_of(served, call.output) }
+    ran
+}
+
+priv fn Attempt.end_of(a: Attempt, served: Result<(), Stop>, output: Option<Result<str, Failure>>) -> Rest {
+    match served {
+        .Err(.Failed(why)) => return .Ended(.Err(why.clone())),
+        .Err(.Interrupted) => return .Wrong("fails with .Interrupted by itself"),
+        .Ok(_) => (),
+    }
+    for entry in a.entries {
+        if entry.command is .Run { action, .. } && !entry.was_waited_for { return .Wrong("starts $action, and never waits for it: it doesn't happen") }
+    }
+    .Ended(output.clone() ?? .Err(Failure { message: "the handler gave no result" }))
+}
+
+priv fn Attempt.issue(mut a: Attempt, command: Command, examples: () -> Vec<str>) -> Issued needs { News } fails { Stop } {
+    // It didn't care that it was interrupted.
+    if !(a.rest is .Runs) { fail .Interrupted }
+    let is_story: bool = a.side is .Story
+    // It may do so without ever waiting for anything.
+    if is_story && a.at >= LONGEST_STORY { a.rest = .Wrong("never ends"); fail .Interrupted }
+    let at: u64 = a.at
+    a.at += 1
+    a.is_there.push(false)
+    if at == a.entries.len() {
+        let entry = Entry { command: command.clone() }
+        if is_story { entry.examples = examples() }
+        if is_story && command is .Awakeable { name } { entry.id = awakeable_id(name, a.invocation.id, at) }
+        a.entries.push(entry)
+        // Restate gives it its id.
+        if !is_story && command is .Awakeable { .. } { let _ = News.more(mut a) }
+    }
+    let Entry { command: said, meant, id, .. } = a.entries[at]
+    let before: Command = meant ?? said
+    if before != command { a.rest = .Wrong("the handler isn't deterministic: in a replay it did `$command`, and before `$before`"); fail .Interrupted }
+    Issued { slot: Slot { raw: at.to_u32() }, id: id.clone() }
+}
+
+/// Which of them has its result first, for a handler that waits for one.
+priv fn Attempt.first(mut a: Attempt, slots: Vec<Slot>) -> u64 needs { News } fails { Stop } {
+    if !(a.rest is .Runs) { fail .Interrupted }
+    for slot in slots { a.entries[slot.index()].was_waited_for = true }
+    loop {
+        if a.known(slots)? is .Some(which) { return which }
+        a.rest = .Waits(slots.clone())
+        if !News.more(mut a) { fail .Interrupted }
+        a.rest = .Runs
+    }
+}
+
+/// Looks at one result after the other until one of the slots has its own: a replay, which has them all from the start,
+/// then sees what the handler saw before.
+priv fn Attempt.known(mut a: Attempt, slots: Vec<Slot>) -> Option<u64> fails { Stop } {
+    // An actor hears what became of a call, as that is cancelled too.
+    let is_steady: bool = a.kind.is_of_actor() || slots.all { slot => is_steady(a.entries[slot.index()].command) }
+    loop {
+        if a.is_cancelled && !is_steady {
+            a.is_cancelled = false
+            fail .Failed(CANCELLED.clone())
+        }
+        for i in 0..slots.len() {
+            if a.is_there[slots[i].index()] {
+                a.entries[slots[i].index()].was_heard = true
+                return .Some(i)
+            }
+        }
+        if a.seen == a.settled.len() { return .None }
+        a.seen += 1
+        let came: Slot = a.settled[a.seen - 1]
+        if came == CANCEL { a.is_cancelled = true } else { a.is_there[came.index()] = true }
+    }
+}
+
+/// It has its result now.
+fn Attempt.settle(mut a: Attempt, at: u64, move result: Result<Option<str>, Failure>) {
+    a.entries[at].result = .Some(result)
+    a.settled.push(Slot { raw: at.to_u32() })
+}
+
+priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
+    a.is_there[slot.index()] = false
+    match a.entries[slot.index()].result {
+        .Some(.Ok(value)) => value.clone(),
+        .Some(.Err(why)) => {
+            // A call it was passed on to: so the handler hears of it.
+            if a.entries[slot.index()].command is .Call { .. } && why.is_cancellation() { a.is_cancelled = false }
+            fail .Failed(why.clone())
+        },
+        .None => fail .Interrupted,
+    }
+}
+
+/// Whether somebody cancelled it, and it doesn't know yet.
+fn Attempt.is_to_be_cancelled(a: Attempt) -> bool { a.is_cancelled || a.settled[a.seen..].any({ came => came == CANCEL }) }
+
+/// For an actor.
+priv fn Attempt.does(mut a: Attempt, commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> needs { News } fails { Stop } {
+    let last: Slot = CANCEL
+    for command in commands { last = a.issue(command, examples)?.slot }
+    let _ = a.first([last])?
+    a.take(last)?
+}
+
+fn Slot.index(slot: Slot) -> u64 { slot.raw.to_u64() }
+
+/// The SplitMix64 generator: enough for ids and sampling, and nothing secret.
+@overflow(wrap)
+priv fn splitmix(mut seed: u64) -> u64 {
+    seed = seed + 0x9E37_79B9_7F4A_7C15
+    let z: u64 = (seed ^ (seed >> 30)) * 0xBF58_476D_1CE4_E5B9
+    let y: u64 = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    y ^ (y >> 31)
+}
+
+/// The id of an invocation, of 24 bytes, and the number of a signal or, of old, an entry.
+priv fn is_awakeable_id(id: str) -> bool {
+    if !id.starts_with("sign_1") && !id.starts_with("prom_1") { return false }
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(id[6..], .UrlNoPad)
+    raw is .Some(bytes) && bytes.len() == 28
+}

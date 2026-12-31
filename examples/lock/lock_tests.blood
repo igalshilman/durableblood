@@ -52,7 +52,7 @@ test "also when a job fails, or somebody cancels it" {
 }
 
 /// Several that want it at once, and nothing else goes wrong.
-priv fn stories_of(others: Vec<str>, move start: durable.Start) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Model } {
+priv fn stories_of(others: Vec<str>, move start: durable.Start) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Replay } {
     durable.explore(Job.run_handler, "a", durable.Start { beside: others.map { name => Job.run_handler.with(name) }, ..start })
 }
 

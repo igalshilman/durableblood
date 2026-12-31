@@ -102,7 +102,8 @@ priv layer Office.Handlers: Handlers needs { Journal } {
 test "all that is said is looked at, but for what may be anything" {
     provide { Anything, Office.Handlers } {
         let start = Start { failures: 0, lost_answers: 0 }
-        let wrong: Vec<str> = unnoticed_slips(RUN, 5, start, { mut stories => stories.expect_always("fine") { _ => true } })
+        let stories: Stories<str> = explore(RUN, 5, start)
+        let wrong: Vec<str> = unnoticed_slips(RUN, 5, start, mut stories, { mut stories => stories.expect_always("fine") { _ => true } })
         assert std.text.join(wrong, "\n") == std.text.join([
             "Office/run gets it wrong: Desk/stamp.of, Desk/stamp (such as \"something else\" instead of \"a\")",
             "Office/run gets it wrong: Office/print, Office/print.delay_ms (such as \"something else\" instead of \"page\")",
@@ -112,7 +113,7 @@ test "all that is said is looked at, but for what may be anything" {
             "Desk/stamp gets it wrong: count (such as 6 instead of 5)",
         ], "\n")
         let whatever: Vec<str> = ["send.items", "send.to", "Office/print", "returns", "Desk/stamp.of"]
-        assert unnoticed_slips(RUN, 5, Start { whatever: whatever.clone(), ..start.clone() }, { mut stories =>
+        assert unnoticed_slips(RUN, 5, Start { whatever: whatever.clone(), ..start.clone() }, mut stories, { mut stories =>
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) }
         }) == ["Office/run gets it wrong: send.cents (such as 6 instead of 5)"]
         // A whole step, and not one that starts the same.

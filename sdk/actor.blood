@@ -8,8 +8,8 @@
 namespace durable;
 
 /// The effect of an actor's handler, as `Journal` is of the others: with one of them it can't use what is for the other.
-pub service Actor {
-    /// Does all of it, and gives the result of the last. `examples`: see `Journal.may_give`.
+pub shareable service Actor {
+    /// Does all of it, and gives the result of the last. `examples`: see `Journal.issue`.
     fn does(commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop };
     fn running() -> Invocation;
 }

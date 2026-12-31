@@ -6,7 +6,7 @@
 /// the compiler, not by a test.
 namespace restate;
 
-pub service Wire {
+pub shareable service Wire {
     /// Writes one whole frame.
     fn send(frame: [u8]);
     /// Ends the output. The VM sends nothing after it.
@@ -14,7 +14,7 @@ pub service Wire {
 }
 
 /// The other end of `Wire.Buffer`.
-pub service Wire.Reader {
+pub shareable service Wire.Reader {
     /// The bytes written since the last take.
     fn take() -> Vec<u8>;
     /// Whether the output ended.

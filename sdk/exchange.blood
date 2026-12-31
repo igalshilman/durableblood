@@ -2,10 +2,12 @@
 /// and which actions to perform. Nothing here touches the network or a thread, so the tests take the same steps.
 namespace durable;
 
-/// What became of a request.
+/// What it takes to go on with a request: the handlers, their journal, a place for the output, and the time.
+bundle Runtime = { Handlers, Replay, News, restate.Wire, restate.Wire.Reader, std.sys.Clock }
+
+/// A request that goes on.
 enum Exchange {
-    Handler(Session)
-    Actor(Acting)
+    Invocation(Attempt)
     /// All was said.
     Over
 }
@@ -14,7 +16,7 @@ struct Reply {
     priv head: Option<Response> = .None,
     priv body: Vec<u8> = [],
     priv is_last: bool = false,
-    /// To perform, at the same time. The results go to `Exchange.came`.
+    /// To perform, at the same time. What comes of them is told with `Exchange.go_on`.
     priv tries: Vec<Try> = [],
 }
 
@@ -27,66 +29,56 @@ fn admit(keys: Vec<restate.IdentityKey>, request: Request, signature: restate.Si
 fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
     if answer_to(request) is .Some(answer) { return all_said(answer) }
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
-    let target = Target { service: parts[1].clone(), handler: parts[2].clone() }
-    if served().any({ one => one.kind.is_of_actor() && one.service == target.service && one.name == target.handler }) {
-        let made = try restate.recovery.RecoveryVm.new(.Some(request.content_type.clone()))
-        match move made {
-            .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
-            .Ok(vm) => {
-                let head = Response { content_type: vm.response_head().headers[0].value.clone() }
-                (.Actor(Acting { vm, target }), Reply { head: .Some(head) })
-            },
-        }
+    let kind: Kind = for one in served() { if one.service == parts[1] && one.name == parts[2] { break one.kind } } else { .Service }
+    let opened = try Side.open(kind, request.content_type)
+    match move opened {
+        .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
+        .Ok((side, answers_in)) => (.Invocation(Attempt { target: Target { service: parts[1].clone(), handler: parts[2].clone() }, kind, side }), Reply { head: .Some(Response { content_type: answers_in }) }),
+    }
+}
+
+/// Also gives back the content type of the answer.
+priv fn Side.open(kind: Kind, content_type: str) -> (Side, str) fails { restate.Error } {
+    if kind.is_of_actor() {
+        let vm: restate.recovery.RecoveryVm = restate.recovery.RecoveryVm.new(.Some(content_type.clone()))?
+        let answers_in: str = vm.response_head().headers[0].value.clone()
+        (.Actor(Acting { vm }), answers_in)
     } else {
-        let made = try restate.CoreVm.new(.Some(request.content_type.clone()))
-        match move made {
-            .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
-            .Ok(vm) => {
-                let head = Response { content_type: vm.response_head().headers[0].value.clone() }
-                (.Handler(Session { vm, target }), Reply { head: .Some(head) })
-            },
-        }
+        let vm: restate.CoreVm = restate.CoreVm.new(.Some(content_type.clone()))?
+        let answers_in: str = vm.response_head().headers[0].value.clone()
+        (.Handler(Session { vm }), answers_in)
     }
 }
 
 priv fn all_said(answer: Response) -> (Exchange, Reply) { (.Over, Reply { body: answer.body.clone(), head: .Some(answer.clone()), is_last: true }) }
 
-/// The next part of the request came.
-fn Exchange.hear(move exchange: Exchange, said: [u8], is_all: bool) -> (Exchange, Reply) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
-    match move exchange {
-        .Handler(session) => { let next: Session = session; next.hear(said, is_all); next.reply() },
-        .Actor(acting) => { let next: Acting = acting; next.hear(said, is_all); next.reply() },
-        .Over => (.Over, Reply {}),
+/// Something happened: calls the handler if that has it go on.
+fn Exchange.go_on(move exchange: Exchange, happened: Happened) -> (Exchange, Reply) needs { Runtime } {
+    let .Invocation(attempt) = move exchange else { return (.Over, Reply {}) }
+    let a: Attempt = attempt
+    if a.tell(happened) {
+        a = a.run()
+        match a.rest.clone() {
+            .Ended(result) => { let _ = a.tell(.Ended(result.clone())) },
+            .Wrong(why) => { let _ = a.tell(.Broke("the handler has a mistake: $why")) },
+            .Runs | .Waits(_) => (),
+        }
+    }
+    let reply = Reply { body: restate.Wire.Reader.take(), tries: std.mem.take(mut a.tries), is_last: a.is_over }
+    (if reply.is_last { .Over } else { .Invocation(a) }, reply)
+}
+
+/// Tells the side of the attempt, and gives back whether the handler knows more by that.
+priv fn Attempt.tell(mut a: Attempt, happened: Happened) -> bool needs { restate.Wire, std.sys.Clock } {
+    match std.mem.take(mut a.side) {
+        .Handler(session) => { let s: Session = session; let is_more: bool = s.take_note(mut a, happened); a.is_over = s.is_over(); a.side = .Handler(s); is_more },
+        .Actor(acting) => { let s: Acting = acting; let is_more: bool = s.take_note(mut a, happened); a.is_over = s.vm.should_close_output(); a.side = .Actor(s); is_more },
+        .Story => false,
     }
 }
 
-/// An action was performed.
-fn Exchange.came(move exchange: Exchange, one: Try, result: restate.RunExitResult) -> (Exchange, Reply) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
-    match move exchange {
-        .Handler(session) => { let next: Session = session; next.came(one.slot, result); next.reply() },
-        .Actor(acting) => { let next: Acting = acting; next.came(one.retry, result); next.reply() },
-        .Over => (.Over, Reply {}),
-    }
-}
+/// What the attempt asks on Restate.
+layer News.OfRestate: News needs { restate.Wire, std.sys.Clock } { fn more(mut a: Attempt) -> bool { a.tell(.Asked) } }
 
-/// For a request that can't go on. Restate shows why.
-fn Exchange.refuse(move exchange: Exchange, why: str) -> (Exchange, Reply) needs { restate.Wire, restate.Wire.Reader } {
-    match move exchange {
-        .Handler(session) => { let next: Session = session; next.vm.notify_error(restate.Error.new(500, why.clone())) },
-        .Actor(acting) => { let next: Acting = acting; next.vm.notify_error(restate.Error.new(500, why.clone())) },
-        .Over => (),
-    }
-    (.Over, Reply { body: restate.Wire.Reader.take(), is_last: true })
-}
-
-priv fn Session.reply(move session: Session) -> (Exchange, Reply) needs { restate.Wire.Reader } {
-    let next: Session = session
-    let reply = Reply { body: restate.Wire.Reader.take(), tries: next.take_tries(), is_last: next.is_over() }
-    (if reply.is_last { .Over } else { .Handler(next) }, reply)
-}
-
-priv fn Acting.reply(move acting: Acting) -> (Exchange, Reply) needs { restate.Wire.Reader } {
-    let next: Acting = acting
-    let reply = Reply { body: restate.Wire.Reader.take(), tries: next.take_tries(), is_last: next.vm.should_close_output() }
-    (if reply.is_last { .Over } else { .Actor(next) }, reply)
-}
+/// Restate, for the tests that say what it says.
+bundle OnRestate = { Output, News.OfRestate, Journal.Replayed }

@@ -1,28 +1,7 @@
 /// One way things can go, as data: the invocations there are, what is in the journal of each, and what
 /// the objects hold. A handler decides by its journal and by nothing else: run it on that, and it gets
-/// as far as the story does. What happens next is an event to add, and `explore` adds each there can be.
+/// as far as the story does: see `Attempt`. What happens next is an event to add, and `explore` adds each there can be.
 namespace durable;
-
-priv struct Entry {
-    priv command: Command,
-    /// `.None` until it has one. `.Ok(.None)` is a result without a value.
-    priv result: Option<Result<Option<str>, Failure>> = .None,
-    /// The result of an action that ended, on its way to Restate.
-    priv under_way: Option<Result<Option<str>, Failure>> = .None,
-    /// How often an action was tried.
-    priv tries: u32 = 0,
-    /// The JSON of what may come, if the world of the test says nothing.
-    priv examples: Vec<str> = [],
-    priv was_waited_for: bool = false,
-    /// Of a call that the test answers: its caller was cancelled, and so was it.
-    priv is_cancelled: bool = false,
-    /// It didn't happen, and the handler believes that it did: see `check`.
-    priv is_left_out: bool = false,
-    /// What the handler waited for instead when the result came, if so.
-    priv came_while: str = "",
-    /// The handler was told that the result is there.
-    priv was_heard: bool = false,
-}
 
 /// An action without a result, that is performed at the same time as others. One with a limit is alone.
 fn has_company(entry: Entry) -> bool { entry.command is .Run { retry, .. } && !(retry is .AtMost(_)) && entry.result.is_none() }
@@ -99,9 +78,11 @@ priv struct Told {
 
 @derive(Eq)
 priv struct Performed { priv action: str, priv input: str }
-/// `slot`: of the call that waits, or `NO_RESULT` for a call that is yet to come.
+/// `slot`: of the call that waits, or `NOWHERE` for a call that is yet to come.
 @derive(Eq)
 priv struct Timer { priv call: str, priv slot: Slot, priv due: u64 }
+/// Of a timer that no handler waits for.
+const NOWHERE: Slot = CANCEL
 /// `results`: it is completed with one of these.
 priv struct Completed { priv id: str, priv results: Vec<Result<str, Failure>> }
 
@@ -121,7 +102,10 @@ fn Call.callee(call: Call, slot: u64) -> str {
     if call.crashes == 0 { "${call.id}/$slot" } else { "${call.id}/${call.crashes}.$slot" }
 }
 
-/// What the actor got for it before it crashed, if it did.
+/// Whether the actor did it before it crashed.
+fn Call.has_done(call: Call, command: Command) -> bool { call.past.any { old => old.command.is_again(command) } }
+
+/// What it got for it then, if it did.
 fn Call.known(call: Call, command: Command) -> Option<Result<Option<str>, Failure>> {
     let .Some(at) = call.past.find_index({ old => old.command.is_again(command) }) else { return .None }
     call.past[at].result.clone()
@@ -172,7 +156,7 @@ fn Story.fingerprint(story: Story) -> str {
         let all: Vec<Entry> = entries.clone()
         for entry in past { all.push(entry.clone()) }
         for entry in all {
-            let Entry { command, result, under_way, tries, examples: _, was_waited_for, is_cancelled, is_left_out, came_while, was_heard } = entry
+            let Entry { command, id: _, meant: _, result, under_way, tries, examples: _, was_waited_for, is_cancelled, is_left_out, came_while, was_heard } = entry
             print_text("$command", mut out)
             print_result(result, mut out)
             print_result(under_way, mut out)
@@ -203,62 +187,15 @@ priv fn print_result(result: Option<Result<Option<str>, Failure>>, mut out: str)
     }
 }
 
-/// How far a handler is in a run of it over its journal.
-priv struct Attempt {
-    priv story: Story,
-    /// Which of the calls it is.
-    priv call: u64 = 0,
-    priv kind: Kind = .Service,
-    priv at: u64 = 0,
-    /// How many of the settled results the handler was let to see.
-    priv seen: u64 = 0,
-    /// Those whose result the handler took: a future gives it once.
-    priv taken: Vec<Slot> = [],
-    /// Whether the invocation was cancelled, and the handler has yet to hear of it.
-    priv is_cancelled: bool = false,
-    priv drawn: u64 = 0,
-    priv stopped: Why = .Runs,
-}
-
-priv enum Why {
-    Runs
-    /// For one of these: the attempt ends here.
-    Waits(Vec<Slot>)
-    /// The handler did something wrong.
-    Wrong(str)
-}
-
-/// The journal of a test: `explore` gives it one call after the other.
-pub layer Journal.Simulated: Journal, Actor, Model {
-    let attempt: std.sync.Shared<Mutex<Attempt>> = std.sync.Shared.new_mutex<Attempt>(nowhere())
-    fn issue(command: Command) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Issued, Stop>>(attempt, { mut a: Attempt => try a.issue(command) })? }
-    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<u64, Stop>>(attempt, { mut a: Attempt => try a.first(slots) })? }
-    fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Option<str>, Stop>>(attempt, { mut a: Attempt => try a.take(slot) })? }
-    fn may_give(slot: Slot, examples: () -> Vec<str>) { std.sync.Shared.with_mutex<Attempt, ()>(attempt, { mut a: Attempt => a.may_give(slot, examples) }) }
-    fn is_awakeable(id: str) -> bool { id.starts_with("awakeable ") }
-    fn invocation() -> Invocation { std.sync.Shared.with_mutex<Attempt, Invocation>(attempt, { mut a: Attempt => Invocation { id: a.story.calls[a.call].id.clone(), key: a.story.calls[a.call].target.key.clone() } }) }
-    fn running() -> Invocation { std.sync.Shared.with_mutex<Attempt, Invocation>(attempt, { mut a: Attempt => Invocation { id: a.story.calls[a.call].id.clone(), key: a.story.calls[a.call].target.key.clone() } }) }
-    fn does(commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Option<str>, Stop>>(attempt, { mut a: Attempt => try a.does(commands, examples) })? }
-    fn random() -> u64 { std.sync.Shared.with_mutex<Attempt, u64>(attempt, { mut a: Attempt => a.random() }) }
-    fn enter(story: Story, call: u64, kind: Kind) { std.sync.Shared.with_mutex<Attempt, ()>(attempt, { mut a: Attempt => a = Attempt { story: story.clone(), call, kind } }) }
-    fn leave() -> Attempt { std.sync.Shared.with_mutex<Attempt, Attempt>(attempt, { mut a: Attempt => std.mem.replace(mut a, nowhere()) }) }
-}
-
-/// What `explore` needs.
-pub service Model {
-    fn enter(story: Story, call: u64, kind: Kind);
-    fn leave() -> Attempt;
-}
-
-priv fn nowhere() -> Attempt { Attempt { story: Story {} } }
-
 /// What nobody could do on Restate, or would only find out there.
-priv fn Attempt.mistake_in(a: Attempt, command: Command) -> Option<str> {
-    let me: Target = a.story.calls[a.call].target
-    if a.kind == .View && !(command is .Get { .. } | .Keys { .. } | .Now) { return .Some("$me does `$command`, and a view only reads") }
+priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<str> {
+    let call: Call = story.calls[at]
+    let me: Target = call.target
+    let command: Command = call.entries[i].command
+    if kind == .View && !(command is .Get { .. } | .Keys { .. } | .Now) { return .Some("$me does `$command`, and a view only reads") }
     if !command.once().is_empty() {
-        if a.story.calls[a.call].entries[..a.at].any({ entry => entry.command.is_again(command) }) { return .Some("$me does `$command`, and did that as `${command.once()}` before: call it something else, or it gets the result of that") }
-        for old in a.story.calls[a.call].past { if old.command.is_again(command) && old.command != command { return .Some("$me does `$command`, and before it crashed `${old.command}`, both as `${command.once()}`: it gets the result of that") } }
+        if call.entries[..i].any({ entry => entry.command.is_again(command) }) { return .Some("$me does `$command`, and did that as `${command.once()}` before: call it something else, or it gets the result of that") }
+        for old in call.past { if old.command.is_again(command) && old.command != command { return .Some("$me does `$command`, and before it crashed `${old.command}`, both as `${command.once()}`: it gets the result of that") } }
     }
     match command {
         .Call { target, .. } | .Send { target, .. } => {
@@ -267,93 +204,69 @@ priv fn Attempt.mistake_in(a: Attempt, command: Command) -> Option<str> {
         },
         .Get { service, key } | .Set { service, key, .. } | .Clear { service, key } | .Keys { service, prefix: key } => {
             if service != me.service { return .Some("$me uses `$key`, which is kept by $service: only its handlers can") }
-            if a.kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
-            if a.kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
+            if kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
+            if kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
         },
         .AwaitPromise { service, name } | .PeekPromise { service, name } | .CompletePromise { service, name, .. } => {
             if service != me.service { return .Some("$me uses the promise `$name`, which is one of $service: only its handlers can") }
-            if !a.story.workflows.contains(service) { return .Some("$me uses the promise `$name`, and $service is no workflow: none of its handlers here is a `Workflow`") }
+            if !story.workflows.contains(service) { return .Some("$me uses the promise `$name`, and $service is no workflow: none of its handlers here is a `Workflow`") }
         },
         _ => {},
     }
     .None
 }
 
-priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
-    let me: Target = a.story.calls[a.call].target.clone()
-    let command: Command = if a.story.doubt is .SaysWrong(_) { meant.rewritten { path, json => a.story.said(me, path, json) } } else { meant.clone() }
-    if !(a.stopped is .Runs) { fail .Interrupted }
-    // It may do so without ever waiting for anything.
-    if a.at >= LONGEST_STORY { a.stopped = .Wrong("never ends"); fail .Interrupted }
-    if a.mistake_in(command) is .Some(why) { a.stopped = .Wrong(why.clone()); fail .Interrupted }
-    let slot = Slot { raw: a.at.to_u32() }
-    let call: str = a.story.calls[a.call].id.clone()
-    let id: str = if command is .Awakeable { name } { awakeable_id(name, call, a.at) } else { "" }
-    a.at += 1
-    if a.at <= a.story.calls[a.call].entries.len() {
-        let recorded: Command = a.story.calls[a.call].entries[a.at - 1].command.clone()
-        if recorded != command { a.stopped = .Wrong("the handler isn't deterministic: in a replay it did `$command`, and before `$recorded`"); fail .Interrupted }
-        return Issued { slot, id }
+/// The handler did this now. `is_to_be_cancelled`: somebody cancelled it, and it doesn't know yet.
+fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled: bool) fails { Mistake } {
+    let Call { target: me, who, .. } = story.calls[at].clone()
+    let entry: Entry = story.calls[at].entries[i].clone()
+    if story.doubt is .SaysWrong(_) {
+        entry.meant = .Some(entry.command.clone())
+        entry.command = entry.command.rewritten { path, json => story.said(me, path, json) }
+        story.calls[at].entries[i] = entry.clone()
     }
-    let object: str = a.story.calls[a.call].target.object()
-    let entry = Entry { command: command.clone() }
-    if a.story.doubt is .LeavesOut(omission) && omission.is_of(a.story.calls[a.call].target, command) {
+    if story.mistake_in(at, i, kind) is .Some(why) { fail Mistake { why: why.clone() } }
+    let command: Command = entry.command.clone()
+    if story.doubt is .LeavesOut(omission) && omission.is_of(me, command) {
         entry.is_left_out = true
         if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
         if command is .CompletePromise { .. } { entry.result = .Some(.Ok(.None)) }
-        if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
-        a.story.calls[a.call].entries.push(entry)
-        return Issued { slot, id }
+    } else {
+        entry.result = story.at_once(at, i, command)
+        // Once an actor is cancelled so is what it calls, until it hears of that. The same when it runs again.
+        if command is .Call { once, .. } && !once.is_empty() { entry.is_cancelled = is_to_be_cancelled }
+        let line: str = "$who: $command"
+        if story.calls[at].has_done(command) { story.tell("$line again") } else { match command {
+            .Run { action, input, .. } => story.tell_of(at, line, Event { what: .Asked, name: action.clone(), value: .Some(input.clone()) }),
+            .Call { target, input, .. } | .Send { target, input, .. } => story.tell_of(at, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
+            _ => story.tell(line),
+        } }
     }
+    if entry.result.is_some() { story.calls[at].settled.push(Slot { raw: i.to_u32() }) }
+    story.calls[at].entries[i] = entry
+}
+
+/// What it does to Restate, and its result if nothing has to happen for that.
+priv fn Story.at_once(mut story: Story, at: u64, i: u64, command: Command) -> Option<Result<Option<str>, Failure>> {
+    let object: str = story.calls[at].target.object()
     match command {
-        .Set { key, value, .. } => { a.story.state.insert("$object $key", value.clone()) },
-        .Clear { key, .. } => { let _ = a.story.state.remove("$object $key") },
-        .Get { key, .. } => entry.result = .Some(.Ok(a.story.state.get_cloned("$object $key"))),
-        .PeekPromise { name, .. } => entry.result = .Some(match a.story.promises.get_cloned("$object $name") { .Some(result) => with_value(result), .None => .Ok(.None) }),
-        .CompletePromise { name, result, .. } => if a.story.promises.contains("$object $name") { entry.result = .Some(.Err(COMPLETED.clone())) } else {
-            a.story.promises.insert("$object $name", result.clone())
-            entry.result = .Some(.Ok(.None))
+        .Set { key, value, .. } => { story.state.insert("$object $key", value.clone()); .None },
+        .Clear { key, .. } => { let _ = story.state.remove("$object $key"); .None },
+        .Get { key, .. } => .Some(.Ok(story.state.get_cloned("$object $key"))),
+        .Keys { prefix, .. } => .Some(.Ok(.Some(ids_of(story.state.keys_cloned(), "$object $prefix")))),
+        .Now => .Some(.Ok(.Some("${story.now}"))),
+        .PeekPromise { name, .. } => .Some(match story.promises.get_cloned("$object $name") { .Some(result) => with_value(result), .None => .Ok(.None) }),
+        .CompletePromise { name, result, .. } => {
+            if story.promises.contains("$object $name") { return .Some(.Err(COMPLETED.clone())) }
+            story.promises.insert("$object $name", result.clone())
+            .Some(.Ok(.None))
         },
-        .Keys { prefix, .. } => entry.result = .Some(.Ok(.Some(ids_of(a.story.state.keys_cloned(), "$object $prefix")))),
         // Restate says so, also to who asks again.
-        .Call { target, once, .. } => if !once.is_empty() {
-            if target.kind == .Workflow && a.story.calls[a.call].past.any({ old => old.command.is_again(command) }) { entry.result = .Some(.Err(RAN.clone())) }
-            // Once an actor is cancelled so is what it calls, until it hears of that. The same when it runs again.
-            if a.is_to_be_cancelled() { entry.is_cancelled = true }
-        },
-        .Now => entry.result = .Some(.Ok(.Some("${a.story.now}"))),
-        .Complete { id, result } => a.story.completed.push(Completed { id: id.clone(), results: [result.clone()] }),
-        .Sleep { ms } => a.story.timers.push(Timer { call: call.clone(), slot, due: a.story.now.saturating_add(ms) }),
-        _ => {},
+        .Call { target, .. } => if target.kind == .Workflow && story.calls[at].has_done(command) { .Some(.Err(RAN.clone())) } else { .None },
+        .Complete { id, result } => { story.completed.push(Completed { id: id.clone(), results: [result.clone()] }); .None },
+        .Sleep { ms } => { story.timers.push(Timer { call: story.calls[at].id.clone(), slot: Slot { raw: i.to_u32() }, due: story.now.saturating_add(ms) }); .None },
+        _ => .None,
     }
-    let line: str = "${a.story.calls[a.call].who}: $command"
-    let is_again: bool = a.story.calls[a.call].past.any { old => old.command.is_again(command) }
-    match command {
-        _ if is_again => a.story.tell("$line again"),
-        .Run { action, input, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, name: action.clone(), value: .Some(input.clone()) }),
-        .Call { target, input, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
-        .Send { target, input, .. } => a.story.tell_of(a.call, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
-        _ => a.story.tell(line),
-    }
-    if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
-    a.story.calls[a.call].entries.push(entry)
-    Issued { slot, id }
-}
-
-/// Whether somebody cancelled it, and it doesn't know yet.
-priv fn Attempt.is_to_be_cancelled(mut a: Attempt) -> bool {
-    let settled: Vec<Slot> = a.story.calls[a.call].settled
-    if a.seen < settled.len() && settled[a.seen] == CANCEL { a.seen += 1; a.is_cancelled = true }
-    a.is_cancelled
-}
-
-/// For an actor.
-priv fn Attempt.does(mut a: Attempt, commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop } {
-    let last: Slot = NO_RESULT
-    for command in commands { last = a.issue(command)?.slot }
-    a.may_give(last, examples)
-    let _ = a.first([last])?
-    a.take(last)?
 }
 
 /// It runs again from its first line, a second later, and knows what it committed. And that it was cancelled, if it was.
@@ -375,12 +288,6 @@ const COMPLETED: Failure = Failure { message: "promise was already completed", c
 /// And to whoever runs a workflow that was.
 const RAN: Failure = Failure { message: "the workflow method was already invoked", code: 409 }
 
-priv fn Attempt.may_give(mut a: Attempt, slot: Slot, examples: () -> Vec<str>) {
-    let entry: Entry = a.story.calls[a.call].entries[slot.raw.to_u64()].clone()
-    if !entry.examples.is_empty() { return }
-    a.story.calls[a.call].entries[slot.raw.to_u64()].examples = examples()
-}
-
 /// What the handler says there: what it means, unless it is to get that wrong.
 fn Story.said(story: Story, me: Target, path: str, json: str) -> str { if story.doubt is .SaysWrong(slip) { slip.applied(me.name(), path, json) } else { json.clone() } }
 
@@ -390,53 +297,3 @@ fn is_awakeable_of(name: str, id: str) -> bool { id.starts_with("awakeable $name
 
 /// Of what a call of it gives, to begin with.
 fn Target.event(target: Target) -> Event { Event { what: .Gave, name: "${target.service}/${target.handler}", key: target.key.clone() } }
-
-/// Looks at one result after the other until one of the slots has its own, as the VM does: a replay,
-/// which has them all from the start, then sees what the first attempt saw.
-priv fn Attempt.first(mut a: Attempt, slots: Vec<Slot>) -> u64 fails { Stop } {
-    if !(a.stopped is .Runs) { fail .Interrupted }
-    for slot in slots { a.story.calls[a.call].entries[slot.raw.to_u64()].was_waited_for = true }
-    // An actor hears what became of a call, as that is cancelled too.
-    let is_steady: bool = a.kind.is_of_actor() || slots.all { slot => is_steady(a.story.calls[a.call].entries[slot.raw.to_u64()].command) }
-    loop {
-        if a.is_cancelled && !is_steady {
-            a.is_cancelled = false
-            fail .Failed(CANCELLED.clone())
-        }
-        for i in 0..slots.len() {
-            if a.has_seen(slots[i]) && !a.taken.contains(slots[i]) {
-                a.story.calls[a.call].entries[slots[i].raw.to_u64()].was_heard = true
-                return i
-            }
-        }
-        if a.seen == a.story.calls[a.call].settled.len() { break }
-        a.seen += 1
-        if a.story.calls[a.call].settled[a.seen - 1] == CANCEL { a.is_cancelled = true }
-    }
-    a.stopped = .Waits(slots.clone())
-    fail .Interrupted
-}
-
-priv fn Attempt.has_seen(a: Attempt, slot: Slot) -> bool { (a.story.calls[a.call].settled.find_index({ s => s == slot }) ?? a.seen) < a.seen }
-
-/// Stands for the cancellation among the settled.
-priv const CANCEL: Slot = Slot { raw: 4_294_967_295 }
-
-priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
-    a.taken.push(slot)
-    match a.story.calls[a.call].entries[slot.raw.to_u64()].result {
-        .Some(.Ok(value)) => value.clone(),
-        .Some(.Err(failure)) => {
-            // A call it was passed on to: so the handler hears of it.
-            if a.story.calls[a.call].entries[slot.raw.to_u64()].command is .Call { .. } && failure.is_cancellation() { a.is_cancelled = false }
-            fail .Failed(failure.clone())
-        },
-        .None => fail .Interrupted,
-    }
-}
-
-priv fn Attempt.random(mut a: Attempt) -> u64 {
-    a.drawn += 1
-    // Any numbers will do, as long as they are the same ones, and others for another invocation.
-    std.crypto.siphash13(a.drawn, 0, std.bytes.of_str(a.story.calls[a.call].id).view_of())
-}

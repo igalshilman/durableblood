@@ -44,7 +44,7 @@ priv layer Notes.Handlers: Handlers needs { Journal } {
 priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(PAYMENT) { _, once => once.clone() } } }
 
 /// The first frames of the response to an invocation with the input.
-priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+priv fn invoke_with(path: str, input: str) -> str needs { Actions, Runtime } {
     let v: Visit = Visit.to(path, restate.Version.V9.content_type())
     if v.head.status != 200 { return "${v.head.status}" }
     v.go_through(journal_with(input))
@@ -59,7 +59,7 @@ priv fn journal_with(input: str) -> Vec<u8> {
 }
 
 test "the manifest is what is served" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
         let v: Visit = Visit.to("/discover", "")
         assert v.is_over && v.head.status == 200 && v.head.content_type == "application/vnd.restate.endpointmanifest.v1+json"
         let told: str = v.text()
@@ -73,7 +73,7 @@ test "the manifest is what is served" {
 }
 
 test "what isn't there, and what can't be read" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
         for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert Visit.to(path, "").head.status == 404 }
         assert Visit.to("/health", "").head.status == 200
         assert Visit.to("/invoke/Echo/say", "application/vnd.restate.invocation.v5").head.status == 415
@@ -85,7 +85,7 @@ test "what isn't there, and what can't be read" {
 }
 
 test "every attempt draws the same numbers" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
         let drawn: str = invoke_with("/invoke/Dice/draw", "")
         assert drawn == invoke_with("/invoke/Dice/draw", "")
         let tail: Vec<str> = drawn.split("[")
@@ -102,7 +102,7 @@ test "every attempt draws the same numbers" {
 }
 
 test "a handler that goes on although it has to wait does nothing until it may" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
         let v: Visit = Visit.to("/invoke/Echo/hurry", restate.Version.V9.content_type())
         v.hear(journal_with(""), false)
         assert v.going_on.len() == 1 && !v.text().contains("Parrot")
@@ -123,7 +123,7 @@ priv layer Moody.Handlers: Handlers needs { Journal } {
 }
 
 test "a handler that does another thing when it is called again gets no result of the first" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Moody.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Moody.Handlers } {
         let v: Visit = Visit.to("/invoke/Echo/pay", restate.Version.V9.content_type())
         v.hear(journal_with(""), false)
         v.perform(0)
@@ -135,7 +135,7 @@ test "a handler that does another thing when it is called again gets no result o
 
 /// Restate would try forever: it can't store the completion.
 test "only an id completes an awakeable" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Notes.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Notes.Handlers } {
         let bytes: str = "0123456789012345678901234567"
         for (id, is_one) in [
             ("sign_1${std.enc.base64_str(std.bytes.of_str(bytes).view_of(), .UrlNoPad)}", true),
@@ -149,9 +149,32 @@ test "only an id completes an awakeable" {
 }
 
 test "an action has a key of its own, and has to be waited for" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
         let first: str = invoke_with("/invoke/Echo/pay", "")
         assert first.contains("\"inv_1/") && first == invoke_with("/invoke/Echo/pay", "")
-        assert invoke_with("/invoke/Echo/forget", "").contains("never waited for it")
+        assert invoke_with("/invoke/Echo/forget", "").contains("never waits for it")
+    }
+}
+
+priv const MEET: Handler<str, Vec<str>> = Handler { service: "Pair", name: "meet", kind: .Exclusive }
+
+/// In the middle of the handler each waits for the other, so both have to be on their way at once.
+priv layer Pair.Handlers: Handlers needs { Journal } {
+    let halfway: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2))
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(MEET) { name =>
+            let mine = State<str> { service: "Pair", name: name.clone() }
+            mine.set("$name came")?
+            let first: u64 = durable.random()
+            let _last: bool = halfway.with { one => one.wait() }
+            [name.clone(), mine.get()? ?? "nothing", "$first", "${durable.random()}"]
+        }?
+    }
+}
+
+test "two handlers at the same time, and each has its own journal" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Echo.Actions, OnRestate, Pair.Handlers } {
+        let all: Vec<str> = std.tasks.run_workers<str>(2) { at => invoke_with("/invoke/Pair/meet", "\"${["ann", "bob"][at]}\"") }
+        for (name, other) in [("ann", "bob"), ("bob", "ann")] { assert all.any({ one => one.contains("[\"$name\",\"$name came\",\"") && !one.contains(other) }) }
     }
 }

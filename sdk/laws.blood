@@ -67,49 +67,37 @@ pub fn Ending.asked<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In
 
 /// What came back from the action when it didn't fail, in order for each invocation.
 pub fn Ending.gave<Out, In, R: std.Json>(ending: Ending<Out>, action: Action<In, R>) -> Vec<R> {
-    let found: Vec<R> = []
-    for call in ending.story.calls {
-        for entry in call.steps() {
-            if !(entry.command is .Run { action: name, .. } && name == action.name) || entry.is_left_out { continue }
-            if entry.result is .Some(.Ok(.Some(text))) {
-                let decoded = try std.json.decode<R>(text)
-                if move decoded is .Ok(value) { found.push(value) }
-            }
-        }
-    }
-    found
+    ending.all_of { entry => if entry.command is .Run { action: name, .. } && name == action.name { came_of(entry) } else { .None } }
 }
 
 /// The inputs of those that failed for good.
 pub fn Ending.failed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> { ending.asked_if(action, { entry => entry.result is .Some(.Err(_)) }) }
 
 priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>, counts: (Entry) -> bool) -> Vec<In> {
-    let found: Vec<In> = []
+    ending.all_of { entry => if entry.command is .Run { action: name, input, .. } && name == action.name && counts(entry) { .Some(input.clone()) } else { .None } }
+}
+
+/// What is said of each step that wasn't left out, in order for each invocation.
+priv fn Ending.all_of<Out, T: std.Json>(ending: Ending<Out>, said: (Entry) -> Option<str>) -> Vec<T> {
+    let found: Vec<T> = []
     for call in ending.story.calls {
         for entry in call.steps() {
-            let .Run { action: name, input, .. } = entry.command else { continue }
-            if name != action.name || entry.is_left_out || !counts(entry) { continue }
-            let decoded = try std.json.decode<In>(input)
-            if move decoded is .Ok(given) { found.push(given) }
+            if entry.is_left_out { continue }
+            let .Some(text) = said(entry) else { continue }
+            let decoded = try std.json.decode<T>(text)
+            if move decoded is .Ok(value) { found.push(value) }
         }
     }
     found
 }
 
+/// Its result, if it has one that is a value.
+priv fn came_of(entry: Entry) -> Option<str> { if entry.result is .Some(.Ok(value)) { value.clone() } else { .None } }
+
 /// What the awakeables of the name were completed with. One the handler doesn't wait for is completed only with
 /// `early` in `Start`.
 pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
-    let found: Vec<T> = []
-    for call in ending.story.calls {
-        for entry in call.steps() {
-            if !(entry.command is .Awakeable { name } && name == awakeable.name) { continue }
-            if entry.result is .Some(.Ok(.Some(text))) {
-                let decoded = try std.json.decode<T>(text)
-                if move decoded is .Ok(value) { found.push(value) }
-            }
-        }
-    }
-    found
+    ending.all_of { entry => if entry.command is .Awakeable { name } && name == awakeable.name { came_of(entry) } else { .None } }
 }
 
 /// An id for a test that gives a handler one: nobody waits for it.
@@ -118,28 +106,14 @@ pub fn Awakeable.example_id<T>(awakeable: Awakeable<T>) -> str { awakeable_id(aw
 /// What the handlers resolved awakeables of the name with, in order for each invocation, whether somebody waits for
 /// it or not.
 pub fn Ending.resolved<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
-    let found: Vec<T> = []
-    for result in ending.completed(awakeable.name) {
-        let .Ok(text) = result else { continue }
-        let decoded = try std.json.decode<T>(text)
-        if move decoded is .Ok(value) { found.push(value) }
-    }
-    found
+    ending.all_of { entry => if entry.command is .Complete { id, result: .Ok(text) } && is_awakeable_of(awakeable.name, id) { .Some(text.clone()) } else { .None } }
 }
 
 /// The same for those that they rejected.
 pub fn Ending.rejected<Out, T>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<Failure> {
     let found: Vec<Failure> = []
-    for result in ending.completed(awakeable.name) { if result is .Err(why) { found.push(why.clone()) } }
-    found
-}
-
-priv fn Ending.completed<Out>(ending: Ending<Out>, name: str) -> Vec<Result<str, Failure>> {
-    let found: Vec<Result<str, Failure>> = []
     for call in ending.story.calls {
-        for entry in call.steps() {
-            if entry.command is .Complete { id, result } && !entry.is_left_out && is_awakeable_of(name, id) { found.push(result.clone()) }
-        }
+        for entry in call.steps() { if entry.command is .Complete { id, result: .Err(why) } && !entry.is_left_out && is_awakeable_of(awakeable.name, id) { found.push(why.clone()) } }
     }
     found
 }
@@ -152,36 +126,15 @@ pub fn Handler.is<In, R>(handler: Handler<In, R>, target: Target) -> bool {
 /// The inputs a handler called or sent it, in order for each invocation. Whether that worked is another
 /// question. `HANDLER.of(key)` asks about one object.
 pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<In> {
-    let found: Vec<In> = []
-    for call in ending.story.calls {
-        for entry in call.steps() {
-            if entry.is_left_out { continue }
-            let (target, input): (Target, str) = match entry.command {
-                .Call { target, input, .. } => (target.clone(), input.clone()),
-                .Send { target, input, .. } => (target.clone(), input.clone()),
-                _ => continue,
-            }
-            if !handler.is(target) { continue }
-            let decoded = try std.json.decode<In>(input)
-            if move decoded is .Ok(given) { found.push(given) }
-        }
-    }
-    found
+    ending.all_of { entry => match entry.command {
+        .Call { target, input, .. } | .Send { target, input, .. } => if handler.is(target) { .Some(input.clone()) } else { .None },
+        _ => .None,
+    } }
 }
 
 /// What came back from the calls of the handler that didn't fail, in order for each invocation.
 pub fn Ending.returned<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<R> {
-    let found: Vec<R> = []
-    for call in ending.story.calls {
-        for entry in call.steps() {
-            if !(entry.command is .Call { target, .. } && handler.is(target)) { continue }
-            if entry.result is .Some(.Ok(.Some(text))) {
-                let decoded = try std.json.decode<R>(text)
-                if move decoded is .Ok(value) { found.push(value) }
-            }
-        }
-    }
-    found
+    ending.all_of { entry => if entry.command is .Call { target, .. } && handler.is(target) { came_of(entry) } else { .None } }
 }
 
 /// How every invocation of the handler went that ran in the test: those `beside` too.

@@ -201,7 +201,7 @@ priv fn Restate.new(input: str, version: restate.Version) -> Restate {
 priv const NO_SERVICE: str = "/invoke/Any/any"
 
 /// Another attempt. Restate goes on talking in it, or says all it has.
-priv fn Restate.begin(mut r: Restate, is_talking: bool) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn Restate.begin(mut r: Restate, is_talking: bool) needs { Runtime } fails { restate.Fault } {
     let start = restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", known_entries: r.journal.len().to_u32(), retry_count_since_last_stored_entry: r.retries }
     for (key, value) in r.state.entries_cloned() { start.state_map.push(restate.pb.StartMessage_StateEntry { key: std.bytes.of_str(key), value: value.clone() }) }
     let body: Vec<u8> = restate.frame(start)
@@ -216,17 +216,17 @@ priv fn Restate.begin(mut r: Restate, is_talking: bool) needs { Handlers, Connec
 }
 
 /// Goes on with its attempt, if it can hear, or else with another.
-priv fn Restate.go_on(mut r: Restate, is_talking: bool) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn Restate.go_on(mut r: Restate, is_talking: bool) needs { Runtime } fails { restate.Fault } {
     if r.visit.is_over || !r.is_talking { return r.begin(is_talking)? }
     r.say()?
 }
 
-priv fn Restate.say(mut r: Restate) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn Restate.say(mut r: Restate) needs { Runtime } fails { restate.Fault } {
     while r.is_talking && r.news.try_remove(0) is .Some(next) { r.visit.hear(next, false); r.read()? }
 }
 
 /// One attempt, in which all actions are performed.
-priv fn Restate.attempt(mut r: Restate) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn Restate.attempt(mut r: Restate) needs { Actions, Runtime } fails { restate.Fault } {
     r.begin(false)?
     while !r.visit.going_on.is_empty() { r.visit.perform(0); r.read()? }
 }
@@ -353,7 +353,7 @@ priv fn Restate.signal(mut r: Restate, id: u32, value: Option<str>) {
 }
 
 /// Has the story happen to the handler on the real state machine, and tells how it ends there.
-priv fn retell(input: str, version: restate.Version, story: Call, is_talking: bool) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn retell(input: str, version: restate.Version, story: Call, is_talking: bool) -> Result<Option<Result<str, Failure>>, str> needs { Runtime } fails { restate.Fault } {
     let r: Restate = Restate.new(input, version)
     r.begin(is_talking)?
     r.say()?
@@ -387,7 +387,7 @@ priv fn retell(input: str, version: restate.Version, story: Call, is_talking: bo
 }
 
 /// Has random things happen until the invocation is over, or nothing can happen any more.
-priv fn live_through(mut t: std.Tape, input: str, version: restate.Version) -> Option<Result<str, Failure>> needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn live_through(mut t: std.Tape, input: str, version: restate.Version) -> Option<Result<str, Failure>> needs { Actions, Runtime } fails { restate.Fault } {
     let r: Restate = Restate.new(input, version)
     let is_cancelled: bool = false
     let is_lost: bool = false
@@ -481,7 +481,7 @@ priv layer Fails.Twice(fails: Trouble): Actions, Count {
 priv service Count { fn of_tries() -> u64; }
 
 /// What the handler sees of the action, and after how many tries.
-priv fn persist(op: Op) -> (str, u64) needs { Handlers, Actions, Connection, Stage, Count, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn persist(op: Op) -> (str, u64) needs { Actions, Count, Runtime } fails { restate.Fault } {
     let ops: Vec<Op> = [op]
     let r: Restate = Restate.new(std.json.encode(ops), .V9)
     for _ in 0..10 {
@@ -502,7 +502,7 @@ test "an action is tried as often as it says" {
         (Op.Insist(5), Trouble.Retry("busy"), "[\"5\"]", 3),
         (Op.Insist(5), Trouble.ForGood(Failure { message: "no" }), "[\"5\"]", 3),
     ] {
-        let (there, count): (str, u64) = provide { Output, std.sys.Clock.Test, Fails.Twice(trouble), Journal.Live, Actor.Live, Any.Handlers } { persist(op)? }
+        let (there, count): (str, u64) = provide { std.sys.Clock.Test, Fails.Twice(trouble), OnRestate, Any.Handlers } { persist(op)? }
         assert there == seen && count == tries
     }
 }
@@ -529,7 +529,7 @@ test "every story goes the same way on the real state machine" {
         let is_talking: bool = t.bool()
         let wrong: Option<str> = .None
         for ending in told.endings {
-            let there = try { provide { Output, std.sys.Clock.Test, Journal.Live, Actor.Live, Any.Handlers } { retell(std.json.encode(ops), version, ending.story.calls[0], is_talking)? } }
+            let there = try { provide { std.sys.Clock.Test, OnRestate, Any.Handlers } { retell(std.json.encode(ops), version, ending.story.calls[0], is_talking)? } }
             let is_same: bool = match there {
                 .Ok(.Ok(.Some(.Ok(text)))) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
                 .Ok(.Ok(.Some(.Err(why)))) => ending.outcome is .Failed(told) && told == why,
@@ -543,6 +543,31 @@ test "every story goes the same way on the real state machine" {
     }
 }
 
+/// The one rule that all the rest counts on, and it takes neither Restate nor a story: only what the handler gets to know.
+test "a handler that is called again does the same again, and only goes further" {
+    verify.property(.{ name: "again", trials: 150 }) { mut t =>
+        let ops: Vec<Op> = some_ops(mut t, 6)
+        let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
+        if told.endings.is_empty() { return true }
+        let Call { id, target, input, entries, settled, .. } = told.endings[t.pick(told.endings.len())].story.calls[0].clone()
+        let before: u64 = 0
+        for known in 0..settled.len() + 1 {
+            // As it was when only so many of the results were there.
+            let then: Vec<Entry> = [Entry { result: if settled[..known].any({ slot => slot.index() == i }) { entries[i].result.clone() } else { .None }, ..entries[i].clone() } for i in 0..entries.len()]
+            let start = Attempt { target: target.clone(), input: input.clone(), invocation: Invocation { id: id.clone(), key: "key" }, kind: .Exclusive, entries: then, settled: settled[..known].to_vec(), seed: std.crypto.siphash13(0, 0, std.bytes.of_str(id).view_of()) }
+            let ran: Attempt = provide { News.Never, Journal.Replayed, Any.Handlers } { start.run() }
+            let goes_on: bool = known < settled.len()
+            // It did nothing else, didn't get less far, and waits as long as there is something to come.
+            if ran.rest is .Wrong(_) || ran.at < before || ran.entries.len() != entries.len() || goes_on && !(ran.rest is .Waits(_)) {
+                t.show("again", "$ops: with $known of ${settled.len()} results it did ${ran.at} things, and $before before")
+                return false
+            }
+            before = ran.at
+        }
+        before == entries.len()
+    }
+}
+
 /// The call it waits for can work all the same, and the promise is there already: that fails with the code of a cancellation.
 test "a cancellation is heard, whatever else fails before" {
     let ops: Vec<Op> = [.Keep(0), .Call(2), .WaitFor(0), .Keep(0), .Sleep(1), .WaitFor(0)]
@@ -551,21 +576,21 @@ test "a cancellation is heard, whatever else fails before" {
     let heard: str = "$CANCELLED"
     assert !cancelled.is_empty()
     for ending in cancelled {
-        let there = provide { Output, std.sys.Clock.Test, Journal.Live, Actor.Live, Any.Handlers } { retell(std.json.encode(ops), .V9, ending.story.calls[0], true)? }
+        let there = provide { std.sys.Clock.Test, OnRestate, Any.Handlers } { retell(std.json.encode(ops), .V9, ending.story.calls[0], true)? }
         assert ending.outcome is .Returned(seen) && seen.contains(heard)
         assert there is .Ok(.Some(.Ok(text))) && text.contains(heard)
     }
 }
 
 /// An attempt that got as far as it can without an action being performed.
-priv fn begun(ops: Vec<Op>) -> Restate needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { restate.Fault } {
+priv fn begun(ops: Vec<Op>) -> Restate needs { Runtime } fails { restate.Fault } {
     let r: Restate = Restate.new(std.json.encode(ops), .V9)
     r.begin(true)?
     r
 }
 
 test "actions that are started together go on at the same time" {
-    provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
         let r: Restate = begun([.Try(4), .Insist(5)])?
         assert r.visit.going_on.len() == 2 && r.errors == 0
         // One with a limit is alone, and after them.
@@ -580,7 +605,7 @@ test "actions that are started together go on at the same time" {
 }
 
 test "whichever is first is told at once, and the handler goes on while the other one is performed" {
-    provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
         for is_first in [true, false] {
             let r: Restate = begun([.Try(4), .Try(6), .First, .Write(1)])?
             let faster: u64 = if is_first { 0 } else { 1 }
@@ -596,7 +621,7 @@ test "whichever is first is told at once, and the handler goes on while the othe
 }
 
 test "of those that are there already the one that is listed first is first" {
-    provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
         let r: Restate = begun([.Try(0), .Try(2), .Try(4), .WaitFor(2), .First])?
         for i in 0u64..3 { r.finish(i, .Ok(.Some("$i"))) }
         r.say()?
@@ -605,7 +630,7 @@ test "of those that are there already the one that is listed first is first" {
 }
 
 test "an action with a limit stays alone, though the handler goes on" {
-    provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
         let r: Restate = begun([.TryTwice(4), .Sleep(1), .First, .Insist(5), .WaitFor(1)])?
         r.finish(1, .Ok(.None))
         r.say()?
@@ -617,7 +642,7 @@ test "an action with a limit stays alone, though the handler goes on" {
 }
 
 test "a deadline cuts off an action that takes too long" {
-    provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
         let r: Restate = begun([.Try(4), .Sleep(1), .First, .Write(1)])?
         assert r.visit.going_on.len() == 1
         r.finish(1, .Ok(.None))
@@ -634,7 +659,7 @@ priv layer Half.Works: Actions {
 }
 
 test "what worked is told, though another one is to be tried again" {
-    provide { Output, std.sys.Clock.Test, Half.Works, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Half.Works, OnRestate, Any.Handlers } {
         let ops: Vec<Op> = [.Insist(5), .Try(4)]
         let r: Restate = Restate.new(std.json.encode(ops), .V9)
         r.attempt()?
@@ -645,7 +670,7 @@ test "what worked is told, though another one is to be tried again" {
 
 /// Its result can be there when the handler waits for another one still. The state machine refuses a second one.
 test "an action whose result is stored isn't performed beside others" {
-    provide { Output, std.sys.Clock.Test, Noted.Here, Any.World, World.Noted, Journal.Live, Actor.Live, Any.Handlers } {
+    provide { std.sys.Clock.Test, Noted.Here, Any.World, World.Noted, OnRestate, Any.Handlers } {
         let ops: Vec<Op> = [.Insist(1), .Try(0), .Try(2)]
         let r: Restate = Restate.new(std.json.encode(ops), .V9)
         r.attempt()?
@@ -666,7 +691,7 @@ test "whatever happens on the real state machine is one of the stories" {
         let version: restate.Version = restate.VERSIONS[t.pick(3)]
         let ops: Vec<Op> = some_ops(mut t, 5)
         let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
-        let (there, performed): (Option<Result<str, Failure>>, Vec<Performed>) = provide { Output, std.sys.Clock.Test, Noted.Here, Any.World, World.Noted, Journal.Live, Actor.Live, Any.Handlers } {
+        let (there, performed): (Option<Result<str, Failure>>, Vec<Performed>) = provide { std.sys.Clock.Test, Noted.Here, Any.World, World.Noted, OnRestate, Any.Handlers } {
             (live_through(mut t, std.json.encode(ops), version)?, Noted.all())
         }
         let is_told: bool = told.endings.any { ending => sorted(ending.story.calls[0].performed.filter({ one => worked(one) })) == sorted(performed) && match there {

@@ -4,7 +4,7 @@
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks, or `actors` for the example with those. That takes a server that knows them. What they write stays in a temporary directory.
 """
-import base64, collections, concurrent.futures, http.server, json, os, random, re, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, collections, concurrent.futures, http.server, json, os, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = sys.argv[3]
@@ -392,8 +392,10 @@ def main():
     spoken = {"query": "select distinct pinned_service_protocol_version as version from sys_invocation where pinned_service_protocol_version is not null"}
     expect(f"all of it with V{version}", request(ADMIN, "/query", spoken)[1]["rows"], [{"version": int(version)}])
 
+failed = False
 try: main()
 except BaseException as error:
+    failed = True
     print(f"BAD {error}\nsee the logs in {work}")
     sys.exit(1)
 finally:
@@ -401,3 +403,6 @@ finally:
     for process in running:
         try: os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError: pass
+        process.wait()
+    # The logs stay if something went wrong. What the server stored is large.
+    shutil.rmtree(work if not failed else os.path.join(work, "data"), ignore_errors=True)

@@ -142,7 +142,7 @@ Anyone else then gets a 401, and only `/health` stays open. A value that isn't a
 shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
 traffic, put something with TLS in front of the service.
 
-Any number of handlers can wait at the same time. They share one thread, so whatever computes for long belongs in an action too. Up to 64 actions run at once, of all handlers together, and more wait for their turn:
+Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored. Up to 64 actions run at once, on threads of their own, of all handlers together, and more wait for their turn:
 `durable.serve(9080, 8)` makes it 8, if whoever they ask can't take more.
 
 On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends. When it crashes it ends too. Have whatever

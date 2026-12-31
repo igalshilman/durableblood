@@ -3,7 +3,7 @@
 namespace durable;
 
 /// Serves the handlers: `call.on(CHECKOUT) { order => checkout(order)? }?`, one after the other.
-pub service Handlers { fn serve(mut call: Serving) fails { Stop }; }
+pub shareable service Handlers { fn serve(mut call: Serving) fails { Stop }; }
 
 /// Performs the actions: `call.on(CHARGE) { charge, once => .. }?`, one after the other. It is shareable, as several are
 /// performed at the same time.

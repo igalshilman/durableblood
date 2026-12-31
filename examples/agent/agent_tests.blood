@@ -20,7 +20,7 @@ priv fn script(history: Vec<Message>) -> Reply {
 priv const SEARCH: Use = Use { tool: "search", input: "old files" }
 priv const DELETE: Use = Use { tool: "delete", input: "old files" }
 
-priv fn all_stories(text: str) -> durable.Stories<str> needs { durable.Handlers, durable.Actions, durable.Model } {
+priv fn all_stories(text: str) -> durable.Stories<str> needs { durable.Handlers, durable.Actions, durable.Replay } {
     durable.explore(Chat.say_handler.of("chat"), text, durable.Start { cancellations: 1 })
 }
 

@@ -55,7 +55,7 @@ priv fn all_asked() -> Vec<Knock> needs { std.sys.Clock } {
 }
 
 test "with a key, only who has the other one may ask" {
-    provide { std.sys.Clock.Test, Idle, Output, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { std.sys.Clock.Test, Idle, OnRestate, Guarded.Handlers } {
         for asked in all_asked() {
             let (exchange, reply): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
             assert reply.head is .Some(said) && "${asked.path} ${said.status}" == "${asked.path} ${asked.status}"
@@ -66,7 +66,7 @@ test "with a key, only who has the other one may ask" {
 }
 
 test "without a key, anybody may ask" {
-    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { std.sys.Clock.Test, Idle, OnRestate, Guarded.Handlers } {
         for asked in all_asked() { assert refusal([], asked.path, asked.signature) is .None }
     }
 }

@@ -50,7 +50,7 @@ priv fn sale() -> Protocol<Sale> {
 
 priv const FAILING: Start = Start { lost_answers: 0 }
 
-priv fn sold(how: str) -> Stories<Nothing> { provide { Nobody.Acts, Journal.Simulated, Desk.Handlers } { explore(SELL, how, FAILING) } }
+priv fn sold(how: str) -> Stories<Nothing> { provide { Nobody.Acts, News.Never, Journal.Replayed, Desk.Handlers } { explore(SELL, how, FAILING) } }
 
 test "a protocol is followed, and all of it is used" {
     assert sold("").deviation(SELL, sale()) == .None
@@ -260,25 +260,28 @@ test "a handler leaves out its own steps only" {
 test "a deadline that no law would miss is told" {
     provide { Journal.Model, Waiter.Handlers, Waiter.World } {
         let start: Start = SMOOTH
-        assert unnoticed_omissions(WAITER, true, start, { mut stories => stories.expect_sometimes("no") { end => end.outcome == .Returned(.Some(false)) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
-        assert !unnoticed_omissions(WAITER, true, start, { mut stories => stories.expect_sometimes("too late") { end => end.outcome == .Returned(.None) && end.time() == 1_000 } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
+        let all: Stories<Option<bool>> = explore(WAITER, true, start)
+        assert unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("no") { end => end.outcome == .Returned(.Some(false)) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
+        assert !unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("too late") { end => end.outcome == .Returned(.None) && end.time() == 1_000 } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
     }
 }
 
 test "a step that no law would miss is told" {
     provide { Anything, Desk.Handlers } {
         let start: Start = FAILING
-        let all: Vec<str> = unnoticed_omissions(SELL, "notes it", start, { mut stories => stories.expect_always("fine") { _ => true } })
+        let notes: Stories<Nothing> = explore(SELL, "notes it", start)
+        let sells: Stories<Nothing> = explore(SELL, "", start)
+        let all: Vec<str> = unnoticed_omissions(SELL, "notes it", start, mut notes, { mut stories => stories.expect_always("fine") { _ => true } })
         assert std.text.join(all, "\n") == std.text.join(["Desk/sell leaves out: pay", "Desk/sell leaves out: unpay", "Desk/sell leaves out: call Shelf/pack", "Desk/sell leaves out: note", "Shelf/pack leaves out: set packed"], "\n")
-        assert unnoticed_omissions(SELL, "notes it", start, { mut stories =>
+        assert unnoticed_omissions(SELL, "notes it", start, mut notes, { mut stories =>
             stories.expect_follows(SELL, sale())
             stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
         }) == ["Desk/sell leaves out: note"]
         // One of the answers it could make up gives it away: that will do.
         let law: str = "no goods without money"
-        assert !unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always(law) { end => end.outcome is .Failed(_) || !end.performed(TAKE_MONEY).is_empty() } }).contains("Desk/sell leaves out: pay")
+        assert !unnoticed_omissions(SELL, "", start, mut sells, { mut stories => stories.expect_always(law) { end => end.outcome is .Failed(_) || !end.performed(TAKE_MONEY).is_empty() } }).contains("Desk/sell leaves out: pay")
         // Of the laws that are broken anyway nothing can be told.
-        assert unnoticed_omissions(SELL, "", start, { mut stories => stories.expect_always("never") { _ => false } }).is_empty()
+        assert unnoticed_omissions(SELL, "", start, mut sells, { mut stories => stories.expect_always("never") { _ => false } }).is_empty()
         durable.check(SELL, "", Start { whatever: ["pay", "unpay"], ..start }) { mut stories =>
             stories.expect_follows(SELL, sale())
             stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
