@@ -22,7 +22,7 @@ PORTS = collections.defaultdict(free_port)
 
 def start(name, *command, **env):
     log = open(os.path.join(work, name + ".log"), "ab")
-    running.append(subprocess.Popen(command, stdout=log, stderr=log, cwd=work, env={**os.environ, **env}))
+    running.append(subprocess.Popen(command, stdout=log, stderr=log, cwd=work, env={**os.environ, **env}, start_new_session=True))
     return running[-1]
 
 def start_example(name): return start(name, os.path.join(examples, name), PORT=str(PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}")
@@ -227,4 +227,7 @@ except BaseException as error:
     print(f"BAD {error}\nsee the logs in {work}")
     sys.exit(1)
 finally:
-    for process in running: process.kill()
+    # With whatever they started: `restate-server` from npm is a script that starts the real one.
+    for process in running:
+        try: os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
