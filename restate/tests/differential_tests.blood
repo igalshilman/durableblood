@@ -376,7 +376,7 @@ priv fn differences_with(corpus: str, mut scripts: u64) -> str fails { Error } {
 
 test "answers and writes what the Rust VM does" {
     let scripts: u64 = 0
-    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/differential.corpus")? }
+    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("restate/tests/differential.corpus")? }
     assert differences_with(corpus, mut scripts)? == ""
     assert scripts >= 200
 }
@@ -384,7 +384,7 @@ test "answers and writes what the Rust VM does" {
 /// Every call the Rust tests of the VM make, recorded while they passed.
 test "passes the tests of the Rust VM" {
     let scripts: u64 = 0
-    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/rust_tests.corpus")? }
+    let corpus: str = provide { std.sys.SystemFs } { std.sys.Fs.read_text("restate/tests/rust_tests.corpus")? }
     assert differences_with(corpus, mut scripts)? == ""
     assert scripts == 199
 }

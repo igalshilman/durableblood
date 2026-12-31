@@ -1,6 +1,6 @@
 #!/bin/sh
-# Records what the Rust tests of the two VMs do, into tests/rust_tests.corpus and
-# recovery/rust_tests.corpus: in a copy of the crate, the tests get VMs that write down every call.
+# Records what the Rust tests of the two VMs do, into restate/tests/rust_tests.corpus and
+# restate/recovery/rust_tests.corpus: in a copy of the crate, the tests get VMs that write down every call.
 #
 # Usage: differential/recorder/record.sh <path of sdk-shared-core> <commit>
 set -eu
@@ -25,5 +25,5 @@ if ! RECORD="$copy/vm.corpus" RECORD_RECOVERY="$copy/recovery.corpus" \
   exit 1
 fi
 grep "^test result" "$copy/log"
-cp "$copy/vm.corpus" "$root/tests/rust_tests.corpus"
-cp "$copy/recovery.corpus" "$root/recovery/rust_tests.corpus"
+cp "$copy/vm.corpus" "$root/restate/tests/rust_tests.corpus"
+cp "$copy/recovery.corpus" "$root/restate/recovery/rust_tests.corpus"

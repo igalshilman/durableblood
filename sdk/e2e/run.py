@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the examples behind a real restate-server, and checks what comes out.
+"""Runs the template and the examples behind a real restate-server, and checks what comes out.
 
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks. What they write stays in a temporary directory.
@@ -36,7 +36,7 @@ class Bank(http.server.BaseHTTPRequestHandler):
         key, what = self.headers["idempotency-key"], json.loads(self.rfile.read(int(self.headers["content-length"])))
         with self.lock:
             self.asked[key] += 1
-            if self.path == "/charges" and what["item"] == "nothing": return self.answer(402, "no money")
+            if self.path == "/charges" and what.get("item") == "nothing": return self.answer(402, "no money")
             if self.asked[key] == 1 and what != "3": return self.answer(503, "down")
             is_lost = key not in self.done and self.path == "/charges" and what["id"] == "lost"
             self.done.setdefault(key, (self.path, what))
@@ -213,6 +213,9 @@ def escrow(_):
     expect("cancelled", outcome(invocation)[0], 409)
     expect("money moves once", [moved(f"e{n}") for n in range(1, 7)], [["capture"], ["capture", "refund"], ["capture", "pay"], ["capture", "refund"], ["capture", "pay", "refund"], ["capture", "refund"]])
 
+def app(_):
+    expect("template: an invoice is paid", call("Invoice/pay", {"id": "a1", "cents": 1500}), (200, "payment-a1"))
+
 def tutorial(_):
     expect("hello", call("Greeter/greet", "Ann"), (200, "Hello, Ann!"))
     expect("a hotel that is refused", call("Travel/book", {"id": "t1", "city": "Atlantis"})[0], 404)
@@ -229,6 +232,11 @@ def tutorial(_):
     cancel(invocation)
     expect("a ride is cancelled", outcome(invocation)[0], 409)
     expect("and the bike is back", call("Bikes/rome/take"), (200, True))
+    expect("the company that answers first", call("Taxi/order"), (200, {"company": "near", "cents": 400}))
+    expect("a table", (call("Table/window/hold", "ann"), call("Table/window/hold", "bob")), ((200, True), (200, False)))
+    call("Table/window/leave")
+    expect("and it is free again", call("Table/window/hold", "bob"), (200, True))
+    expect("the kitchen says that it is ready", call("Waiter/order", "soup"), (200, "a hot soup"))
     expect("a payment", call("Checkout/pay", {"id": "c1", "item": "book", "cents": 900}), (200, "payment-c1"))
 
 def main():
@@ -238,7 +246,7 @@ def main():
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version >= 8).lower())
-    checks = [tutorial, shop, transfer, signup, lock, agent, escrow]
+    checks = [app, tutorial, shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
         eventually(f"{name} is up", lambda: request(PORTS[name], "/health", method="GET")[0] == 200)

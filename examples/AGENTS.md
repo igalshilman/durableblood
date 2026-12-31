@@ -1,1 +1,1 @@
-See [`sdk/AGENTS.md`](../sdk/AGENTS.md): how a service is written and tested.
+See [`template/AGENTS.md`](../template/AGENTS.md): how a service is written and tested.

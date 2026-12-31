@@ -1,8 +1,8 @@
-//! Writes the corpus of `recovery/differential_tests.blood`: random attempts of random handlers,
+//! Writes the corpus of `restate/recovery/differential_tests.blood`: random attempts of random handlers,
 //! with what the Rust VM of the explicit recovery protocol answered to every call, its state after
 //! it, and every byte it wrote.
 //!
-//!     cargo run --release --bin recovery -- <seed> <scripts> > ../recovery/differential.corpus
+//!     cargo run --release --bin recovery -- <seed> <scripts> > ../restate/recovery/differential.corpus
 //!
 //! The generator plays the runtime too: it reads what the VM wrote and answers it, mostly right.
 

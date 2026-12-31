@@ -2,7 +2,7 @@
 # Regenerates pb/ with Blood's bproto, from the schemas in a checkout of sdk-shared-core, by
 # default the one next to this repository.
 #
-#   BPROTO=/path/to/bproto SHARED_CORE=/path/to/sdk-shared-core ./generate.sh
+#   BPROTO=/path/to/bproto SHARED_CORE=/path/to/sdk-shared-core restate/generate.sh
 #
 # Build bproto from a checkout of anomalyco/blood at the tag package.blood pins:
 #   blood build bproto.main -o bproto
@@ -14,7 +14,7 @@
 set -eu
 cd "$(dirname "$0")"
 bproto=${BPROTO:-bproto}
-schemas=${SHARED_CORE:-../sdk-shared-core}/service-protocol/dev/restate/service
+schemas=${SHARED_CORE:-../../sdk-shared-core}/service-protocol/dev/restate/service
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for f in protocol explicit_recovery; do

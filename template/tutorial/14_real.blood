@@ -1,4 +1,4 @@
-/// # 11. The real thing
+/// # 14. The real thing
 ///
 /// So far the actions wrote to the console. This one asks a bank over HTTP. `durable.post` sends `once` along as the
 /// idempotency key, tries again when the bank is down, and gives up when it says no.
@@ -18,6 +18,8 @@ pub fn charge_card(charge: Charge, once: str) -> str needs { http.Client, std.sy
     durable.post<Charge, str>("${bank()}/charges", charge, once)?
 }
 
+/// Whatever the bank says, a 404 too, it is asked again until it says yes. So it has to be fine with a refund for what it never
+/// charged. If yours isn't, catch that here, and return.
 @derive(durable.ActForever)
 pub fn refund_card(id: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } {
     let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
@@ -41,9 +43,12 @@ pub bundle Checkout.Actions = { durable.Nobody.Acts, charge_card.Acts, refund_ca
 priv fn book() -> Charge { Charge { id: "c1", item: "book", cents: 900 } }
 
 test "who doesn't get it gets the money back" {
-    let stories = provide { durable.Anything, Checkout.Handlers } { durable.explore(Checkout.pay_handler, book(), durable.Start { cancellations: 1 }) }
-    stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.asked(refund_card_action) == ["c1"] }
-    stories.expect_always("for this") { end => end.asked(charge_card_action) == [book()] }
+    let stories = provide { durable.Anything, Checkout.Handlers } {
+        let stories = durable.explore(Checkout.pay_handler, book(), durable.Start { cancellations: 1 })
+        stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.asked(refund_card_action) == ["c1"] }
+        stories.expect_always("for this") { end => end.asked(charge_card_action) == [book()] }
+        stories
+    }
     provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
         // Each of the actions in the stories is one of these.
         stories.expect_performed_by_actions()
@@ -73,9 +78,9 @@ test "a no is a no, and silence isn't" {
 }
 
 // What is left is what no test here can know: whether the bank understands this, and whether Restate does what the model
-// says. For the first, call the bank's sandbox. The second isn't yours to test: `make e2e` runs these lessons and the examples on
-// a real server.
+// says. For the first, call the bank's sandbox. The second isn't yours to test: the SDK runs these lessons on a real
+// server in its own tests.
 //
 // Try it: charge at "/charge". The first test is fine with that: the model never looks. The others do.
 //
-// You know all of it now: `make new NAME=invoice`, and `sdk/AGENTS.md` has the reference.
+// You know all of it now. `AGENTS.md` has the steps to a service of your own, and the reference.

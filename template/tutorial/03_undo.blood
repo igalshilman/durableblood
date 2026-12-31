@@ -9,8 +9,8 @@ namespace tutorial.undo;
 @derive(durable.Value)
 pub struct Trip { pub id: str, pub city: str }
 
-/// `at_most`: after so many tries it has failed. Without, it is tried until it works, or is refused with
-/// `fail .ForGood(..)`: a test expects either from every action that is an `Act`.
+/// `at_most`: after so many tries it has failed. Without, it is tried until it works, or says no with `fail .ForGood(..)`.
+/// A test doesn't look which of these an `Act` can do: in some of its stories each works, and in others it fails for good.
 @derive(durable.Act)
 pub fn book_flight(trip: Trip, @durable.Act(at_most: 5) once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] a flight to ${trip.city}") }
 

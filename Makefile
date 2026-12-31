@@ -24,25 +24,14 @@ SCRIPTS ?= 2000
 RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 
 # The simulations are slow. Whatever else has tests is fast.
-FAST = $(filter-out sim/,$(sort $(dir $(wildcard */*_tests.blood)))) examples/ tutorial/
-SIMULATED = $(wildcard core/*.blood wire/*.blood log/*.blood inbox/*.blood vm/*.blood pb/*.blood sim/*.blood) package.blood package.lock workspace.blood
+FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) sdk/ examples/
+SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(part)/*.blood)) restate/package.blood package.lock workspace.blood
 
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: new try lesson fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
+.PHONY: fast template verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
 
-# For who writes a service: `make new NAME=invoice` makes one, and `make try NAME=invoice` tells what is wrong with it.
-new:
-	@python3 sdk/service.py new $(NAME)
-
-try:
-	@python3 sdk/service.py try $(NAME)
-
-# The tests of one lesson of tutorial/: `make lesson N=1`.
-lesson:
-	@python3 sdk/service.py test tutorial/$$(printf %02d $$((10#$(N))))_*.blood
-
-fast: lint test
+fast: lint test template
 
 verify: fast slow
 
@@ -64,24 +53,28 @@ build: deps
 # The VMs do no IO: `caps: []` would say so, but it holds for a whole workspace. Then,
 # whatever `blood lint` finds, but for what is in dependencies and generated code, and that a future doesn't copy.
 lint: build
-	@if grep -n 'CoreVm\|Wire\|needs {' core/*.blood log/*.blood inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
-	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(wildcard core/*.blood log/*.blood inbox/*.blood wire/*.blood vm/*.blood recovery/*.blood)); then echo "the VMs touch the world"; exit 1; fi
-	@python3 sdk/service_tests.py && python3 sdk/service.py lint
+	@if grep -n 'CoreVm\|Wire\|needs {' restate/core/*.blood restate/log/*.blood restate/inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
+	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(foreach part,core log inbox wire vm recovery,$(wildcard restate/$(part)/*.blood))); then echo "the VMs touch the world"; exit 1; fi
+	@python3 sdk/service_tests.py && python3 template/service.py lint
 	@out=$$(blood lint 2>&1) || failed=yes; \
-	names=$$(echo restate durable tutorial $(EXAMPLES) | tr ' ' '|'); \
+	names=$$(echo restate durable $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
 
 test: build
-	@python3 sdk/service.py test $(FAST)
+	@python3 template/service.py test $(FAST)
+
+# template/, as whoever clones it has it: alone, and with the SDK fetched by Git. The service it starts with, and the tutorial.
+template:
+	@python3 sdk/as_fetched.py .fetched python3 service.py try . tutorial
 
 # The real VM in a simulated Restate, through every order of events. It takes over 30 s, the default limit
 # of a test, on a slow machine. Blood remembers no test that has a layer with a state, so make does.
 slow: build .blood/simulated .blood/refused
 
 .blood/simulated: $(SIMULATED)
-	blood test sim/ --timeout 120
+	blood test restate/sim/ --timeout 120
 	@touch $@
 
 # What must not compile, and has to say why.
@@ -89,12 +82,13 @@ slow: build .blood/simulated .blood/refused
 	@python3 sdk/refused.py
 	@touch $@
 
-# The tutorial and the examples of the SDK, on a real restate-server, with each version of the protocol it speaks.
+# The template, its tutorial and the examples, on a real restate-server, with each version of the protocol it speaks.
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
 	@for example in $(EXAMPLES); do blood build $$example.main -o .e2e/$$example --dev || exit 1; done
-	@blood build tutorial.main -o .e2e/tutorial --dev
+	@python3 sdk/as_fetched.py .fetched blood build app.main -o ../../.e2e/app --dev
+	@python3 sdk/as_fetched.py .fetched blood build tutorial.main -o ../../.e2e/tutorial --dev
 	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
@@ -106,18 +100,18 @@ mutants: build
 differential: deps shared-core
 	@copy=$$(mktemp -d); echo "SEED=$(SEED) SCRIPTS=$(SCRIPTS) in $$copy"; \
 	differential/reference.sh $(SHARED_CORE) $(SHARED_CORE_COMMIT) "$$copy/sdk-shared-core"; \
-	mkdir "$$copy/port"; tar -c --exclude=./.git --exclude=./.blood --exclude=./differential/target . | tar -x -C "$$copy/port"; \
+	mkdir "$$copy/port"; tar -c --exclude=./.git --exclude=./.blood --exclude=./.fetched --exclude=./.e2e --exclude=./differential/target . | tar -x -C "$$copy/port"; \
 	export CARGO_TARGET_DIR="$$PWD/differential/target"; cd "$$copy/port"; \
 	generate="cargo run --release --locked --manifest-path differential/Cargo.toml"; \
-	$$generate --bin differential -- $(SEED) $(SCRIPTS) > tests/differential.corpus; \
-	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > recovery/differential.corpus; \
+	$$generate --bin differential -- $(SEED) $(SCRIPTS) > restate/tests/differential.corpus; \
+	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > restate/recovery/differential.corpus; \
 	blood test 'restate.answers and writes what the Rust VM does' --timeout 120; \
 	blood test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
 
 # Whether the two rust_tests.corpus are still what the Rust crate's own tests do.
 recorded: shared-core
 	differential/recorder/record.sh $(SHARED_CORE) $(SHARED_CORE_COMMIT)
-	git diff --exit-code -- tests/rust_tests.corpus recovery/rust_tests.corpus
+	git diff --exit-code -- restate/tests/rust_tests.corpus restate/recovery/rust_tests.corpus
 
 shared-core:
 	@if [ ! -e $(SHARED_CORE) ]; then \
@@ -125,7 +119,7 @@ shared-core:
 		git -C $(SHARED_CORE) checkout --quiet $(SHARED_CORE_COMMIT); \
 	fi
 
-# Installs the version of Blood that package.blood pins, in ~/.blood. The installer checks its SHA-256.
+# Installs the version of Blood that workspace.blood pins, in ~/.blood. The installer checks its SHA-256.
 toolchain:
 	@installer=$$(mktemp); \
 	curl -fsSL --retry 3 -o "$$installer" \

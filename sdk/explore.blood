@@ -11,7 +11,10 @@
 namespace durable;
 
 /// A world without opinions, for whom nothing has to be written: it runs handlers, and everything may come.
-pub bundle Anything = { Nobody.Acts, Journal.Model }
+pub bundle Anything = { Nobody.Acts, durable.Journal.Model }
+
+/// Restate as a model, for a test with a world of its own.
+pub bundle durable.Journal.Model = { Journal.Simulated, std.sys.SystemStdio }
 
 /// Where a story starts, and how much goes wrong in it, at most. Whatever arrives does so in any order.
 pub struct Start {
@@ -88,12 +91,16 @@ pub struct Stories<Out> {
     /// Whether nobody is to be told of a broken law, only `is_broken`: see `check`.
     priv is_doubted: bool = false,
     priv is_broken: bool = false,
+    /// Whether `tell_functions` said it already.
+    priv is_told: bool = false,
     /// Whether there are more: what isn't in these may be in one of the others.
     priv is_partial: bool = false,
+    /// With a handler that does something wrong: whether there were too many to go on.
+    priv is_cut: bool = false,
 }
 
 /// More than this need a smaller input to be tested with, or lower bounds.
-priv const MOST_MOMENTS: u64 = 100_000
+const MOST_MOMENTS: u64 = 100_000
 /// One story as long as this never ends.
 const LONGEST_STORY: u64 = 500
 
@@ -104,8 +111,8 @@ pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In
     every_story(handler, input, start, .None)
 }
 
-/// `enough`: so many endings will do, and then the stories are only some of them.
-priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX) -> Stories<Out> needs { Handlers, Actions, Model } {
+/// `enough`: so many endings will do, and then the stories are only some of them. `most`: moments to go through.
+priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS) -> Stories<Out> needs { Handlers, Actions, Model } {
     let first = Story { doubt: doubt.clone() }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
     first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
@@ -126,11 +133,13 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
     let moments: Vec<Story> = [first]
     let known: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let at: u64 = 0
+    let is_cut: bool = false
     while at < moments.len() && endings.len() < enough {
         let story: Story = moments[at].clone()
         at += 1
         if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story }); continue }
-        if moments.len() > MOST_MOMENTS { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }); break }
+        if moments.len() > most && doubt != .None { is_cut = true; break }
+        if moments.len() > most { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }); break }
         let nexts = try every_next(story, start.bounds())
         match nexts {
             .Err(mistake) => endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story }),
@@ -149,10 +158,14 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             },
         }
     }
-    let stories = Stories<Out> { is_partial: at < moments.len() && endings.len() >= enough, endings, moments }
-    // For `make try`, which tells what no test gets to. Nobody sees it when the test passes.
-    if doubt is .None { let _ = dbg("durable ran: ${std.text.join(stories.functions(), ", ")}") }
-    stories
+    Stories<Out> { is_partial: at < moments.len() && (is_cut || endings.len() >= enough), is_cut, endings, moments }
+}
+
+/// For `make try`, which tells what no test gets to. Nobody sees it when the test passes.
+fn Stories.tell_functions<Out>(mut stories: Stories<Out>) needs { std.sys.Stdio } {
+    if stories.is_told || stories.is_doubted { return }
+    stories.is_told = true
+    std.sys.Stdio.eprintln("durable ran: ${std.text.join(stories.functions(), ", ")}")
 }
 
 /// The handlers that ran, and the actions that were tried, by the names of their functions.
@@ -219,7 +232,7 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
             story.end(at, if result is .Ok(text) && id == EXPLORED { .Ok(retold(text, RESULT) { path, json => story.said(target, path, json) }) } else { result })
         },
     }
-    for i in known..attempt.story.calls[at].entries.len() { story.place(id, i, handlers) }
+    for i in known..attempt.story.calls[at].entries.len() { story.place(id, i, handlers)? }
 }
 
 priv fn result_of_handler(served: Result<(), Stop>, call: Serving, ran: Call) -> Result<str, Failure> fails { Mistake } {
@@ -255,7 +268,7 @@ fn Story.leave_queue(mut story: Story, at: u64) {
 }
 
 /// Has another handler called, if that is what the entry is, and the test doesn't answer for it.
-fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) needs { Actions } {
+fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) needs { Actions } fails { Mistake } {
     let .Some(at) = story.find(caller) else { return }
     if story.calls[at].entries[slot].is_left_out { return }
     let (target, input, delay_ms): (Target, str, u64) = match story.calls[at].entries[slot].command {
@@ -263,8 +276,19 @@ fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) 
         .Send { target, input, delay_ms } => (target.clone(), input.clone(), delay_ms),
         _ => return,
     }
-    if !handlers.any({ one => one.service == target.service && one.name == target.handler }) || is_performed("${target.service}/${target.handler}", target.key) { return }
     let id: str = "$caller/$slot"
+    if is_performed("${target.service}/${target.handler}", target.key) {
+        // Nobody waits for that answer, but whoever is sent an id completes it. For a call see `answer_call`.
+        if story.calls[at].entries[slot].command is .Send { .. } {
+            let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: id.clone() }
+            // When it fails nobody hears of that either.
+            let answered = try Actions.perform(mut call)
+            if answered is .Err(.Retry(why)) { fail Mistake { why: "retries what is sent to $target: only actions are tried again ($why)" } }
+            story.complete(call)?
+        }
+        return
+    }
+    if !handlers.any({ one => one.service == target.service && one.name == target.handler }) { return }
     if delay_ms > 0 { story.timers.push(Timer { call: id.clone(), slot: NO_RESULT, due: story.now.saturating_add(delay_ms) }) }
     let called = Call { id, who: "$target", target, input, status: if delay_ms > 0 { .Later } else { .Coming } }
     // What it calls gets there in this order: a caller sends one after the other.

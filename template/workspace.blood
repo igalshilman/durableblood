@@ -1,0 +1,11 @@
+Workspace {
+    members: [".", "tutorial"]
+    toolchain: "0.0.20"
+    // What the SDK's own dependencies may touch.
+    grants: [
+        Grant { via: ["durable", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["durable", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["durable", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["durable", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

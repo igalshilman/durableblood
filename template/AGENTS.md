@@ -1,29 +1,30 @@
 # Writing a service with `durable`
 
-A service decides what happens, and survives whatever does: a crash, a lost answer, a person who takes a week.
-You write functions, and the laws that have to hold; `make try` explores every way it can go, in seconds, without a
-server. New to it? `../tutorial/` has a lesson for each idea.
+A service decides what happens, and survives whatever does: a crash, a lost answer, a person who takes a week. You write
+functions, and the laws that have to hold. `make try` explores every way it can go, in seconds, without a server.
 
-| Part | File | What it does | What it may touch |
+| Part | Here | What it does | What it may touch |
 | --- | --- | --- | --- |
-| **Handlers** | `NAME.blood` | decide | the journal: a clock, a random number or a socket doesn't compile |
+| **Handlers** | `app.blood` | decide | the journal: a clock, a random number or a socket doesn't compile |
 | **Actions** | `main.blood` | do one thing to the world each | whatever they `need` |
-| **Laws** | `NAME_tests.blood` | say what has to hold, however things go | a world that you make up |
+| **Laws** | `app_tests.blood` | say what has to hold, however things go | a world that you make up |
 
-Both are functions with a `@derive`, and the compiler makes the rest from their signature.
+Handlers and actions are functions with a `@derive`, and the compiler makes the rest from their signature. The three files are a small
+service that works: an invoice that is paid, or refunded. Read them first, all of it is about 100 lines. Then replace what is in them.
+
+`make setup` once installs the compiler and fetches the SDK. `make try` is all you need while you work.
 
 ## The steps
 
-1. **`make new NAME=invoice`** makes `examples/invoice`, with all three. It compiles, and its test asks for a law.
-   Read the example that is closest:
-   `transfer` (calls between objects, and undoing them), `shop` (money over HTTP, stock, a person who approves),
-   `escrow` (money that is held until people decide, deadlines, refunds), `signup` (waiting for days, reminders),
-   `lock` (an object that others wait for), `agent` (a loop with a model, tools at once, a person who approves).
-2. **The signatures** of the actions and handlers, and the types, from the task. A body may `fail .ForGood(..)` for now.
-3. **The laws, before the handler**, from the task as well: a protocol for each thing that has a life of its own, such
+1. **Learn what the task needs** from [`tutorial/`](tutorial/README.md): one short file for each idea, with code and tests that
+   run. Read 1 to 5 if this is new to you, and then those that are about your task: state, several callers, people and
+   deadlines, cancellation, sending for later, long chains.
+2. **The signatures** of the actions and handlers, and the types, from the task. For now the body of a handler may be
+   `fail .Failed(..)`, and that of an action `fail .ForGood(..)`.
+3. **The laws, before the handlers**, from the task as well: a protocol for each thing that has a life of its own, such
    as the money, and laws for what several do together. With `durable.Anything` all that comes from outside may be any
    small value of its type; write a world of your own only for what has to fit the input.
-4. **The handlers.** Then `make try NAME=invoice`, again and again. It tells
+4. **The handlers.** Then `make try`, again and again. It tells
    - the simplest story that breaks a law. Read it as a bug report, and decide which is wrong, the handler or the law.
      Never drop a law to get green;
    - `no law would notice: Shop/checkout leaves out: refund`: say what the refund is for, with a rule or a law;
@@ -32,62 +33,11 @@ Both are functions with a `@derive`, and the compiler makes the rest from their 
    - `nobody hears leave when it comes while charge`: somebody answers while the handler does something else, and it never
      looks at that again. Listen once more, or declare it, with a comment that says why: `too_late: ["leave while charge"]`;
    - `no test gets to Shop.cancel`: a handler or an action that isn't in any story. It may be green and do nothing right;
-   - rules that are never used, functions that no bundle has, and names that are taken twice.
-5. **The bodies of the actions**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP, and
-   `make try` tells which of these no test performs.
-6. **`make fast`**, for everything here. `blood run invoice.main` serves it at `PORT`, or 9080; then
-   `restate deployments register --use-http1.1 http://localhost:9080`. That needs a server with protocol V7 to V9,
-   such as 1.8.
-
-```blood
-// invoice.blood: what the handlers decide
-@derive(durable.Service)
-pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
-    charge.run(order) catch {
-        // It may be paid all the same: when its answer got lost, or this is a cancellation.
-        durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },
-        _ => ?,
-    }
-}
-
-pub bundle Invoice.Handlers = { durable.Nobody.Serves, Invoice.pay.Serves }
-
-// main.blood: what the actions do
-provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Invoice.Actions, durable.Live, Invoice.Handlers } { durable.serve()? }
-
-@derive(durable.Act)
-pub fn charge(order: Order, once: str) -> str needs { http.Client } fails { durable.Trouble } { durable.post<Order, str>("https://bank/charges", order, once)? }
-
-@derive(durable.ActForever)
-pub fn refund(id: str, once: str) needs { http.Client } fails { durable.Trouble } { let _ = durable.post<str, durable.Nothing>("https://bank/refunds", id, once)? }
-
-pub bundle Invoice.Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts }
-
-// invoice_tests.blood: what has to hold
-priv bundle Test = { durable.Anything, Invoice.Handlers }
-
-@derive(durable.States, Copy)
-priv enum Money { Untouched, Asked, Paid, Back }
-
-priv fn money() -> durable.Protocol<Money> {
-    durable.protocol<Money>()
-        .on(.Untouched, charge_action.asked(), .Asked)
-        .on(.Asked, charge_action.gave(), .Paid)
-        .on(.Asked, refund_action.asked(), .Back)
-        .may_return([.Paid])
-        .may_fail([.Back])
-}
-
-test "who pays has it, and who doesn't has the money" {
-    provide { Test } {
-        durable.check(Invoice.pay_handler, order, durable.Start { cancellations: 1 }) { mut stories =>
-            stories.expect_follows(Invoice.pay_handler, money())
-            stories.expect_always("it is this order") { end => end.asked(charge_action) == [order.clone()] && (end.asked(refund_action).is_empty() || end.asked(refund_action) == [order.id.clone()]) }
-            stories.expect_always("and its payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
-        }
-    }
-}
-```
+   - rules that are never used, functions that no bundle has, names that are taken twice, and at last what is left to tidy up.
+5. **The bodies of the actions**, with a test of their own. `durable.post` asks a server over HTTP, and `make try` tells
+   which of these no test performs.
+6. **Doubt it.** What does the task say that no law does? What if somebody cancels, or comes back, or two come at once?
+   Say in the end what you decided where the task was silent, and what no test here can tell: see below.
 
 ## What goes wrong
 
@@ -109,12 +59,12 @@ test "who pays has it, and who doesn't has the money" {
 - **In `first`, list what must win first**: an answer before its deadline. Of those that came before an earlier wait
   was over, it gives the one that is listed first.
 - **An id from outside** has to be checked with `is_id` before it is kept.
-- **Blood moves values into lists, structs and enums**: `[order.clone()]`, `.Some(id.clone())`.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
+- **Actions of one handler are performed one after the other**, also with `start`. What should go on at the same time goes in
+  a handler of its own, and `start` the call.
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Let invocations end on the old deployment.
-
 - **Whoever holds an object makes everybody else wait**: an `Exclusive` handler that runs an action nobody answers has it
   forever, as trying again has no end. Give such an action `at_most`, or pass it on with `.send`. No test here tells.
 - **Time passes while anything goes on**, not only in `sleep`: whatever is compared with `now()` may be over after the
@@ -122,15 +72,50 @@ test "who pays has it, and who doesn't has the money" {
 
 ## Long workflows
 
-Three periods with three tries each, a person and a cancellation are too many stories for one test. So:
+The more handlers and people take part, the more stories there are, and they multiply. `check` goes through all of them
+again for each mistake it plants. So:
 
+- **`check` each handler alone**, and answer for those it calls: `call.on_call(HANDLER) { input => answer }`. For a handler that
+  gets the id of an awakeable, `AWAKEABLE.example_id()` is one, and `end.resolved(AWAKEABLE)` what it was told.
+- **`explore` the whole chain once**, with little input, for what no part can promise. `stories.endings.len()` is the number of
+  stories: hundreds are fast, thousands take seconds.
 - **Give the world a parameter**, such as the period in which the card is declined: `priv layer World(bad: u64): durable.Actions`.
   Check each, with a protocol that has the same parameter.
-- **Check the handlers of an object alone**, and answer for them in the test of who calls them: `call.on_call(HANDLER)`.
 - **For a course of events**, such as three bids in a row, write a handler in the tests that makes these calls, with
   `@derive(durable.Service)` and its `.Serves` in the `provide` of the test.
+- **A law for several tests** is a function: `priv fn expect_fair<Out: std.Json + std.Show>(mut stories: durable.Stories<Out>) needs { std.test.Asserts, std.sys.Stdio }`,
+  and `expect_fair(mut stories)` uses it.
 - **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
 - **A law sees stories that can't be**, as `check` leaves steps out: don't subtract or index in it without looking first.
+
+## When the compiler says
+
+| | |
+| --- | --- |
+| `moved_read_param`, `use_after_move` | values move into lists, structs and enums: `[order.clone()]`, `.Some(id.clone())` |
+| `type_mismatch` at a list, `expected Vec, found [..; 2]` | say what it is: `let held: Vec<durable.Held> = [..]` |
+| `untyped_literal`, `expected u32, found u64` | `0u64`; the bounds of `Start` are `u32` |
+| `invalid_inout_argument` | `expect_..` changes what it asks: `let stories = ..` first |
+| `a closure is second-class` | a closure in a closure can't use what the outer one has: make it a function. Or a local hides a function of that name |
+| `unsupported word in this position`, after `match f(x) {` | the `{` is taken for an argument of `f`: `let found = f(x)` first |
+| `duplicate_definition: ..Service_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another |
+| `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
+| `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
+| `expected durable.Nothing, found ()` | an answer without a value is `durable.Nothing {}` |
+| `syntax_error` in a bundle | a layer with arguments, such as `http.Client.Stub(..)`, goes in each `provide` |
+
+`blood guide language` is the reference of the language, and `blood guide std` of its library. Larger services, with their tests, are the
+[examples of the SDK](https://github.com/igalshilman/durableblood/tree/main/examples): stock and payments, escrow, a lock, an AI agent.
+
+## Running it
+
+`make serve` serves it at `PORT`, or 9080. It takes a Restate server that speaks protocol V7 or later, such as 1.8:
+
+    make restate     # one of your own, from npm, that forgets everything when it ends
+    make register    # tells it where the service is, again whenever its handlers change
+    curl localhost:8080/Invoice/pay --json '{"id":"1","cents":1500}'
+
+Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an action. Never write a key in a file here.
 
 # Reference
 
@@ -183,7 +168,7 @@ Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is 
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
 | `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy (408, 409, 425, 429), broken, away or silent for 20 s is `.Retry`. For an answer without a body `Out` is `durable.Nothing`. It `needs { http.Client }` |
-| `ACTION.perform(input, once)` | in a test: performs one. `http.Client.Stub` is a server that isn't there |
+| `ACTION.perform(input, once)` | in a test: performs one. `http.Client.Stub` is a server that isn't there, and `std.sys.Stdio.Capture` a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 
 ## In the world of a test
@@ -200,7 +185,7 @@ by an action completes it with any small value, sooner or later: but always in t
 | `call.on(ACTION) { _, _ => fail .ForGood(failure) }?` | refuses; with `?` after it |
 | `call.on_call(HANDLER) { input => answer }`, `call.any_call(HANDLER)` | instead of running that handler |
 | `call.never(AWAKEABLE)` | nobody ever answers |
-| `call.completes(AWAKEABLE, id, value)`, `.rejects(AWAKEABLE, id, failure)` | with this |
+| `if call.input_of(ASK) is .Some(question) { call.completes(APPROVAL, question.approval, true) }` | with this, sooner or later; `.rejects(AWAKEABLE, id, failure)` as well. After the `on` of the action, not in it |
 
 ## What a test explores
 
@@ -213,10 +198,10 @@ out and each value changed, and once with answers of people that come at a bad t
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, or `returns` |
 | `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |
-| `cancellations: 1` | somebody cancels it while it waits. Off unless you say so: do it for whatever has something to undo |
+| `cancellations: 1` | somebody cancels it while it waits, or whoever is `beside`. Off unless you say so: do it for whatever has something to undo |
 | `dropped: 1` | also off: a call or a `send` is cancelled before it starts, and never does |
 | `early: 1` | also off: an answer or a deadline is there while the handler waits for something else. Use laws there: a protocol takes an answer for heard when it is there |
-| `lost_answers`, `failures` | 1 unless you say so. "Too many stories", or seconds: make the input smaller, or check twice, with other bounds at 0 |
+| `lost_answers`, `failures` | 1 unless you say so. For "too many stories", or many seconds, see "Long workflows" |
 
 ## Laws and protocols
 
@@ -233,24 +218,26 @@ out and each value changed, and once with answers of people that come at a bad t
 | `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each: for "at most once", and "with this" |
 | `end.performed(ACTION)` | the inputs the world saw: again when an answer got lost, none when it failed before |
 | `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
-| `end.answers(AWAKEABLE)`, `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what people said, what callers got, how every invocation ended: also of those `beside` |
+| `end.answers(AWAKEABLE)` | what people said, and the handler heard |
+| `end.resolved(AWAKEABLE)`, `end.rejected(AWAKEABLE)` | what handlers told whoever waits for it |
+| `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what callers got, and how every invocation ended: only this has those `beside` |
 | `end.state(STATE.of(key))`, `end.was_cancelled()`, `end.story()` | |
 | `end.time()` | milliseconds since the start, which is 0: only timers that are over move the clock |
 
-Prefer evidence (`performed`, `state`) to what the handler says of itself. A closure in a closure can't use what the outer one does: a law that needs a loop, or `all` with
-something from outside, goes in a function.
+Prefer evidence (`performed`, `state`) to what the handler says of itself. A law that needs a loop, or `all` with something
+from outside, goes in a function: a closure in a closure can't use what the outer one does.
 
 A protocol goes through the variants of an enum with `@derive(durable.States, Copy)`, from the first one on.
 
 | In a protocol | |
 | --- | --- |
 | `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked().with(input)` for one input |
-| `.gave()`, `.gave().with(value)`, `.failed()` | what came back; also of an awakeable |
+| `.gave()`, `.gave().with(value)`, `.failed()` | what came back, of an action, a call or an awakeable |
 | `durable.passed(ms)` | a timer of that length is over: nobody answered in time |
 | `.may_return([state, ..])`, `.may_fail([state, ..])` | where the handler may end; cancelled is failed |
-| `.on(state, HANDLER.returned().with(value), next)` | where it may return just this |
+| `.on(state, HANDLER.returned().with(value), next)` | where the handler that follows the protocol may itself return just this |
 
 What a rule asks for with `asked` is forbidden in every state without such a rule, and so is ending where the protocol
 doesn't say it may. Of the rules that fit, the first counts. Results and timers without a rule change nothing.
 
-`blood guide language` is the reference of the language; `blood test examples/NAME --show-output` tells all of a long message.
+`blood test app_tests.blood --show-output` tells all of a long message.

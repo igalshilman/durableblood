@@ -11,16 +11,16 @@ The behavior is Rust's; the design leans on what Blood can prove:
 - **One log.** Replaying isn't a mode but a place in the journal: a command is compared where the journal
   has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and a command
   is sent by a function that `requires vm.phase() == .Processing`.
-- **Slices.** What the handler issues (`log/`) and what comes back to it (`inbox/`) are values without
+- **Slices.** What the handler issues (`restate/log/`) and what comes back to it (`restate/inbox/`) are values without
   effects, that don't know the VM: `make lint` sees to it. An await decides what to do and says so in a
-  value, `Step`. The VM (`vm/`) is the shell around them, and the only place that writes. So most rules are
+  value, `Step`. The VM (`restate/vm/`) is the shell around them, and the only place that writes. So most rules are
   tested on a slice alone, in milliseconds, and the simulation is left with how it all fits together.
 - **Obligations.** An action of the recovery VM that was given its ids is `linear`: code that doesn't
-  write it doesn't compile (`recovery/actions.blood`).
+  write it doesn't compile (`restate/recovery/actions.blood`).
 - **Awaiting.** What a future waits for is worked out by one function without effects, in one pass
-  (`inbox/future.blood`), and compared with what the combinators mean over every small tree and order.
+  (`restate/inbox/future.blood`), and compared with what the combinators mean over every small tree and order.
 - **Faults.** Everything a VM can fail with is a closed enum of its own, with codes and texts in one place
-  (`core/error.blood`, `recovery/fault.blood`).
+  (`restate/core/error.blood`, `restate/recovery/fault.blood`).
 
 `sdk/conformance_tests.blood` checks that the stories of the SDK's tests are what the real VM does, in both directions.
 
@@ -29,16 +29,17 @@ The behavior is Rust's; the design leans on what Blood can prove:
 | | |
 |---|---|
 | `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM |
-| `core/` | the vocabulary: types, errors, retry policies |
-| `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
-| `log/` | the journal and the state an attempt knows |
-| `inbox/` | results, futures, runs, the cancellation: what to do until the handler can go on |
-| `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
-| `recovery/` | the explicit recovery VM, for handlers without a journal; `recovery/recovery_vm.blood` is the API |
-| `pb/` | generated from the protocol's schemas by `generate.sh` |
-| `models/` | proofs over everything small: combinators, the lifecycle, framing, state |
-| `sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
-| `tests/`, `differential/` | what Rust does, recorded, and the recorders |
+| `template/` | what somebody clones to begin with: a service, the guide, the tutorial, and `service.py`, which is `make try` |
+| `restate/core/` | the vocabulary: types, errors, retry policies |
+| `restate/wire/` | message types, framing, how replay compares commands, the `Wire` effect |
+| `restate/log/` | the journal and the state an attempt knows |
+| `restate/inbox/` | results, futures, runs, the cancellation: what to do until the handler can go on |
+| `restate/vm/` | the invocation VM; `restate/vm/core_vm.blood` is the API |
+| `restate/recovery/` | the explicit recovery VM, for handlers without a journal; `restate/recovery/recovery_vm.blood` is the API |
+| `restate/pb/` | generated from the protocol's schemas by `restate/generate.sh` |
+| `restate/models/` | proofs over everything small: combinators, the lifecycle, framing, state |
+| `restate/sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
+| `restate/tests/`, `differential/` | what Rust does, recorded, and the recorders |
 | `mutants/` | bugs to plant in the VM and the SDK, each of which a test has to catch |
 
 ## Checking it
@@ -47,16 +48,26 @@ The behavior is Rust's; the design leans on what Blood can prove:
     make fast         # type check, lint, and all tests but the simulations: seconds, while you work
     make verify       # and the simulations, if what they run changed: before every push
     make hooks        # has git do both by itself, when you commit and when you push
-    make e2e          # the tutorial and the examples, on a real restate-server from npm
+    make template     # template/ alone, with the SDK fetched by Git, as whoever clones it has it
+    make e2e          # the template, its tutorial and the examples, on a real restate-server from npm
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
 CI runs all of it for every push, but for the planted bugs: those once a week.
 
-`tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
+`restate/tests/differential_tests.blood` and `restate/recovery/differential_tests.blood` repeat random attempts recorded
 from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
 Rust crate's own tests make of them, for the invocation VM on protocol V7 to V9. `make differential` tries
 new random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
 repository if it isn't there.
+
+## Releasing it
+
+`template/` depends on a tag of this repository, as anybody's service does. Packages that are fetched have their own rules, such
+as no `dbg` and no paths outside: `make template` finds what breaks them. For a new version:
+
+1. Write it in `sdk/package.blood`, and `make verify`. Commit that, tag the commit `v0.2.0`, and push both.
+2. Name the tag in `template/package.blood`, `template/tutorial/package.blood` and `README.md`, run `blood pkg lock` in `template/`, and commit
+   that. CI tests `template/` as it is, with the release.
 
 ## Where it differs from Rust
 
@@ -79,4 +90,4 @@ Three more can't be compared. What an error says about bytes that aren't a messa
 Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.
 
 The state machine is ported from sdk-shared-core, and its schemas and recorded tests come from there: see its license, in
-[`LICENSE-sdk-shared-core`](../LICENSE-sdk-shared-core).
+[`restate/LICENSE-sdk-shared-core`](../restate/LICENSE-sdk-shared-core).

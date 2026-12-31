@@ -1,0 +1,54 @@
+/// What has to hold, however things go.
+namespace app;
+
+/// The handlers as they are, and a world where every action may give anything, fail, or lose its answer.
+priv bundle Test = { durable.Anything, Handlers }
+
+priv fn an_order() -> Order { Order { id: "1", cents: 1500 } }
+
+/// What may happen to the money, and in which order.
+@derive(durable.States, Copy)
+priv enum Money { Untouched, Asked, Paid, Back }
+
+priv fn money() -> durable.Protocol<Money> {
+    durable.protocol<Money>()
+        .on(.Untouched, charge_action.asked().with(an_order()), .Asked)
+        .on(.Asked, charge_action.gave(), .Paid)
+        .on(.Asked, refund_action.asked().with("1"), .Back)
+        .may_return([.Paid])
+        .may_fail([.Back])
+}
+
+test "who pays has it, and who doesn't has the money" {
+    provide { Test } {
+        durable.check(Invoice.pay_handler, an_order(), durable.Start { cancellations: 1 }) { mut stories =>
+            stories.expect_follows(Invoice.pay_handler, money())
+            stories.expect_always("they get their payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
+        }
+    }
+}
+
+// --- The actions, each alone, with a bank that isn't there
+
+test "what we ask the bank" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
+        http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
+        http.ClientStubCtrl.on_post("/refunds", 204, "")
+        assert (try charge_action.perform(an_order(), "key-1")) == .Ok("payment-7")
+        assert (try refund_action.perform("1", "key-2")) is .Ok(_)
+        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].url.ends_with("/charges") && sent[1].url.ends_with("/refunds")
+        assert sent[0].body == .Json("{\"id\":\"1\",\"cents\":1500}") && sent[1].body == .Json("\"1\"")
+        assert sent[0].headers.get("idempotency-key") == .Some("key-1") && sent[1].headers.get("idempotency-key") == .Some("key-2")
+    }
+}
+
+test "a no is a no, and silence isn't" {
+    for (status, is_final) in [(402u16, true), (503, false)] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
+            http.ClientStubCtrl.on_post("/charges", status, "")
+            let answer = try charge_action.perform(an_order())
+            assert if is_final { answer is .Err(.ForGood(_)) } else { answer is .Err(.Retry(_)) }
+        }
+    }
+}

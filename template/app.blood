@@ -1,0 +1,17 @@
+/// What the handlers decide. An invoice is paid, or whoever wanted to pay has the money: replace it with yours.
+namespace app;
+
+@derive(durable.Value)
+pub struct Order { pub id: str, pub cents: u64 }
+
+@derive(durable.Service)
+pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
+    charge.run(order) catch {
+        // It may be paid all the same: when its answer got lost, or this is a cancellation.
+        durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },
+        _ => ?,
+    }
+}
+
+/// All handlers are here, or nobody serves them.
+pub bundle Handlers = { durable.Nobody.Serves, Invoice.pay.Serves }

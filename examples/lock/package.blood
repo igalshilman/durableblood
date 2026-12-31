@@ -2,6 +2,6 @@ Package {
     name: "lock"
     entry: "lock.main"
     deps: [
-        Dep { name: "durable", source: .Path { path: "../../sdk" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "durable", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }

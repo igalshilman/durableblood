@@ -189,7 +189,7 @@ priv enum Why {
 }
 
 /// The journal of a test: `explore` gives it one call after the other.
-pub layer Journal.Model: Journal, Model {
+pub layer Journal.Simulated: Journal, Model {
     let attempt: std.sync.Shared<Mutex<Attempt>> = std.sync.Shared.new_mutex<Attempt>(nowhere())
     fn issue(command: Command) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<Issued, Stop>>(attempt, { mut a: Attempt => try a.issue(command) })? }
     fn first(slots: Vec<Slot>) -> u64 fails { Stop } { std.sync.Shared.with_mutex<Attempt, Result<u64, Stop>>(attempt, { mut a: Attempt => try a.first(slots) })? }
@@ -284,6 +284,8 @@ priv fn Attempt.may_give(mut a: Attempt, slot: Slot, examples: () -> Vec<str>) {
 fn Story.said(story: Story, me: Target, path: str, json: str) -> str { if story.doubt is .SaysWrong(slip) { slip.applied(me.name(), path, json) } else { json.clone() } }
 
 fn awakeable_id(name: str, call: str, slot: u64) -> str { "awakeable $name $call/$slot" }
+
+fn is_awakeable_of(name: str, id: str) -> bool { id.starts_with("awakeable $name ") }
 
 /// Of what a call of it gives, to begin with.
 fn Target.event(target: Target) -> Event { Event { what: .Gave, name: "${target.service}/${target.handler}", key: target.key.clone() } }

@@ -1,0 +1,63 @@
+/// # 10. Whoever is first
+///
+/// A taxi company is asked for a price. When it takes longer than two seconds, so is another one, and whoever answers first
+/// has the ride. `call` waits for the result. `start` doesn't: it gives a **future**, and `durable.first` tells which of
+/// several is there. An awakeable's `future` is one as well.
+///
+/// Actions have `start` too, but those of one handler are performed one after the other. So what should really go on at the
+/// same time goes in a handler of its own, as here.
+///
+/// In testing: **every order in which answers can come**, and a clock that goes on while they are on their way. You say
+/// what holds in all of them, and with `expect_sometimes` that each really happens.
+namespace tutorial.at_once;
+
+@derive(durable.Value)
+pub struct Offer { pub company: str, pub cents: u64 }
+
+/// How long the first company has for itself.
+pub const PATIENCE: u64 = 2_000
+
+@derive(durable.ActForever)
+pub fn ask_price(company: str, once: str) -> Offer needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[$once] what does it cost, $company?")
+    Offer { company: company.clone(), cents: 100 * company.len() }
+}
+
+@derive(durable.Service)
+pub fn Company.offer(company: str) -> Offer needs { durable.Journal } fails { durable.Stop } { ask_price.run(company)? }
+
+@derive(durable.Service)
+pub fn Taxi.order() -> Offer needs { durable.Journal } fails { durable.Stop } {
+    let near: durable.Future<Offer> = Company.offer.start("near")?
+    // `first` tells the place in the list. `slot()` leaves the future as it is, so it can be waited for again.
+    if durable.first([near.slot(), durable.timer(PATIENCE)?])? == 0 { return near.wait()? }
+    let far: durable.Future<Offer> = Company.offer.start("far")?
+    if durable.first([near.slot(), far.slot()])? == 0 { near.wait()? } else { far.wait()? }
+}
+
+pub bundle Taxi.Handlers = { durable.Nobody.Serves, Taxi.order.Serves, Company.offer.Serves }
+
+/// `durable.Anything` would do, but then both companies give the same offer, and nobody sees who is taken.
+priv layer Companies: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(ask_price_action) { company, _ => Offer { company: company.clone(), cents: if company == "near" { 900 } else { 700 } } }
+    }
+}
+
+test "whoever answers first has the ride" {
+    provide { durable.Journal.Model, Taxi.Handlers, Companies } {
+        durable.check(Taxi.order_handler, durable.Nothing {}) { mut stories =>
+            stories.expect_always("the offer of one that was asked") { end =>
+                end.outcome is .Returned(offer) && end.asked(ask_price_action).contains(offer.company) && end.gave(ask_price_action).contains(offer) }
+            stories.expect_always("the other is only asked after two seconds") { end => end.asked(ask_price_action) == ["near"] || (end.asked(ask_price_action) == ["near", "far"] && end.time() >= 2_000) }
+            stories.expect_sometimes("at once") { end => end.time() == 0 }
+            stories.expect_sometimes("the other is faster") { end => end.outcome is .Returned(offer) && offer.company == "far" }
+            stories.expect_sometimes("late, and still the first") { end => end.outcome is .Returned(offer) && offer.company == "near" && end.time() >= 2_000 }
+        }
+    }
+}
+
+// What is listed first wins when several are there already: so an answer goes before its deadline.
+//
+// Try it: ask both from the start, by moving the line with `far` up to the one with `near`. It is faster, and no offer is wrong.
+// But who asked for one ride has two companies on their way, and there is a law for that.

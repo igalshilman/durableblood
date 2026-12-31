@@ -1,0 +1,106 @@
+/// # 12. Later
+///
+/// A table is held for 15 minutes. `send` has a handler run without waiting for it, and `send_later` does so after a while,
+/// also when this one ended long ago. An object can send to itself: `durable.key()` is its key.
+///
+/// Nobody hears what becomes of a `send`: it may be cancelled before it starts. And it can come when things are different:
+/// the guest left, and somebody else has the table. So keep **the time in the state** as well, and have what comes later
+/// look whether it is still about the same. Then the `send_later` is only for what may be missed: here, telling the guest.
+///
+/// In testing: **a course of events**. When it takes several calls in a row to get somewhere, a handler in the test makes them.
+namespace tutorial.later;
+
+@derive(durable.Value)
+pub struct Hold { pub guest: str, pub until: u64 }
+
+/// Who has the table. The key is the table.
+pub const HELD: durable.State<Hold> = durable.State { service: "Table", name: "held" }
+
+pub const A_WHILE: u64 = 15 * 60 * 1000
+
+@derive(durable.Act)
+pub fn tell_guest(guest: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $guest, your table is free for others now") }
+
+/// Whether the guest has it now.
+@derive(durable.Exclusive)
+pub fn Table.hold(guest: str) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let now: u64 = durable.now()?
+    if HELD.get()? is .Some(held) && held.until > now { return false }
+    let hold = Hold { guest: guest.clone(), until: now + A_WHILE }
+    HELD.set(hold)?
+    Table.is_over.send_later(durable.key(), hold, A_WHILE)?
+    true
+}
+
+@derive(durable.Exclusive)
+pub fn Table.leave() needs { durable.Journal } fails { durable.Stop } { HELD.clear()? }
+
+@derive(durable.Exclusive)
+pub fn Table.is_over(hold: Hold) needs { durable.Journal } fails { durable.Stop } {
+    // It may be about a guest who left long ago.
+    if HELD.get()? != .Some(hold.clone()) { return }
+    HELD.clear()?
+    tell_guest.run(hold.guest)?
+}
+
+pub bundle Table.Handlers = { durable.Nobody.Serves, Table.hold.Serves, Table.leave.Serves, Table.is_over.Serves }
+
+priv const AT_THE_WINDOW: durable.Kept<Hold> = HELD.of("window")
+
+test "a table is held for 15 minutes" {
+    provide { durable.Anything, Table.Handlers } {
+        durable.check(Table.hold_handler.of("window"), "ann") { mut stories =>
+            stories.expect_always("she has it") { end => end.outcome == .Returned(true) }
+            // The stories go on until everything is over that somebody was sent for.
+            stories.expect_always("and it is free after that") { end => end.state(AT_THE_WINDOW).is_none() && end.time() == 900_000 }
+            stories.expect_always("as she hears") { end => end.asked(tell_guest_action) == ["ann"] }
+            stories.expect_at_any_moment("until then it is hers") { now => now.state(AT_THE_WINDOW).is_none() || now.state(AT_THE_WINDOW) == .Some(Hold { guest: "ann", until: 900_000 }) }
+        }
+        let taken = durable.Start { state: [AT_THE_WINDOW.holding(Hold { guest: "zoe", until: 5 })] }
+        let late = durable.explore(Table.hold_handler.of("window"), "ann", taken)
+        late.expect_always("who has it keeps it") { end => end.outcome == .Returned(false) && end.state(AT_THE_WINDOW) == .Some(Hold { guest: "zoe", until: 5 }) }
+    }
+}
+
+/// Ann holds the table and leaves, and then Bob takes it. Only for the test.
+@derive(durable.Service)
+priv fn Evening.run() -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
+    let _ = Table.hold.call("window", "ann")?
+    durable.sleep(10 * 60 * 1000)?
+    Table.leave.call("window")?
+    if !Table.hold.call("window", "bob")? { fail .Failed(durable.Failure { message: "it isn't free" }) }
+    durable.Nothing {}
+}
+
+/// `is_over` was sent for each who held it, so its inputs tell until when that is.
+priv fn is_bobs<Out>(now: durable.Ending<Out>) -> bool {
+    now.called(Table.is_over_handler).all({ hold => hold.guest != "bob" || now.time() >= hold.until || now.state(AT_THE_WINDOW) == .Some(hold.clone()) })
+}
+
+test "what was meant for Ann doesn't take it from Bob" {
+    provide { durable.Anything, Table.Handlers, Evening.run.Serves } {
+        let stories = durable.explore(Evening.run_handler, durable.Nothing {}, durable.Start { failures: 0 })
+        stories.expect_at_any_moment("he has it for his 15 minutes") { now => is_bobs(now) }
+        stories.expect_sometimes("only he hears that it is over") { end => end.asked(tell_guest_action) == ["bob"] && end.time() == 1_500_000 }
+    }
+}
+
+/// Ann holds it, and Bob comes when her time is over.
+@derive(durable.Service)
+priv fn Evening.is_late() -> bool needs { durable.Journal } fails { durable.Stop } {
+    let _ = Table.hold.call("window", "ann")?
+    durable.sleep(A_WHILE)?
+    Table.hold.call("window", "bob")?
+}
+
+test "it is free after that, whatever becomes of the rest" {
+    provide { durable.Anything, Table.Handlers, Evening.is_late.Serves } {
+        // `dropped`: one of the calls or sends never happens.
+        let stories = durable.explore(Evening.is_late_handler, durable.Nothing {}, durable.Start { failures: 0, dropped: 1 })
+        stories.expect_always("Bob has it, if anybody asked") { end => end.outcome is .Returned(true) | .Failed(_) }
+        stories.expect_sometimes("and nobody told Ann") { end => end.outcome == .Returned(true) && !end.asked(tell_guest_action).contains("ann") }
+    }
+}
+
+// Try it: leave out the line that compares, in `is_over`. The second test shows Bob, who loses the table when Ann's
+// time is over. And the first says that no law would notice some of the rest any more: nobody looks at it now.

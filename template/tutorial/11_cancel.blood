@@ -1,10 +1,12 @@
-/// # 10. Being cancelled
+/// # 11. Being cancelled
 ///
 /// Anyone can cancel an invocation. It hears of that once, as `.Failed(durable.CANCELLED)` from whatever it waits for next, and
 /// has to clean up as after any failure. What it called is cancelled too, and what was cancelled before it started never
 /// does anything.
 ///
-/// So don't give the bike back with `send`: nobody would hear that it never happened. `until_done` asks until it has.
+/// So don't give the bike back with `send`: nobody would hear that it never happened. `until_done` asks until it has. A
+/// cancellation that comes meanwhile doesn't stop it: the handler hears of it at the next wait, if at all. So does it of a
+/// second one, that comes while it cleans up after the first.
 ///
 /// In testing: `cancellations: 1` **cancels at each point where it waits**, and `dropped: 1` cancels a call before it
 /// starts. Both are off unless you ask, as not every handler has something to undo.
@@ -34,7 +36,7 @@ pub fn unlock_bike(returned: str, once: str) needs { std.sys.Stdio } { std.sys.S
 @derive(durable.Service)
 pub fn Ride.run(city: str) needs { durable.Journal } fails { durable.Stop } {
     if !Bikes.take.call(city)? { fail .Failed(durable.Failure { message: "no bike", code: 410 }) }
-    // `try` keeps what happened for later.
+    // `try` keeps what happened for later. That is fine also when it is `.Interrupted`: so is every wait after it, then.
     let rode = try ride()
     Bikes.give_back.until_done(city)?
     rode?

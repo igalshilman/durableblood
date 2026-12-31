@@ -1,0 +1,23 @@
+/// What the actions do to the world, and what serves all of it.
+namespace app;
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Actions, durable.Live, Handlers } { durable.serve()? }
+}
+
+/// Where the bank is: from the environment, as is every address and key.
+priv fn bank() -> str needs { std.sys.Env } { std.sys.Env.var("BANK") ?? "http://localhost:7070" }
+
+@derive(durable.Act)
+pub fn charge(order: Order, once: str) -> str needs { http.Client, std.sys.Env } fails { durable.Trouble } {
+    durable.post<Order, str>("${bank()}/charges", order, once)?
+}
+
+/// Tried until it works: so the bank has to be fine with an order that it never charged.
+@derive(durable.ActForever)
+pub fn refund(id: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } {
+    let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
+}
+
+/// All actions are here, or nobody performs them.
+pub bundle Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts }

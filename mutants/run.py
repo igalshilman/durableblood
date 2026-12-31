@@ -14,204 +14,203 @@ SLICES = ["inbox", "log"]
 
 # name, file, the code, what the bug makes of it
 MUTANTS = [
-    ("version: an old one has everything", "core/version.blood", "if version < since {", "if false {"),
-    ("version: the one that has it hasn't", "core/version.blood", "if version < since {", "if version <= since {"),
-    ("version: V8 has an affinity", "vm/issue.blood", 'version.must_have("deployment affinity", .V9)', 'version.must_have("deployment affinity", .V8)'),
-    ("version: no affinity is one too", "vm/issue.blood", "if target.affinity != .None { version", "if true { version"),
-    ("version: V7 reads without recording", "vm/core_vm.blood", '    settle(mut vm, try vm.version.must_have("ephemeral state get", .V8))?\n', ""),
-    ("version: everybody is answered in V9", "vm/core_vm.blood", "value: vm.version.content_type() }", "value: Version.V9.content_type() }"),
-    ("version: V7 isn't spoken", "core/version.blood", "pub const VERSIONS: [Version; 3] = [.V7, .V8, .V9]", "pub const VERSIONS: [Version; 2] = [.V8, .V9]"),
-    ("race: a winner is dropped like any completed child", "inbox/future.blood",
+    ("version: an old one has everything", "restate/core/version.blood", "if version < since {", "if false {"),
+    ("version: the one that has it hasn't", "restate/core/version.blood", "if version < since {", "if version <= since {"),
+    ("version: V8 has an affinity", "restate/vm/issue.blood", 'version.must_have("deployment affinity", .V9)', 'version.must_have("deployment affinity", .V8)'),
+    ("version: no affinity is one too", "restate/vm/issue.blood", "if target.affinity != .None { version", "if true { version"),
+    ("version: V7 reads without recording", "restate/vm/core_vm.blood", '    settle(mut vm, try vm.version.must_have("ephemeral state get", .V8))?\n', ""),
+    ("version: everybody is answered in V9", "restate/vm/core_vm.blood", "value: vm.version.content_type() }", "value: Version.V9.content_type() }"),
+    ("version: V7 isn't spoken", "restate/core/version.blood", "pub const VERSIONS: [Version; 3] = [.V7, .V8, .V9]", "pub const VERSIONS: [Version; 2] = [.V8, .V9]"),
+    ("race: a winner is dropped like any completed child", "restate/inbox/future.blood",
      ".FirstCompleted | .Unknown => .Some(.Succeeded),",
      ".FirstCompleted | .Unknown => .None,"),
-    ("all: a failure doesn't decide", "inbox/future.blood",
+    ("all: a failure doesn't decide", "restate/inbox/future.blood",
      ".AllSucceededOrFirstFailed => if outcome == .Failed { .Some(.Failed) } else { .None },",
      ".AllSucceededOrFirstFailed => .None,"),
-    ("any: fails with the first failure", "inbox/future.blood",
+    ("any: fails with the first failure", "restate/inbox/future.blood",
      "if outcome == .Succeeded { .Some(.Succeeded) } else { .None }",
      ".Some(outcome)"),
-    ("an empty race is won", "inbox/future.blood",
+    ("an empty race is won", "restate/inbox/future.blood",
      ".FirstCompleted | .Unknown => .None,\n        .AllCompleted", ".FirstCompleted | .Unknown => .Some(.Succeeded),\n        .AllCompleted"),
-    ("the first child decides, not the first delivery", "inbox/future.blood",
+    ("the first child decides, not the first delivery", "restate/inbox/future.blood",
      "ended.at < (decided ?? Ending { at: ended.at + 1, outcome }).at",
      "decided.is_none()"),
-    ("all: done with the first delivery", "inbox/future.blood",
+    ("all: done with the first delivery", "restate/inbox/future.blood",
      "        last = later(last, ended.at)\n",
      "        last = if last == 0 { ended.at } else { last }\n"),
-    ("any delivery wakes, not the first", "inbox/future.blood",
+    ("any delivery wakes, not the first", "restate/inbox/future.blood",
      "if ending.at < (wakes ?? ending.at + 1) {",
      "if true {"),
-    ("a part that is decided doesn't wake", "inbox/future.blood",
+    ("a part that is decided doesn't wake", "restate/inbox/future.blood",
      "{ wakes = .Some(ending.at) }",
      "{ let _ = ending }"),
-    ("acks count as results", "inbox/inbox.blood",
+    ("acks count as results", "restate/inbox/inbox.blood",
      "    if is_replaying { return .Stuck(remaining) }\n",
      "    if is_replaying { return .Stuck(remaining) }\n    if inbox.ends_with_acks(remaining) { return .GoOn }\n"),
-    ("await looks at every delivery at once", "inbox/results.blood",
+    ("await looks at every delivery at once", "restate/inbox/results.blood",
      "later(results.seen, wakes ?? results.arrived)",
      "results.arrived"),
-    ("the cancellation is told twice", "inbox/inbox.blood",
+    ("the cancellation is told twice", "restate/inbox/inbox.blood",
      "    let _ = inbox.results.take(CANCEL_HANDLE)\n",
      ""),
-    ("the runtime isn't told what the handler waits for", "inbox/inbox.blood",
+    ("the runtime isn't told what the handler waits for", "restate/inbox/inbox.blood",
      "        .DontSendWhenExecutingRun => !useful_work,",
      "        .DontSendWhenExecutingRun => false,"),
-    ("a read is waited for before its answer shows", "inbox/inbox.blood",
+    ("a read is waited for before its answer shows", "restate/inbox/inbox.blood",
      "    if inbox.ephemeral.first_ready() is .Some(id) { return .TakeEphemeral(id) }\n",
      ""),
-    ("a run is proposed twice", "inbox/runs.blood",
+    ("a run is proposed twice", "restate/inbox/runs.blood",
      "    if runs.proposed(id).is_some() { return .None }\n",
      ""),
-    ("an ack delivers nothing", "inbox/inbox.blood",
+    ("an ack delivers nothing", "restate/inbox/inbox.blood",
      "    inbox.results.deliver(.Completion(id), value)\n",
      "    let _ = value\n"),
-    ("an unknown ack is ignored", "inbox/runs.blood",
+    ("an unknown ack is ignored", "restate/inbox/runs.blood",
      "else { fail .UnknownRunAck(id) }",
      "else { return .Void }"),
-    ("a signal overwrites the one before", "inbox/results.blood",
+    ("a signal overwrites the one before", "restate/inbox/results.blood",
      "    if results.delivery == .Overwrite {", "    if results.delivery == .Overwrite || true {"),
-    ("overwriting signals queue", "inbox/results.blood",
+    ("overwriting signals queue", "restate/inbox/results.blood",
      "    if results.delivery == .Overwrite {", "    if false {"),
-    ("the second completion with one id counts", "inbox/results.blood",
+    ("the second completion with one id counts", "restate/inbox/results.blood",
      "    if deliveries.is_empty() || !(id is .Completion(_)) {",
      "    if id is .Completion(_) { deliveries = [] }\n    if true {"),
-    ("a result shows before the cancellation does", "vm/core_vm.blood",
+    ("a result shows before the cancellation does", "restate/vm/core_vm.blood",
      "handler_runs(vm) && vm.inbox.is_ready(handle)",
      "handler_runs(vm) && vm.inbox.results.is_ready(handle)"),
-    ("a result is taken before the cancellation", "inbox/inbox.blood",
+    ("a result is taken before the cancellation", "restate/inbox/inbox.blood",
      "    if !inbox.is_ready(handle) { return .None }\n",
      ""),
-    ("anything goes for an invocation id", "inbox/callees.blood",
+    ("anything goes for an invocation id", "restate/inbox/callees.blood",
      "else { fail .NotAnInvocationId }",
      "else { return \"\" }"),
-    ("the payload of a signal is always compared", "wire/commands.blood",
+    ("the payload of a signal is always compared", "restate/wire/commands.blood",
      "        d.field(\"signal_id\", recorded.signal_id, issued.signal_id)\n        d.payload(\"result\"",
      "        d.field(\"signal_id\", recorded.signal_id, issued.signal_id)\n        d.field(\"result\""),
-    ("a failure replays as a value", "wire/commands.blood",
+    ("a failure replays as a value", "restate/wire/commands.blood",
      "if d.ignore_payload && Payload.is_bytes(recorded) && Payload.is_bytes(issued)", "if d.ignore_payload"),
-    ("a run is executed again while it executes", "inbox/runs.blood",
+    ("a run is executed again while it executes", "restate/inbox/runs.blood",
      "Run { stage: .Executing, command",
      "Run { stage: .ToExecute, command"),
-    ("runs nobody awaits are executed", "inbox/runs.blood",
+    ("runs nobody awaits are executed", "restate/inbox/runs.blood",
      "    for id in among {\n",
      "    for id in runs.by_id.keys_cloned() {\n"),
-    ("the last awaited run is executed first", "inbox/runs.blood",
+    ("the last awaited run is executed first", "restate/inbox/runs.blood",
      "(first ?? id) >= id",
      "(first ?? id) <= id"),
-    ("suspends while an awaited run executes", "inbox/inbox.blood",
+    ("suspends while an awaited run executes", "restate/inbox/inbox.blood",
      "        if for_run {",
      "        if false {"),
-    ("suspends without telling what it waits for", "vm/core_vm.blood",
+    ("suspends without telling what it waits for", "restate/vm/core_vm.blood",
      "SuspensionMessage { awaiting_on: .Some(awaiting_on) }",
      "SuspensionMessage { awaiting_on: .Some(restate.pb.Future { nested_futures: [awaiting_on] }) }"),
-    ("waits for input that ended", "inbox/inbox.blood",
+    ("waits for input that ended", "restate/inbox/inbox.blood",
      "    if inbox.is_closed {",
      "    if false {"),
-    ("starts before the whole journal arrived", "vm/attempt.blood",
+    ("starts before the whole journal arrived", "restate/vm/attempt.blood",
      "+ vm.inbox.results.arrived <",
      "+ vm.inbox.results.arrived + 1 <"),
-    ("a result that arrives in replay is lost", "vm/receive.blood",
+    ("a result that arrives in replay is lost", "restate/vm/receive.blood",
      "            vm.inbox.results.deliver(id, result)\n",
      "            if vm.phase() == .Replaying { vm.inbox.results.arrived += 1 } else { vm.inbox.results.deliver(id, result) }\n"),
-    ("runs of the replay are forgotten", "vm/core_vm.blood",
+    ("runs of the replay are forgotten", "restate/vm/core_vm.blood",
      "vm.inbox.add_run(result.id, vm.journal.last_command())",
      "vm.phase() == .Replaying || vm.inbox.add_run(result.id, vm.journal.last_command())"),
-    ("replay ends one command early", "log/journal.blood",
+    ("replay ends one command early", "restate/log/journal.blood",
      "journal.issued == 0 || journal.issued.to_u64() < journal.recorded.len() }",
      "journal.issued == 0 || journal.issued.to_u64() + 1 < journal.recorded.len() }"),
-    ("replay compares nothing", "log/journal.blood",
+    ("replay compares nothing", "restate/log/journal.blood",
      "    if difference.found {",
      "    if false {"),
-    ("replay writes the command again", "vm/issue.blood",
+    ("replay writes the command again", "restate/vm/issue.blood",
      "    if vm.phase() != .Processing { return .Some(repeat(mut vm, command, options)?) }",
      "    if vm.phase() != .Processing { if vm.phase() == .Replaying { Wire.send(frame(command).view_of()) }; return .Some(repeat(mut vm, command, options)?) }"),
-    ("a stored run is executed again", "inbox/inbox.blood",
+    ("a stored run is executed again", "restate/inbox/inbox.blood",
      "    let replayed: bool = inbox.results.has_arrived(id)",
      "    let replayed: bool = false"),
-    ("retries aren't counted across attempts", "vm/core_vm.blood",
+    ("retries aren't counted across attempts", "restate/vm/core_vm.blood",
      "    if !vm.journal.is_at_end_of_recorded() ||",
      "    if true ||"),
-    ("retries of another entry are counted", "vm/core_vm.blood",
+    ("retries of another entry are counted", "restate/vm/core_vm.blood",
      "    if !vm.journal.is_at_end_of_recorded() ||",
      "    if"),
-    ("a cleared key comes back", "vm/core_vm.blood",
+    ("a cleared key comes back", "restate/vm/core_vm.blood",
      "    vm.state.clear(key)\n",
      ""),
-    ("clearing all leaves the rest unknown", "log/state.blood", "    state.is_partial = false\n", ""),
-    ("a cleared key is still listed", "log/state.blood",
+    ("clearing all leaves the rest unknown", "restate/log/state.blood", "    state.is_partial = false\n", ""),
+    ("a cleared key is still listed", "restate/log/state.blood",
      "if !(kept is .Nothing) {", "if true {"),
-    ("a cleared key is unknown again", "log/state.blood",
+    ("a cleared key is unknown again", "restate/log/state.blood",
      "{ state.keys.insert(key.clone(), .Nothing) }", "{ let _ = state.keys.remove(key) }"),
-    ("replay reads the state it has, not the state that was read", "vm/core_vm.blood",
+    ("replay reads the state it has, not the state that was read", "restate/vm/core_vm.blood",
      "        if recorded is .Some(command) { known = known_state_from_pb(command.result) }\n",
      "        if known.is_none() && recorded is .Some(command) { known = known_state_from_pb(command.result) }\n"),
-    ("what the runtime sends replaces what the attempt knows", "inbox/results.blood",
+    ("what the runtime sends replaces what the attempt knows", "restate/inbox/results.blood",
      "    results.deliveries.insert(.Completion(completion_id), [Delivery { at: results.seen, value }])\n",
      "    if !results.deliveries.contains(.Completion(completion_id)) { results.deliveries.insert(.Completion(completion_id), [Delivery { at: results.seen, value }]) }\n"),
-    ("replay reads as this attempt would, not as the recorded one", "vm/issue.blood",
+    ("replay reads as this attempt would, not as the recorded one", "restate/vm/issue.blood",
      ".Some(recorded) => recorded == eager, .None => is_known",
      ".Some(_) => is_known, .None => is_known"),
-    ("awakeables share an id", "log/journal.blood", "    journal.next_signal += 1\n", ""),
-    ("two calls share a completion", "log/journal.blood", "    journal.next_completion += 1\n", "    if journal.next_completion < 3 { journal.next_completion += 1 }\n"),
-    ("a cancellation doesn't reach the callees", "vm/core_vm.blood",
+    ("awakeables share an id", "restate/log/journal.blood", "    journal.next_signal += 1\n", ""),
+    ("two calls share a completion", "restate/log/journal.blood", "    journal.next_completion += 1\n", "    if journal.next_completion < 3 { journal.next_completion += 1 }\n"),
+    ("a cancellation doesn't reach the callees", "restate/vm/core_vm.blood",
      "            for id in callees { issue(mut vm, cancel_of(id))? }\n",
      "            let _ = callees\n"),
-    ("a cancellation doesn't wake", "inbox/inbox.blood",
+    ("a cancellation doesn't wake", "restate/inbox/inbox.blood",
      "[future.clone(), cancellation]",
      "[future.clone()]"),
-    ("doesn't wait for the ids of all callees", "inbox/inbox.blood",
+    ("doesn't wait for the ids of all callees", "restate/inbox/inbox.blood",
      "        if step != .GoOn { return step }\n",
      "        if step != .GoOn { break }\n"),
-    ("a cancellation goes down to sends as well", "inbox/callees.blood",
+    ("a cancellation goes down to sends as well", "restate/inbox/callees.blood",
      "if is_one_way { one_way_calls } else { calls }",
      "calls || one_way_calls || is_one_way"),
-    ("an invocation id the handler took is lost", "inbox/inbox.blood",
+    ("an invocation id the handler took is lost", "restate/inbox/inbox.blood",
      "    if taken is .Some(value) { inbox.callees.learn(handle, value)? }\n",
      ""),
-    ("an error after the end is told too", "vm/attempt.blood",
+    ("an error after the end is told too", "restate/vm/attempt.blood",
      "    if !vm.is_closed {",
      "    if true {"),
-    ("a suspension is an error too", "vm/core_vm.blood",
+    ("a suspension is an error too", "restate/vm/core_vm.blood",
      "fail Error.of(.Suspended)",
      "fail fail_attempt(mut vm, Error.of(.Suspended))"),
-    ("ends without a word", "vm/attempt.blood",
+    ("ends without a word", "restate/vm/attempt.blood",
      "ensures { _ => vm.phase() == .Closed } {\n    send(vm, message)\n",
      "ensures { _ => vm.phase() == .Closed } {\n    let _ = message\n"),
-    ("ending before the journal arrived is a mismatch", "vm/core_vm.blood",
+    ("ending before the journal arrived is a mismatch", "restate/vm/core_vm.blood",
      "vm.phase() == .Replaying && vm.journal.next_recorded()",
      "vm.phase() is .Replaying | .WaitingReplayEntries && vm.journal.next_recorded()"),
-    ("the last frame of a chunk waits for the next chunk", "wire/message.blood",
+    ("the last frame of a chunk waits for the next chunk", "restate/wire/message.blood",
      "    if decoder.buffer.len() < length { return .None }", "    if decoder.buffer.len() <= length && length > 0 { return .None }"),
-    ("the retry policy gives up one attempt late", "core/retries.blood",
+    ("the retry policy gives up one attempt late", "restate/core/retries.blood",
      "if max_attempts is .Some(max) && max <= info.retry_count", "if max_attempts is .Some(max) && max < info.retry_count"),
 ]
 
 MUTANTS += [
-    ("what the VM knows replaces a result that was seen", "inbox/results.blood",
+    ("what the VM knows replaces a result that was seen", "restate/inbox/results.blood",
      "is .Some(sent) && sent[0].at <= results.seen { return }", "is .Some(sent) && false { return }"),
 ]
 MUTANTS += [
-    ("a second cancellation reaches the same callees", "inbox/callees.blood", "    callees.ids.clear()\n", ""),
-    ("a failed run loses its metadata", "inbox/runs.blood", ".Failure(failure) => .Failure(failure.clone()) }\n    runs", ".Failure(failure) => .Failure(TerminalFailure { code: failure.code, message: failure.message.clone() }) }\n    runs"),
-    ("a journal may be empty", "vm/receive.blood", "    if vm.start.known_entries == 0 { fail .KnownEntriesIsZero }\n", ""),
-    ("an idempotent request may have an empty scope", "vm/issue.blood", ".IdempotentRequest { r#scope: s, .. } => is_empty_if_present(s),", ".IdempotentRequest { .. } => false,"),
-    ("a result is there after the attempt", "vm/core_vm.blood", "handler_runs(vm) && vm.inbox.is_ready(handle)", "vm.inbox.is_ready(handle)"),
-    ("another handler may be called in replay", "wire/commands.blood",
+    ("a second cancellation reaches the same callees", "restate/inbox/callees.blood", "    callees.ids.clear()\n", ""),
+    ("a failed run loses its metadata", "restate/inbox/runs.blood", ".Failure(failure) => .Failure(failure.clone()) }\n    runs", ".Failure(failure) => .Failure(TerminalFailure { code: failure.code, message: failure.message.clone() }) }\n    runs"),
+    ("a journal may be empty", "restate/vm/receive.blood", "    if vm.start.known_entries == 0 { fail .KnownEntriesIsZero }\n", ""),
+    ("an idempotent request may have an empty scope", "restate/vm/issue.blood", ".IdempotentRequest { r#scope: s, .. } => is_empty_if_present(s),", ".IdempotentRequest { .. } => false,"),
+    ("a result is there after the attempt", "restate/vm/core_vm.blood", "handler_runs(vm) && vm.inbox.is_ready(handle)", "vm.inbox.is_ready(handle)"),
+    ("another handler may be called in replay", "restate/wire/commands.blood",
      "        d.field(\"handler_name\", recorded.handler_name, issued.handler_name)\n        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"key\", recorded.key, issued.key)\n        d.field(\"headers\", recorded.headers, issued.headers)\n        d.field(\"name\", recorded.name, issued.name)\n        d.field(\"idempotency_key\", recorded.idempotency_key, issued.idempotency_key)\n        d.field(\"scope\", recorded.r#scope, issued.r#scope)\n        d.field(\"limit_key\", recorded.limit_key, issued.limit_key)\n        d.field(\"affinity\", recorded.affinity, issued.affinity)\n        d.field(\"invocation_id_notification_idx\", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)\n        d.field(\"result", 
      "        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"result"),
-    ("another awakeable may be completed in replay", "wire/commands.blood", "        d.field(\"awakeable_id\", recorded.awakeable_id, issued.awakeable_id)\n", ""),
+    ("another awakeable may be completed in replay", "restate/wire/commands.blood", "        d.field(\"awakeable_id\", recorded.awakeable_id, issued.awakeable_id)\n", ""),
 ]
 MUTANTS += recovery.MUTANTS + sdk.MUTANTS + sdk.REFUSED
 
 def targets_of(copy, path):
     """What to test, one after the other: what is quick first."""
-    top = path.split("/")[0]
-    if top == "examples": return [["/".join(path.split("/")[:2]) + "/"]]
-    if top == "tutorial": return [[path]]
+    top, inner = path.split("/")[:2]
+    if top == "examples": return [[f"examples/{inner}/"]]
     if top == "sdk": return [["sdk/", "examples/"]]
-    if top == "package.blood": return [[]]
-    parts = sorted(d + "/" for d in os.listdir(copy) if d not in ("sdk", "examples", "tutorial") and glob.glob(os.path.join(copy, d, "*_tests.blood")))
-    return [[f"{top}/"], parts] if top in SLICES else [parts]
+    if path == "restate/package.blood": return [[]]
+    parts = sorted(f"restate/{d}/" for d in os.listdir(os.path.join(copy, "restate")) if glob.glob(os.path.join(copy, "restate", d, "*_tests.blood")))
+    return [[f"restate/{inner}/"], parts] if inner in SLICES else [parts]
 
 def run(original, mutant):
     name, path, code, bug, *refusal = mutant
@@ -226,8 +225,16 @@ def run(original, mutant):
         if refusal:
             out = subprocess.run(["blood", "check"], cwd=copy, capture_output=True, text=True)
             return name, "caught by the compiler" if refusal[0] in out.stdout + out.stderr else "SURVIVED", []
-        if path.startswith(("examples/", "tutorial/")):
-            linted = subprocess.run([sys.executable, "sdk/service.py", "lint"], cwd=copy, capture_output=True, text=True)
+        if path.startswith("template/"):
+            # That is alone when somebody has it, and tested alone.
+            asked = [sys.executable, "sdk/as_fetched.py", ".fetched", sys.executable, "service.py"]
+            asked += ["test", path.removeprefix("template/")] if "/tutorial/" in path else ["try"]
+            out = subprocess.run(asked, cwd=copy, capture_output=True, text=True)
+            text = out.stdout + out.stderr
+            if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
+            return name, "caught" if out.returncode else "SURVIVED", re.findall(r'^test "(.*)"$', text, re.M)
+        if path.startswith("examples/"):
+            linted = subprocess.run([sys.executable, "template/service.py", "lint"], cwd=copy, capture_output=True, text=True)
             if linted.returncode: return name, "caught by make lint", linted.stdout.splitlines()
         for targets in targets_of(copy, path):
             out = subprocess.run(["blood", "test", *targets, "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
@@ -239,7 +246,7 @@ def run(original, mutant):
     if "failed=0" in text: return name, "SURVIVED", []
     # On a busy machine every test may take too long.
     if found and all(how == "timeout" for _, how in found): return name, "ONLY BY A TIMEOUT", caught
-    return name, "caught by its slice" if len(targets) == 1 and path.split("/")[0] in SLICES else "caught", caught
+    return name, "caught by its slice" if len(targets) == 1 and path.split("/")[1] in SLICES else "caught", caught
 
 def main():
     global ALL
@@ -258,9 +265,9 @@ def main():
     # The package as it is now, whatever happens to it in the meantime.
     with tempfile.TemporaryDirectory(prefix="mutants-") as parent, concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         original = os.path.join(parent, "package")
-        shutil.copytree(ROOT, original, ignore=shutil.ignore_patterns(".git", "differential", "mutants", "store-*"))
+        shutil.copytree(ROOT, original, ignore=shutil.ignore_patterns(".git", ".fetched", ".e2e", "differential", "mutants", "store-*"))
         # A test that fails anyway catches every mutant.
-        name, verdict, _ = run(original, ("the package as it is", "package.blood", "", None))
+        name, verdict, _ = run(original, ("the package as it is", "restate/package.blood", "", None))
         if verdict != "SURVIVED": sys.exit(f"{name}: {verdict}")
         for name, verdict, caught in pool.map(lambda m: run(original, m), chosen):
             bad += not verdict.startswith("caught")

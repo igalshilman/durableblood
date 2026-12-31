@@ -54,7 +54,7 @@ test "all pages count" {
     }
 }
 
-// More that a world can say is in `sdk/AGENTS.md`: that something is refused, that it is one thing this time and another
+// More that a world can say is in `AGENTS.md`: that something is refused, that it is one thing this time and another
 // the next, or what a handler gives that isn't to run in the test.
 //
 // Try it: stop at a page without orders, in the handler, and put an empty page in the middle of the world. A world is where you

@@ -50,7 +50,7 @@ priv fn sale() -> Protocol<Sale> {
 
 priv const FAILING: Start = Start { lost_answers: 0 }
 
-priv fn sold(how: str) -> Stories<Nothing> { provide { Anything, Desk.Handlers } { explore(SELL, how, FAILING) } }
+priv fn sold(how: str) -> Stories<Nothing> { provide { Nobody.Acts, Journal.Simulated, Desk.Handlers } { explore(SELL, how, FAILING) } }
 
 test "a protocol is followed, and all of it is used" {
     assert sold("").deviation(SELL, sale()) == .None

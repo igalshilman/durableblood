@@ -63,5 +63,20 @@ test "and when the boss is away" {
     }
 }
 
+/// Says no, sooner or later. `input_of` has the letter that this is about, and with it the id to answer with.
+priv layer Strict: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        if call.input_of(write_to_action) is .Some(letter) && !letter.answer_with.is_empty() { call.completes(DECISION, letter.answer_with, false) }
+    }
+}
+
+test "and when the boss always says no" {
+    provide { durable.Journal.Model, Holiday.Handlers, Strict } {
+        let stories = durable.explore(Holiday.ask_handler, request())
+        stories.expect_always("nobody has fun, but when the no comes too late") { end => end.outcome == .Returned(false) || end.time() == 172_800_000 }
+        stories.expect_sometimes("it comes in time") { end => end.outcome == .Returned(false) }
+    }
+}
+
 // Try it: wait without an end, with `decision.future.wait()?`. The second test shows the handler that is stuck. No law is
-// needed for that: one that waits forever is always wrong.
+// needed for that: one that waits forever is always wrong. The first says that nobody ever forgets now, and the third is fine.

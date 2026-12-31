@@ -11,11 +11,13 @@ pub bundle Live = { Output, Journal.Live }
 /// It takes one request after the other, so a slow action holds the others up.
 pub fn serve(port: u16 = 9080) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_JOURNAL } }
-    try { provide { Endpoint } { http.serve_with(port_of(std.sys.Env.var("PORT"), port), options, { _ms => http.TickAction.Continue })? } } catch {
+    let at: u16 = port_of(std.sys.Env.var("PORT"), port)
+    try { provide { Endpoint } { http.serve_with(at, options, { _ms => http.TickAction.Continue })? } } catch {
         // The routes are always the same.
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
         | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => assert false,
-        _ => ?,
+        // Such as that somebody else has it, which is code 98 on Linux.
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, if path.is_empty() { "port $at" } else { path }),
     }
 }
 

@@ -1,7 +1,7 @@
-//! Writes the corpus of `tests/differential_tests.blood`: random attempts of random handlers, with
+//! Writes the corpus of `restate/tests/differential_tests.blood`: random attempts of random handlers, with
 //! what the Rust VM answered to every call and every byte it wrote.
 //!
-//!     cargo run --release -- <seed> <scripts> > ../tests/differential.corpus
+//!     cargo run --release -- <seed> <scripts> > ../restate/tests/differential.corpus
 //!
 //! Each script is one attempt. The next one often replays its journal, sometimes with the handler
 //! changed, so that journal mismatches show too, and at times the runtime breaks the protocol.

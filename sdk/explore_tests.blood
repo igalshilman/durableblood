@@ -65,7 +65,7 @@ priv layer Shop.World: Actions {
 }
 
 priv fn stories_of(how: str, start: Start = Start {}) -> Stories<u64> {
-    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, start) }
+    provide { Journal.Simulated, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, start) }
 }
 
 priv const NOTHING_GOES_WRONG: Start = Start { lost_answers: 0, failures: 0 }
@@ -128,65 +128,83 @@ test "who needs a cancellation to end hangs" {
 }
 
 test "what isn't a mistake" {
-    for how in ["waits for nobody, but not long", "answers itself", "asks another", "counts", "undoes it"] {
-        let all = stories_of(how, Start { cancellations: 1 })
-        all.expect_always("it ends") { _ => true }
+    provide { std.sys.SystemStdio } {
+        for how in ["waits for nobody, but not long", "answers itself", "asks another", "counts", "undoes it"] {
+            let all = stories_of(how, Start { cancellations: 1 })
+            all.expect_always("it ends") { _ => true }
+        }
+        assert stories_of("waits for nobody, but not long").endings.all { end => end.outcome == .Returned(7) }
+        assert stories_of("answers itself").endings.all { end => end.outcome == .Returned(9) }
+        assert stories_of("asks another").endings.all { end => end.outcome is .Returned(6) | .Failed(_) && end.called(PRICE) == [3] }
     }
-    assert stories_of("waits for nobody, but not long").endings.all { end => end.outcome == .Returned(7) }
-    assert stories_of("answers itself").endings.all { end => end.outcome == .Returned(9) }
-    assert stories_of("asks another").endings.all { end => end.outcome is .Returned(6) | .Failed(_) && end.called(PRICE) == [3] }
 }
 
 test "the world may answer one or the other" {
-    let stories: Stories<u64> = stories_of("polls", NOTHING_GOES_WRONG)
-    assert stories.endings.len() == 4
-    for tries in 1..=3 { stories.expect_sometimes("after $tries") { end => end.outcome == .Returned(1) && end.performed(POLL).len() == tries } }
-    stories.expect_sometimes("never") { end => end.outcome == .Returned(0) && end.time() == 3 }
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("polls", NOTHING_GOES_WRONG)
+        assert stories.endings.len() == 4
+        for tries in 1..=3 { stories.expect_sometimes("after $tries") { end => end.outcome == .Returned(1) && end.performed(POLL).len() == tries } }
+        stories.expect_sometimes("never") { end => end.outcome == .Returned(0) && end.time() == 3 }
+    }
 }
 
 test "a call can fail" {
-    let all2 = stories_of("asks another")
-    all2.expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
+    provide { std.sys.SystemStdio } {
+        let all2 = stories_of("asks another")
+        all2.expect_sometimes("it fails") { end => end.outcome is .Failed(_) && end.returned(PRICE).is_empty() }
+    }
 }
 
 test "time passes between setting two timers" {
-    let stories: Stories<u64> = stories_of("a long timer, then a short one")
-    stories.expect_sometimes("the long one is over first") { end => end.outcome == .Returned(0) }
-    stories.expect_sometimes("the short one is") { end => end.outcome == .Returned(1) }
-    let all3 = stories_of("a short timer, then a long one")
-    all3.expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("a long timer, then a short one")
+        stories.expect_sometimes("the long one is over first") { end => end.outcome == .Returned(0) }
+        stories.expect_sometimes("the short one is") { end => end.outcome == .Returned(1) }
+        let all3 = stories_of("a short timer, then a long one")
+        all3.expect_always("the short one is over first") { end => end.outcome == .Returned(0) }
+    }
 }
 
 test "a timer is over, whether somebody looks or not" {
-    let all4 = stories_of("a timer that was over long ago")
-    all4.expect_always("nothing is faster") { end => end.outcome == .Returned(1) }
+    provide { std.sys.SystemStdio } {
+        let all4 = stories_of("a timer that was over long ago")
+        all4.expect_always("nothing is faster") { end => end.outcome == .Returned(1) }
+    }
 }
 
 test "who waits for the first of two actions doesn't know about the second" {
-    let stories: Stories<u64> = stories_of("two at once, for the first", NOTHING_GOES_WRONG)
-    stories.expect_sometimes("both are done") { end => end.performed(CHARGE) == [1, 2] && end.outcome == .Returned(0) }
-    stories.expect_sometimes("the attempt ends in between") { end => end.performed(CHARGE) == [1] && end.outcome == .Returned(0) }
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("two at once, for the first", NOTHING_GOES_WRONG)
+        stories.expect_sometimes("both are done") { end => end.performed(CHARGE) == [1, 2] && end.outcome == .Returned(0) }
+        stories.expect_sometimes("the attempt ends in between") { end => end.performed(CHARGE) == [1] && end.outcome == .Returned(0) }
+    }
 }
 
 test "state is kept, and nothing is written twice" {
-    let all5 = stories_of("counts")
-    all5.expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL.of("a")) == .Some(2) }
+    provide { std.sys.SystemStdio } {
+        let all5 = stories_of("counts")
+        all5.expect_always("two more") { end => end.outcome is .Failed(_) || end.outcome == .Returned(2) && end.state(TOTAL.of("a")) == .Some(2) }
+    }
 }
 
 test "an answer that gets lost has the action tried again" {
-    let stories: Stories<u64> = stories_of("retries by hand")
-    stories.expect_sometimes("the same again") { end => end.performed(CHARGE) == [5, 5] }
-    stories.expect_sometimes("another one") { end => end.performed(CHARGE) == [6] }
-    stories.expect_always("one loss, one failure at most") { end => end.performed(CHARGE).len() <= 2 }
-    // What an action did is one thing, and whether it failed another.
-    stories.expect_sometimes("it fails, though it worked") { end => end.failed(CHARGE) == [5] && end.performed(CHARGE) == [5, 6] }
-    stories.expect_always("decided once or twice") { end => end.asked(CHARGE) == [5] || end.asked(CHARGE) == [5, 6] && end.failed(CHARGE) == [5] }
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("retries by hand")
+        stories.expect_sometimes("the same again") { end => end.performed(CHARGE) == [5, 5] }
+        stories.expect_sometimes("another one") { end => end.performed(CHARGE) == [6] }
+        stories.expect_always("one loss, one failure at most") { end => end.performed(CHARGE).len() <= 2 }
+        // What an action did is one thing, and whether it failed another.
+        stories.expect_sometimes("it fails, though it worked") { end => end.failed(CHARGE) == [5] && end.performed(CHARGE) == [5, 6] }
+        stories.expect_always("decided once or twice") { end => end.asked(CHARGE) == [5] || end.asked(CHARGE) == [5, 6] && end.failed(CHARGE) == [5] }
+    }
 }
 
 test "a cancellation waits for what undoes things" {
-    let stories: Stories<u64> = stories_of("undoes it", Start { cancellations: 1 })
-    stories.expect_always("undone") { end => end.performed(REFUND).len() >= 1 }
-    stories.expect_sometimes("and is heard after") { end => end.outcome == .Failed(CANCELLED) }
+    provide { std.sys.SystemStdio } {
+        let stories: Stories<u64> = stories_of("undoes it", Start { cancellations: 1 })
+        stories.expect_always("undone") { end => end.performed(REFUND).len() >= 1 }
+        stories.expect_sometimes("and is heard after") { end => end.outcome == .Failed(CANCELLED) }
+    }
 }
 
 /// Does another thing every time, which takes some doing: a handler can't even read a clock.

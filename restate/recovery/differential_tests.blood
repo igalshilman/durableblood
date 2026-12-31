@@ -240,9 +240,9 @@ priv fn repeats(path: str, at_least: u64) needs { std.sys.Fs } fails { restate.E
 }
 
 test "answers and writes what the Rust VM does" {
-    provide { std.sys.SystemFs } { repeats("recovery/differential.corpus", 150)? }
+    provide { std.sys.SystemFs } { repeats("restate/recovery/differential.corpus", 150)? }
 }
 
 test "the tests of the Rust VM" {
-    provide { std.sys.SystemFs } { repeats("recovery/rust_tests.corpus", 70)? }
+    provide { std.sys.SystemFs } { repeats("restate/recovery/rust_tests.corpus", 70)? }
 }

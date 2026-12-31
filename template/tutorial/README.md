@@ -14,8 +14,11 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | [7. Together](07_together.blood) | handlers that call others | `beside`, and `expect_at_any_moment` |
 | [8. World](08_world.blood) | a loop over pages | a world of your own |
 | [9. People](09_people.blood) | awakeables and timers | time, silence, and answers that come too late |
-| [10. Cancel](10_cancel.blood) | `until_done` | `cancellations` and `dropped` |
-| [11. Real](11_real.blood) | HTTP | actions, alone |
+| [10. At once](10_at_once.blood) | `start`, and whoever is first | every order of answers |
+| [11. Cancel](11_cancel.blood) | `until_done` | `cancellations` and `dropped` |
+| [12. Later](12_later.blood) | `send_later`, and an object that sends to itself | a course of events |
+| [13. Parts](13_parts.blood) | a handler that resolves an awakeable | long chains: each part alone, and all of it once |
+| [14. Real](14_real.blood) | HTTP | actions, alone |
 
 ## What each kind of test is for
 
@@ -32,7 +35,8 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | `cancellations`, `dropped` | what isn't undone when somebody cancels | |
 | a test of an action, with `http.Client.Stub` | a wrong address, body or key, and a "no" that is tried again | whether the other side agrees |
 | `make try` | handlers and actions that no test gets to, and names that are taken twice | |
-| `make e2e` | whether Restate does what the model says: for who changes the SDK | |
 
 Begin with `check` and a law or two for each handler. Add a protocol for money and the like, `beside` for what several share, and
-`cancellations: 1, dropped: 1` as soon as there is something to undo.
+`cancellations: 1, dropped: 1` as soon as there is something to undo. When that takes more than a few seconds, test in parts.
+
+Then [`AGENTS.md`](../AGENTS.md) has the steps to a service of your own, and the reference.

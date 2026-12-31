@@ -112,6 +112,38 @@ pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeabl
     found
 }
 
+/// An id for a test that gives a handler one: nobody waits for it.
+pub fn Awakeable.example_id<T>(awakeable: Awakeable<T>) -> str { awakeable_id(awakeable.name, "example", 0) }
+
+/// What the handlers resolved awakeables of the name with, in order for each invocation, whether somebody waits for
+/// it or not.
+pub fn Ending.resolved<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
+    let found: Vec<T> = []
+    for result in ending.completed(awakeable.name) {
+        let .Ok(text) = result else { continue }
+        let decoded = try std.json.decode<T>(text)
+        if move decoded is .Ok(value) { found.push(value) }
+    }
+    found
+}
+
+/// The same for those that they rejected.
+pub fn Ending.rejected<Out, T>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<Failure> {
+    let found: Vec<Failure> = []
+    for result in ending.completed(awakeable.name) { if result is .Err(why) { found.push(why.clone()) } }
+    found
+}
+
+priv fn Ending.completed<Out>(ending: Ending<Out>, name: str) -> Vec<Result<str, Failure>> {
+    let found: Vec<Result<str, Failure>> = []
+    for call in ending.story.calls {
+        for entry in call.entries {
+            if entry.command is .Complete { id, result } && !entry.is_left_out && is_awakeable_of(name, id) { found.push(result.clone()) }
+        }
+    }
+    found
+}
+
 /// Whether it is the one that is asked for: any object's, if it doesn't say of which.
 pub fn Handler.is<In, R>(handler: Handler<In, R>, target: Target) -> bool {
     target.service == handler.service && target.handler == handler.name && (handler.key.is_empty() || target.key == handler.key)
@@ -185,13 +217,15 @@ pub fn Ending.story<Out: std.Show>(ending: Ending<Out>) -> str {
 
 /// Checks that a law holds however things go, and that no story gets stuck or goes wrong. Shows the
 /// shortest story that breaks it.
-pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
+pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
+    stories.tell_functions()
     if stories.counterexample({ ending => holds(ending) }) is .Some(story) { stories.show_broken(law, story) }
 }
 
 /// Checks that a law holds also while things go on, at every moment that something else can happen:
 /// `outcome` is `.Running` until the explored call is over. For what two do at the same time.
-pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
+pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
+    stories.tell_functions()
     for i in 0..stories.moments.len() {
         let moment = Ending<Out> { outcome: outcome_of<Out>(stories.moments[i], EXPLORED), story: stories.moments[i].clone() }
         if !holds(moment) { stories.show_broken(law, moment.story()); return }
@@ -208,11 +242,11 @@ pub fn Stories.expect_performed_by_actions<Out>(stories: Stories<Out>) needs { A
     }
 }
 
-fn Stories.show_broken<Out>(mut stories: Stories<Out>, law: str, story: str) needs { std.test.Asserts } {
+fn Stories.show_broken<Out>(mut stories: Stories<Out>, law: str, story: str) needs { std.test.Asserts, std.sys.Stdio } {
     if stories.is_doubted { stories.is_broken = true; return }
     // The failure itself is cut when it is long.
-    let _ = dbg("not always: $law")
-    for line in story.split("\n") { let _ = dbg(line.clone()) }
+    std.sys.Stdio.eprintln("not always: $law")
+    for line in story.split("\n") { std.sys.Stdio.eprintln(line) }
     stories.fail("not always: $law")
 }
 
@@ -231,6 +265,7 @@ pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Endi
 }
 
 /// Checks that things can go so at all: a law about what never happens proves nothing.
-pub fn Stories.expect_sometimes<Out>(mut stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts } {
+pub fn Stories.expect_sometimes<Out>(mut stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
+    stories.tell_functions()
     if !stories.is_partial && !stories.endings.any({ ending => holds(ending) }) { stories.fail("in none of ${stories.endings.len()} stories: $what") }
 }

@@ -8,7 +8,7 @@ priv fn Guest.greet(leave_with: str, _once: str) {}
 @derive(Act)
 priv fn Guest.clean(_once: str) {}
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(Value, Copy, Eq)
 priv enum Care { None, LooksOnce, Listens, CleansWithADeadline, Packs }
 
 /// Whoever leaves in the first 10 ms does. What counts after that depends on the care.
@@ -68,5 +68,77 @@ test "a check looks for them, whatever else can go wrong" {
     provide { Anything, Nobody.Serves, Guest.stay.Serves } {
         let told: Vec<str> = missed(Guest.stay_handler, .None, SMOOTH, { mut stories => stories.expect_always("any") { _ => true } })
         assert told.any({ line => line.starts_with("nobody hears leaving when it comes while Guest.clean. ") })
+    }
+}
+
+// --- What nobody here waits for
+
+priv const BELL: Awakeable<u64> = Awakeable { name: "bell" }
+
+@derive(durable.Service)
+fn Ringer.ring(id: str) needs { Journal } fails { Stop } {
+    BELL.resolve(id, 7)?
+    if id.contains("bells") { BELL.reject(id, Failure { message: "it broke" })? }
+}
+
+test "what a handler answers is told, whoever waits for it" {
+    provide { Anything, Nobody.Serves, Ringer.ring.Serves } {
+        durable.check(Ringer.ring_handler, BELL.example_id()) { mut stories =>
+            stories.expect_always("it rings") { end => end.resolved(BELL) == [7] && end.rejected(BELL).is_empty() }
+        }
+        assert missed(Ringer.ring_handler, BELL.example_id(), Start { whatever: ["completes"] }, { mut stories => stories.expect_always("fine") { _ => true } })
+            == ["no law would notice: Ringer/ring leaves out: complete an awakeable"]
+        let others = explore(Ringer.ring_handler, "awakeable bells inv/0")
+        others.expect_always("of another name") { end => end.resolved(BELL).is_empty() && end.rejected(BELL).is_empty() }
+        others.expect_always("and both are told") { end => end.resolved(Awakeable<u64> { name: "bells" }) == [7] && end.rejected(Awakeable<u64> { name: "bells" }).map({ why => why.message.clone() }) == ["it broke"] }
+    }
+}
+
+/// Somebody else rings, and the test says who that is.
+@derive(durable.Service)
+fn Ringer.wait() -> u64 needs { Journal } fails { Stop } {
+    let bell: Ticket<u64> = BELL.create()?
+    Ringer.ring.send(bell.id)?
+    bell.future.wait()?
+}
+
+priv layer Rings(how: str): Actions {
+    fn perform(mut call: Performing) fails { Trouble } {
+        call.on_call(Ringer.ring_handler) { _ => if how == "retries" { fail .Retry("no rope") } else { Nothing {} } }?
+        if how == "never" { call.never(BELL) }
+    }
+}
+
+test "whoever is sent an id, and isn't run here, completes it" {
+    provide { Rings("rings"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } {
+        let stories = explore(Ringer.wait_handler, Nothing {}, SMOOTH)
+        stories.expect_always("somebody rings") { end => end.outcome == .Returned(1) }
+    }
+    let silent: str = provide { Rings("never"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } { explore(Ringer.wait_handler, Nothing {}, SMOOTH).counterexample({ end => end.outcome is .Returned(_) }) ?? "" }
+    assert silent.contains("waits")
+    let retries: str = provide { Rings("retries"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } { explore(Ringer.wait_handler, Nothing {}, SMOOTH).counterexample({ _ => true }) ?? "" }
+    assert retries.contains("retries what is sent to Ringer/ring: only actions are tried again (no rope)")
+}
+
+// --- A mistake with stories without an end
+
+priv const TURNS: State<u64> = State { service: "Wheel", name: "turns" }
+
+@derive(durable.ActForever)
+fn Wheel.spin(care: Care, _once: str) -> Care { care }
+
+@derive(durable.Exclusive)
+fn Wheel.turn(care: Care) needs { Journal } fails { Stop } {
+    let turns: u64 = TURNS.get()? ?? 0
+    if turns >= 2 { return }
+    TURNS.set(turns + 1)?
+    Wheel.turn.send(durable.key(), Wheel.spin.run(care)?)?
+}
+
+test "of a mistake that has no end somebody hears, and soon" {
+    provide { Anything, Nobody.Serves, Wheel.turn.Serves } {
+        let start = Start { whatever: ["Wheel/turn"] }
+        let told: Vec<str> = missed(Wheel.turn_handler.of("a"), .Listens, start, { mut stories => stories.expect_always("twice at most") { end => (end.state(TURNS.of("a")) ?? 0) <= 2 } })
+        assert told.any { line => line.starts_with("no law would notice: Wheel/turn leaves out: set turns (or nobody can tell: there are too many stories") }
     }
 }

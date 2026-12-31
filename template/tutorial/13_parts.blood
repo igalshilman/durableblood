@@ -1,0 +1,95 @@
+/// # 13. Testing in parts
+///
+/// An order goes to the kitchen, and the kitchen tells when the dish is ready: long before it is done with the dishes. So
+/// the order doesn't wait for the whole call. It gives an awakeable along with a `send`, and **another handler resolves it**,
+/// or rejects it: a kitchen that says nothing leaves the order waiting forever.
+///
+/// In testing: the more handlers take part, the more stories there are, and they multiply. So **check each handler alone**,
+/// and answer for the others: `check` runs all stories again for each mistake it plants. Then `explore` the whole chain once,
+/// with little input, for what no part can promise.
+namespace tutorial.parts;
+
+@derive(durable.Value)
+pub struct Job { pub dish: str, pub tell: str }
+
+pub const READY: durable.Awakeable<str> = durable.Awakeable { name: "ready" }
+
+@derive(durable.Act)
+pub fn cook(dish: str, once: str) -> str needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] cooks $dish"); "a hot $dish" }
+
+@derive(durable.ActForever)
+pub fn do_dishes(once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] does the dishes") }
+
+@derive(durable.ActForever)
+pub fn serve(plate: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] serves $plate") }
+
+@derive(durable.Service)
+pub fn Waiter.order(dish: str) -> str needs { durable.Journal } fails { durable.Stop } {
+    let ready: durable.Ticket<str> = READY.create()?
+    Kitchen.make.send("main", Job { dish: dish.clone(), tell: ready.id.clone() })?
+    let plate: str = ready.future.wait()?
+    serve.run(plate)?
+    plate
+}
+
+/// One dish at a time.
+@derive(durable.Exclusive)
+pub fn Kitchen.make(job: Job) needs { durable.Journal } fails { durable.Stop } {
+    let cooked = try cook.run(job.dish)
+    match cooked {
+        .Ok(plate) => READY.resolve(job.tell, plate)?,
+        .Err(durable.Stop.Failed(why)) => READY.reject(job.tell, why)?,
+        .Err(_) => cooked?,
+    }
+    do_dishes.run()?
+}
+
+pub bundle Diner.Handlers = { durable.Nobody.Serves, Waiter.order.Serves, Kitchen.make.Serves }
+
+// --- Each part alone
+
+/// `on_call` answers for a handler. It isn't run then, and whoever finds an id in its input completes it with anything.
+priv layer AnyKitchen: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.on_call(Kitchen.make_handler) { _ => durable.Nothing {} } } }
+
+test "the waiter brings what comes out of the kitchen" {
+    provide { durable.Journal.Model, Diner.Handlers, AnyKitchen } {
+        durable.check(Waiter.order_handler, "soup") { mut stories =>
+            stories.expect_always("just that") { end => end.asked(serve_action) == end.answers(READY) && end.outcome == .Returned(end.answers(READY)[0].clone()) }
+            stories.expect_always("the kitchen hears what to make") { end => end.called(Kitchen.make_handler.of("main")).map({ job => job.dish.clone() }) == ["soup"] }
+        }
+    }
+}
+
+test "the kitchen always says something" {
+    provide { durable.Anything, Diner.Handlers } {
+        // Nobody waits for an `example_id`: `resolved` and `rejected` tell what was said.
+        durable.check(Kitchen.make_handler.of("main"), Job { dish: "soup", tell: READY.example_id() }) { mut stories =>
+            stories.expect_always("it is ready, or it won't be") { end => end.resolved(READY) == end.gave(cook_action) && end.resolved(READY).len() + end.rejected(READY).len() == 1 }
+            stories.expect_always("for this dish") { end => end.asked(cook_action) == ["soup"] }
+            stories.expect_always("and it is clean") { end => end.asked(do_dishes_action).len() == 1 }
+        }
+    }
+}
+
+// --- All of it
+
+/// A law for several tests is a function. This is what it takes to be one, for any handler.
+priv fn expect_fed<Out: std.Json + std.Show>(mut stories: durable.Stories<Out>, dishes: u64) needs { std.test.Asserts, std.sys.Stdio } {
+    stories.expect_always("whatever is cooked is served") { end => end.asked(serve_action).len() == end.gave(cook_action).len() }
+    stories.expect_always("each once") { end => end.asked(cook_action).len() == dishes }
+}
+
+test "whoever orders gets something, or hears that there is nothing" {
+    provide { durable.Anything, Diner.Handlers } {
+        let one = durable.explore(Waiter.order_handler, "soup")
+        expect_fed(mut one, 1)
+        one.expect_sometimes("there is nothing") { end => end.outcome is .Failed(_) }
+        let two = durable.explore(Waiter.order_handler, "soup", durable.Start { beside: [Waiter.order_handler.with("fish")], lost_answers: 0 })
+        expect_fed(mut two, 2)
+        // It says what a second guest costs. Ten times as many are fine, and a thousand times too many.
+        assert two.endings.len() < 100 * one.endings.len()
+    }
+}
+
+// Try it: in `Kitchen.make`, do nothing when the dish fails: `.Err(durable.Stop.Failed(_)) => {},`. The test of the kitchen
+// misses an answer. The one of all of it shows what comes of that: a waiter who waits forever.
