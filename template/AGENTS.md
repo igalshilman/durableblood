@@ -70,9 +70,9 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
-- **Actions that are started together run at the same time**, up to 64: `start` each, then `wait` for each. The handler goes on when
-  all of them came back. So a deadline can't cut off a slow action, and of two actions the faster one doesn't win: for that put each in
-  a handler of its own, and `start` the call.
+- **Actions that are started run at the same time**: `start` each, then `wait` for each, or take the `first`. One with `at_most`
+  runs alone.
+- **A deadline doesn't stop a slow action**: the handler goes on, and the action still does what it does. If that is a payment, undo it.
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Serve each version at its own address and register that:
   Restate finishes a run on the version it started on.
@@ -127,7 +127,9 @@ again for each mistake it plants. So:
     curl localhost:8080/Invoice/pay --json '{"id":"1","cents":1500}'
 
 With actors it takes a server that knows them, and there is only an image of that yet: `ghcr.io/restatedev/restate:1.8.2-actors`,
-in place of `make restate`. The service then speaks HTTP/2, with its other handlers as well, and performs one action at a time.
+in place of `make restate`.
+
+The service speaks HTTP/2 only. To see whether it is up: `curl --http2-prior-knowledge localhost:9080/health`.
 
 The service answers whoever reaches its port. Where others can, let it answer your Restate server alone: the server signs its requests, and
 the service checks that with the public key, in an environment variable.
@@ -140,8 +142,9 @@ Anyone else then gets a 401, and only `/health` stays open. A value that isn't a
 shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
 traffic, put something with TLS in front of the service.
 
-The service handles 16 requests at once, each in a process of its own, and starts another process when one crashes. `durable.serve(9080, 64)`
-makes it 64. So don't keep anything in memory between requests: the next one may run in another process. State belongs in an object.
+Any number of handlers can wait at the same time. Up to 64 actions run at once, of all handlers together, and more wait for their turn:
+`durable.serve(9080, 8)` makes it 8, if whoever they ask can't take more. When the service crashes it starts again by itself, and Restate
+has the handlers go on. So don't keep anything in memory between requests: state belongs in an object.
 
 Addresses and keys come from the environment, by `durable.Settings.get("BANK")` in an action with `needs { durable.Settings }`. Never write
 a key in a file here. In a test, `durable.Settings.Of([("BANK", "http://bank")])` says what is set. `std.sys.Env` is refused in actions, as it

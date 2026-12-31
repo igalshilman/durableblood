@@ -81,7 +81,7 @@ To use the SDK in a project you already have, add this dependency. A commit is a
 Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "2dcddccd4737b0618822d7bfa0b30ee21de78e62", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
-`allow_ffi` lets the SDK, and not your code, call one function of the system, `fcntl`. It needs that to share its port between processes.
+`allow_ffi` lets the SDK, and not your code, call one function of the system, `fcntl`. It needs that to hand its port to the process that does the work.
 
 ## What it looks like
 
@@ -110,14 +110,15 @@ test "nobody pays for nothing" {
 }
 ```
 
-The refund looks unnecessary: if the charge failed, no money was taken. Remove it, and the test shows you how that goes wrong:
+The refund looks unnecessary: if the charge failed, no money was taken. Remove it, and the test shows you how that goes wrong. Here
+somebody cancels the payment while the bank takes the money:
 
 ```
 not always: paid or refunded
   handler: charge({"id":"1","cents":1500})
-  world: charge works, then the service crashes before the result is journaled, so it runs again
-  world: charge fails for good
-  => fails: charge failed (500)
+  world: charge gives "b"
+  world: the invocation is cancelled, before the result of charge is stored
+  => fails: cancelled (409)
 ```
 
 ## Can you trust the model?
@@ -135,9 +136,9 @@ that old code started. Restate avoids that by finishing a run on the version it 
 
 **Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited.
 
-A service handles 16 requests at once, each in a process of its own, so a slow action or a crash affects no other request.
-`durable.serve(9080, 64)` makes it 64. The actions that a handler starts together run at the same time too. Actors are the exception:
-a service that has them runs in one process and performs one action at a time.
+A service talks HTTP/2 with Restate. Handlers don't take up a thread while they wait, so thousands can wait at the same time in one
+process. Up to 64 actions run at once, each result is stored as soon as it's there, and a handler can go on with the first one.
+An actor performs one action at a time. HTTP/1.1 isn't supported.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
 it checks the signature of every request, and refuses anyone else. [The guide](template/AGENTS.md#running-it) says how to get the key.

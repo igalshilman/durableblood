@@ -6,6 +6,8 @@ priv const NAMESAKE: Handler<str, str> = Handler { service: "Parrot", name: "say
 priv const DRAW: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "draw", kind: .Exclusive }
 priv const PEEK: Handler<Nothing, str> = Handler { service: "Dice", name: "peek", kind: .Shared }
 priv const FORGET: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "forget" }
+priv const BET: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "bet", kind: .Exclusive }
+priv const HURRY: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "hurry" }
 priv const PAY: Handler<Nothing, str> = Handler { service: "Echo", name: "pay" }
 priv const BREW: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "brew", kind: .Workflow }
 priv const SMELL: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "smell", kind: .Shared }
@@ -16,6 +18,9 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
         call.on(ECHO) { words => words.clone() }
         call.on(NAMESAKE) { _ => "Polly" }
         call.on(DRAW) { _ => [durable.random(), durable.random()] }
+        call.on(BET) { _ => let first: u64 = durable.random(); let _ = PAYMENT.run(Nothing {})?; [first, durable.random()] }?
+        // Goes on as if nothing was, when it is to wait.
+        call.on(HURRY) { _ => let _ = try PAYMENT.run(Nothing {}); let _ = try NAMESAKE.send("paid"); Nothing {} }
         call.on(PEEK) { _ => durable.key() }
         call.on(FORGET) { _ => let _ = PAYMENT.start(Nothing {})?; Nothing {} }?
         call.on(SMELL) { _ => Nothing {} }
@@ -39,33 +44,40 @@ priv layer Notes.Handlers: Handlers needs { Journal } {
 priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(PAYMENT) { _, once => once.clone() } } }
 
 /// The first frames of the response to an invocation with the input.
-priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
+priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let v: Visit = Visit.to(path, restate.Version.V9.content_type())
+    if v.head.status != 200 { return "${v.head.status}" }
+    v.go_through(journal_with(input))
+    assert v.is_over
+    v.text()
+}
+
+priv fn journal_with(input: str) -> Vec<u8> {
     let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv_1", key: "a key", known_entries: 1, random_seed: 5 })
     body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str(input) }) }).view_of())
-    let response: Response = respond(Request { path: path.clone(), content_type: restate.Version.V9.content_type(), body })
-    if response.status == 200 { std.text.from_utf8_lossy(response.body.view_of()) } else { "${response.status}" }
+    body
 }
 
 test "the manifest is what is served" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
-        let response: Response = respond(Request { path: "/discover" })
-        assert response.status == 200 && response.content_type == "application/vnd.restate.endpointmanifest.v1+json"
-        let told: str = std.text.from_utf8_lossy(response.body.view_of())
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+        let v: Visit = Visit.to("/discover", "")
+        assert v.is_over && v.head.status == 200 && v.head.content_type == "application/vnd.restate.endpointmanifest.v1+json"
+        let told: str = v.text()
         let _ = std.json.decode<std.json.Value>(told)?
         assert told.contains("\"name\":\"Echo\",\"ty\":\"SERVICE\",\"handlers\":[{\"name\":\"say\",\"input\"")
         assert told.contains("\"name\":\"Dice\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"draw\",\"ty\":\"EXCLUSIVE\"")
-        assert told.contains("\"minProtocolVersion\":7,\"maxProtocolVersion\":9,")
+        assert told.contains("\"protocolMode\":\"BIDI_STREAM\",\"minProtocolVersion\":7,\"maxProtocolVersion\":9,")
         assert told.contains("{\"name\":\"peek\",\"ty\":\"SHARED\"")
         assert told.contains("\"name\":\"Tea\",\"ty\":\"WORKFLOW\",\"handlers\":[{\"name\":\"smell\",\"ty\":\"SHARED\"") && told.contains("{\"name\":\"brew\",\"ty\":\"WORKFLOW\"")
     }
 }
 
 test "what isn't there, and what can't be read" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
-        for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert respond(Request { path: path.clone() }).status == 404 }
-        assert respond(Request { path: "/health" }).status == 200
-        assert respond(Request { path: "/invoke/Echo/say", content_type: "application/vnd.restate.invocation.v5" }).status == 415
-        for version in restate.VERSIONS { assert respond(Request { path: "/invoke/Echo/say", content_type: version.content_type() }).content_type == version.content_type() }
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+        for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert Visit.to(path, "").head.status == 404 }
+        assert Visit.to("/health", "").head.status == 200
+        assert Visit.to("/invoke/Echo/say", "application/vnd.restate.invocation.v5").head.status == 415
+        for version in restate.VERSIONS { assert Visit.to("/invoke/Echo/say", version.content_type()).head.content_type == version.content_type() }
         assert invoke_with("/invoke/Echo/say", "\"hello\"").contains("\"hello\"")
         assert invoke_with("/invoke/Parrot/say", "\"hello\"").contains("\"Polly\"")
         assert invoke_with("/invoke/Echo/say", "{").contains("not an input of Echo/say")
@@ -73,19 +85,57 @@ test "what isn't there, and what can't be read" {
 }
 
 test "every attempt draws the same numbers" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
         let drawn: str = invoke_with("/invoke/Dice/draw", "")
         assert drawn == invoke_with("/invoke/Dice/draw", "")
         let tail: Vec<str> = drawn.split("[")
         let numbers: Vec<u64> = std.json.decode<Vec<u64>>("[${tail[tail.len() - 1].split("]")[0]}]")?
         assert numbers.len() == 2 && numbers[0] != numbers[1]
         assert invoke_with("/invoke/Dice/peek", "").contains("\"a key\"")
+        // The same when it is called again in between, as it waited.
+        let v: Visit = Visit.to("/invoke/Dice/bet", restate.Version.V9.content_type())
+        v.hear(journal_with(""), false)
+        v.perform(0)
+        v.hear(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("\"paid\"") })) }), false)
+        assert v.is_over && v.text().contains("[${numbers[0]},${numbers[1]}]")
+    }
+}
+
+test "a handler that goes on although it has to wait does nothing until it may" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
+        let v: Visit = Visit.to("/invoke/Echo/hurry", restate.Version.V9.content_type())
+        v.hear(journal_with(""), false)
+        assert v.going_on.len() == 1 && !v.text().contains("Parrot")
+        v.perform(0)
+        assert !v.text().contains("Parrot") && !v.is_over
+        v.hear(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("\"paid\"") })) }), false)
+        assert v.text().contains("Parrot") && v.is_over
+    }
+}
+
+/// Does another thing each time it is called. The compiler lets no handler do that: this one is no function of its input.
+priv layer Moody.Handlers: Handlers needs { Journal } {
+    let calls: std.sync.Shared<Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn serve(mut call: Serving) fails { Stop } {
+        let n: u64 = std.sync.Shared.with_mutex<u64, u64>(calls, { mut n: u64 => n += 1; n })
+        call.on(PAY) { _ => NAMESAKE.send("$n")?; PAYMENT.run(Nothing {})? }?
+    }
+}
+
+test "a handler that does another thing when it is called again gets no result of the first" {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Moody.Handlers } {
+        let v: Visit = Visit.to("/invoke/Echo/pay", restate.Version.V9.content_type())
+        v.hear(journal_with(""), false)
+        v.perform(0)
+        // The first one is of the message.
+        v.hear(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 2, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("\"paid\"") })) }), false)
+        assert v.is_over && v.text().contains("the handler isn't deterministic")
     }
 }
 
 /// Restate would try forever: it can't store the completion.
 test "only an id completes an awakeable" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Notes.Handlers } {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Notes.Handlers } {
         let bytes: str = "0123456789012345678901234567"
         for (id, is_one) in [
             ("sign_1${std.enc.base64_str(std.bytes.of_str(bytes).view_of(), .UrlNoPad)}", true),
@@ -99,7 +149,7 @@ test "only an id completes an awakeable" {
 }
 
 test "an action has a key of its own, and has to be waited for" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Actor.Live, Echo.Handlers } {
         let first: str = invoke_with("/invoke/Echo/pay", "")
         assert first.contains("\"inv_1/") && first == invoke_with("/invoke/Echo/pay", "")
         assert invoke_with("/invoke/Echo/forget", "").contains("never waited for it")

@@ -1,16 +1,13 @@
-/// Several requests at once. The process that is started opens the port, and starts copies of itself, the workers,
-/// that inherit it. A worker takes one request at a time, and while all of them are busy the others wait at the port.
-///
-/// So nothing is shared: handlers and actions are written as if they were alone, and one that crashes takes nobody
-/// else's request with it.
+/// The process that is started opens the port, and starts a copy of itself, the worker, that inherits it and does all the
+/// work. When the worker crashes it starts another one, and nobody finds the port closed meanwhile.
 namespace durable;
 
 /// Tells a worker the descriptor of the port.
 priv const WORKER: str = "DURABLE_WORKER_PORT"
 
-/// In nanoseconds: between two looks at the workers.
+/// In nanoseconds: between two looks at the worker.
 priv const A_LOOK: u64 = 100_000_000
-/// How long the workers have to finish what they do when the service is stopped.
+/// How long the worker has to finish what it does when the service is stopped.
 priv const TO_FINISH: u64 = 10_000_000_000
 
 /// The system closes the port in processes that are started, but for the workers: `fcntl(fd, F_SETFD, 0)` leaves it open there, and 1 doesn't.
@@ -18,7 +15,7 @@ pub extern service Ports { fn mark(fd: i32, command: i32, ...mark: i32) -> i32 f
 /// The same on Linux and macOS.
 priv const F_SETFD: i32 = 2
 
-/// Whether the system can hand a port to other processes.
+/// Whether the system can hand a port to another process.
 fn has_workers() -> bool { !(std.os.target() is .Windows | .Wasm) }
 
 /// The port that this process got, if it is a worker.
@@ -27,8 +24,8 @@ fn inherited_port() -> Option<i32> needs { std.sys.Env } {
     if number is .Some(n) && n <= 1_000_000 { .Some(n.to_i32()) } else { .None }
 }
 
-/// Starts the workers, and another for each that ends, until somebody stops the service.
-fn oversee(port: std.os.Fd, workers: u64) needs { Ports, std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+/// Starts the worker, and another when it ends, until somebody stops the service.
+fn oversee(port: std.os.Fd) needs { Ports, std.sys.Process, std.sys.Signals, std.sys.Env } fails { std.sys.IoError } {
     let raw: i32 = port.borrow().raw_fd()
     hand_on(raw, true)?
     let env: Vec<str> = ["$name=$value" for (name, value) in durable.environment() if name != WORKER]
@@ -36,17 +33,14 @@ fn oversee(port: std.os.Fd, workers: u64) needs { Ports, std.sys.Process, std.sy
     let command = std.sys.Command { env: .Some(env), ..std.sys.command(std.sys.Process.self_path()?) }
     let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Int])?
     defer forget(move signals)
-    let crew: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
-    defer dismiss(move crew)
-    for _ in 0..workers { crew.push_linear(hire(command)?) }
+    let worker: std.sys.IoChild = hire(command)?
+    defer dismiss(move worker)
     while std.sys.Signals.wait(signals, .Some(A_LOOK))? is .None {
-        for i in 0..crew.len() {
-            let ended = try crew[i].try_wait()
-            if ended is .Ok(.None) { continue }
-            // Without room for another, the rest goes on, and it is tried again.
-            let another = try hire(command)
-            match move another { .Ok(worker) => { let old = std.mem.replace(mut crew[i], move worker); old.abort() }, .Err(_) => () }
-        }
+        let ended = try worker.try_wait()
+        if ended is .Ok(.None) { continue }
+        // Without room for another it is tried again.
+        let another = try hire(command)
+        match move another { .Ok(next) => { let old = std.mem.replace(mut worker, move next); old.abort() }, .Err(_) => () }
     }
 }
 
@@ -62,15 +56,12 @@ priv fn hire(command: std.sys.Command) -> std.sys.IoChild needs { std.sys.Proces
     std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
 }
 
-/// Tells all of them to stop, and waits until they did.
-priv fn dismiss(move crew: Vec<std.sys.IoChild>) needs { std.sys.Process, std.sys.Clock } {
-    for i in 0..crew.len() { let _told = try std.sys.Process.kill(crew[i].pid().to_u64(), std.sys.Signal.Term.number()) }
-    let until: u64 = std.sys.Clock.now() + TO_FINISH
-    for one in move crew {
-        let worker = one
-        let _ended = try worker.wait_within(until.saturating_sub(std.sys.Clock.now()))
-        worker.abort()
-    }
+/// Tells it to stop, and waits until it did.
+priv fn dismiss(move worker: std.sys.IoChild) needs { std.sys.Process } {
+    let _told = try std.sys.Process.kill(worker.pid().to_u64(), std.sys.Signal.Term.number())
+    let ending = worker
+    let _ended = try ending.wait_within(TO_FINISH)
+    ending.abort()
 }
 
 /// For a worker. Nobody writes to its input, which ends when the process that started it is gone. Then it goes at once:

@@ -1,0 +1,50 @@
+/// A request of Restate and what comes of it, for the tests of the endpoint. An action is performed when the test says so.
+namespace durable;
+
+struct Visit {
+    priv exchange: Exchange,
+    priv head: Response = Response { status: 0 },
+    /// What it said that nobody read yet.
+    priv said: Vec<u8> = [],
+    priv going_on: Vec<Try> = [],
+    priv is_over: bool = false,
+}
+
+fn Visit.to(path: str, content_type: str) -> Visit needs { Handlers } {
+    let (exchange, reply): (Exchange, Reply) = open_exchange(Request { path: path.clone(), content_type: content_type.clone() })
+    let v = Visit { exchange: .Over }
+    v.note(exchange, reply)
+    v
+}
+
+/// None that goes on.
+fn Visit.over() -> Visit { Visit { exchange: .Over, is_over: true } }
+
+fn Visit.hear(mut v: Visit, said: Vec<u8>, is_all: bool) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let (exchange, reply): (Exchange, Reply) = std.mem.replace(mut v.exchange, .Over).hear(said.view_of(), is_all)
+    v.note(exchange, reply)
+}
+
+/// Has one of its actions performed, and hears of it.
+fn Visit.perform(mut v: Visit, at: u64) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let .Some(one) = v.going_on.try_remove(at) else { return }
+    let result: restate.RunExitResult = one.result()
+    let (exchange, reply): (Exchange, Reply) = std.mem.replace(mut v.exchange, .Over).came(one, result)
+    v.note(exchange, reply)
+}
+
+/// Says all at once, and has every action performed.
+fn Visit.go_through(mut v: Visit, said: Vec<u8>) needs { Handlers, Actions, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    v.hear(said, true)
+    while !v.going_on.is_empty() { v.perform(0) }
+}
+
+fn Visit.text(v: Visit) -> str { std.text.from_utf8_lossy(v.said.view_of()) }
+
+priv fn Visit.note(mut v: Visit, move exchange: Exchange, reply: Reply) {
+    v.exchange = exchange
+    if reply.head is .Some(head) { v.head = head.clone() }
+    v.said.push_bytes(reply.body.view_of())
+    for one in reply.tries { v.going_on.push(one.clone()) }
+    if reply.is_last { v.is_over = true }
+}

@@ -11,7 +11,7 @@ pub bundle Handlers = {
     tutorial.state.Points.add.Serves, tutorial.state.Points.spend.Serves, tutorial.state.Points.balance.Serves,
     tutorial.together.Cinema.visit.Serves, tutorial.together.Cinema.rush.Serves, tutorial.together.Seats.take.Serves,
     tutorial.together.Seats.are_left.Serves, tutorial.together.Seats.sit.Serves, tutorial.world.Sales.report.Serves,
-    tutorial.people.Holiday.ask.Serves, tutorial.at_once.Taxi.order.Serves, tutorial.at_once.Company.offer.Serves,
+    tutorial.people.Holiday.ask.Serves, tutorial.at_once.Taxi.order.Serves,
     tutorial.cancel.Ride.run.Serves, tutorial.cancel.Bikes.take.Serves,
     tutorial.cancel.Bikes.give_back.Serves, tutorial.later.Table.hold.Serves, tutorial.later.Table.leave.Serves,
     tutorial.later.Table.is_over.Serves, tutorial.parts.Waiter.order.Serves, tutorial.parts.Kitchen.make.Serves, tutorial.real.Checkout.pay.Serves,

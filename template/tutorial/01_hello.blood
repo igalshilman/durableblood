@@ -34,5 +34,5 @@ test "greet says hello by name" {
 // To call the handler for real, serve all the lessons with `main.blood` and register them with a Restate server:
 //
 //     blood run tutorial.main &
-//     restate-server & restate deployments register --use-http1.1 http://localhost:9080
+//     restate-server & restate deployments register http://localhost:9080
 //     curl localhost:8080/Greeter/greet --json '"Ann"'

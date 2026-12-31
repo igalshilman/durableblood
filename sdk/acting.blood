@@ -20,11 +20,14 @@ struct Acting {
     priv waits: Option<Awaits> = .None,
     /// The invocation was cancelled, and nothing that the handler called has said so yet.
     priv is_cancelled: bool = false,
+    /// To hand out: an actor has one action performed at a time.
+    priv next: Vec<Try> = [],
 }
 
 /// What it waits for.
 priv struct Awaits {
-    priv result: restate.NotificationHandle,
+    /// `.None` for an action, which somebody performs.
+    priv result: Option<restate.NotificationHandle> = .None,
     /// Of a call: where its id comes, and the id once it did.
     priv callee: Option<restate.NotificationHandle> = .None,
     priv callee_id: str = "",
@@ -38,7 +41,7 @@ priv service Stage {
     fn leave_stage() -> Option<Acting>;
 }
 
-pub layer Actor.Live: Actor, Stage needs { Actions, restate.Wire, std.sys.Clock } {
+pub layer Actor.Live: Actor, Stage needs { restate.Wire, std.sys.Clock } {
     let on_stage: std.sync.Shared<Mutex<Option<Acting>>> = std.sync.Shared.new_mutex<Option<Acting>>(nobody_acts())
     fn enter_stage(move acting: Acting) { std.sync.Shared.with_mutex<Option<Acting>, ()>(on_stage, { mut at: Option<Acting> => at = .Some(acting.clone()) }) }
     fn leave_stage() -> Option<Acting> { std.sync.Shared.with_mutex<Option<Acting>, Option<Acting>>(on_stage, { mut at: Option<Acting> => std.mem.take(mut at) }) }
@@ -99,7 +102,7 @@ priv fn Acting.run(mut acting: Acting) needs { Handlers, Stage, restate.Wire } {
     let _ended = try acting.vm.end(match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })
 }
 
-priv fn Acting.does(mut acting: Acting, commands: Vec<Command>) -> Option<str> needs { Actions, restate.Wire, std.sys.Clock } fails { Stop } {
+priv fn Acting.does(mut acting: Acting, commands: Vec<Command>) -> Option<str> needs { restate.Wire, std.sys.Clock } fails { Stop } {
     acting.at += 1
     if acting.at > acting.done.len() {
         // It didn't care that it was interrupted.
@@ -120,25 +123,28 @@ priv fn Acting.does(mut acting: Acting, commands: Vec<Command>) -> Option<str> n
     match acting.done[acting.at - 1] { .Ok(came) => came.clone(), .Err(failure) => fail .Failed(failure.clone()) }
 }
 
-priv fn Acting.issue(mut acting: Acting, command: Command) needs { Actions, restate.Wire, std.sys.Clock } fails { restate.Error } {
+priv fn Acting.issue(mut acting: Acting, command: Command) needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
     if command is .Set { .. } | .Clear { .. } | .Send { .. } | .Commit && !acting.vm.is_in_group() { acting.vm.atomic_group_start()? }
     match command {
-        .Get { key, .. } => acting.waits = .Some(Awaits { result: acting.vm.state_get(.UserObject, key)? }),
-        .Keys { prefix, .. } => acting.waits = .Some(Awaits { result: acting.vm.state_get_keys(.UserObject)?, prefix: prefix.clone() }),
+        .Get { key, .. } => acting.waits = .Some(Awaits { result: .Some(acting.vm.state_get(.UserObject, key)?) }),
+        .Keys { prefix, .. } => acting.waits = .Some(Awaits { result: .Some(acting.vm.state_get_keys(.UserObject)?), prefix: prefix.clone() }),
         .Set { key, value, .. } => { let _ = acting.vm.state_set(.UserObject, key, std.bytes.of_str(value))? },
         .Clear { key, .. } => { let _ = acting.vm.state_clear(.UserObject, key)? },
         .Send { target, input, delay_ms } => { let _ = acting.vm.send(to_core(target), std.bytes.of_str(input), if delay_ms == 0 { .None } else { .Some(restate.Duration.from_millis(now_ms().saturating_add(delay_ms))) })? },
         .Commit => {
-            if acting.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { acting.waits = .Some(Awaits { result }) }
+            if acting.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { acting.waits = .Some(Awaits { result: .Some(result) }) }
         },
         .Call { target, input, once } => {
             let to: restate.Target = to_core(target)
             to.idempotency_key = .Some(acting.known_as(once))
             let made: restate.CallHandle = acting.vm.call(to, std.bytes.of_str(input))?
-            acting.waits = .Some(Awaits { result: made.result, callee: .Some(made.invocation_id) })
+            acting.waits = .Some(Awaits { result: .Some(made.result), callee: .Some(made.invocation_id) })
         },
         .Now => acting.done.push(.Ok(.Some("${now_ms()}"))),
-        .Run { action, input, retry, once } => acting.perform(action, input, retry, once),
+        .Run { action, input, retry, once } => {
+            acting.next.push(Try { slot: NO_RESULT, name: action.clone(), input: input.clone(), retry, once: acting.known_as(once) })
+            acting.waits = .Some(Awaits {})
+        },
         // They need a journal, and so don't compile in an actor.
         .Sleep { .. } | .Awakeable { .. } | .Complete { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .CompletePromise { .. } => return,
     }
@@ -147,17 +153,20 @@ priv fn Acting.issue(mut acting: Acting, command: Command) needs { Actions, rest
 /// The other side knows it by this, whenever it is done again.
 priv fn Acting.known_as(acting: Acting, once: str) -> str { "${if acting.invocation is .Some(one) { one.id } else { "" }}/$once" }
 
-priv fn Acting.perform(mut acting: Acting, name: str, input: str, retry: Retry, once: str) needs { Actions, restate.Wire } {
-    let call = Performing { name: name.clone(), input: input.clone(), once: acting.known_as(once) }
-    let tried = try Actions.perform(mut call)
-    let result: Result<str, Failure> = match tried {
-        .Ok(_) => call.output ?? .Err(Failure { message: "" }),
-        .Err(.ForGood(failure)) => if retry == .Forever { return acting.try_again("$failure") } else { .Err(failure.clone()) },
-        .Err(.Retry(why)) => if retry is .AtMost(most) && acting.attempt >= most { .Err(Failure { message: why.clone() }) } else { return acting.try_again(why) },
-    }
-    if call.output.is_none() && tried is .Ok(_) { return acting.try_again("nobody performs $name: the actions here lack $name.Acts") }
-    acting.done.push(match move result { .Ok(text) => .Ok(.Some(text)), .Err(failure) => .Err(failure) })
+/// Takes the result of its action, and goes on as far as it can.
+fn Acting.came(mut acting: Acting, retry: Retry, result: restate.RunExitResult) needs { Handlers, Stage, restate.Wire } {
+    if acting.vm.state() == .Closed || !(acting.waits is .Some(waits) && waits.result.is_none()) { return }
+    acting.done.push(match result {
+        .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
+        .TerminalFailure(failure) => .Err(Failure { message: failure.message.clone(), code: failure.code }),
+        .RetryableFailure { error, .. } => if retry is .AtMost(most) && acting.attempt >= most { .Err(Failure { message: error.message.clone() }) } else { return acting.try_again(error.message) },
+    })
+    acting.waits = .None
+    acting.run()
 }
+
+/// See `Session.take_tries`.
+fn Acting.take_tries(mut acting: Acting) -> Vec<Try> { std.mem.take(mut acting.next) }
 
 /// Restate has it run again, after a while.
 priv fn Acting.try_again(mut acting: Acting, why: str) needs { restate.Wire } { acting.vm.notify_error(restate.Error.new(500, why.clone())) }
@@ -172,7 +181,7 @@ priv fn Acting.note(mut acting: Acting, news: restate.recovery.Notification) nee
         if news.value is .InvocationId(id) { acting.waits = .Some(Awaits { callee_id: id.clone(), ..waits.clone() }) }
         return if acting.is_cancelled { acting.cancel_callee() }
     }
-    if news.handle != waits.result { return }
+    if waits.result != .Some(news.handle) { return }
     let result: Result<Option<str>, Failure> = match news.value {
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
         .Failure(failure) => .Err(Failure { message: failure.message.clone(), code: failure.code }),

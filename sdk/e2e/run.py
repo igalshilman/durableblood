@@ -130,17 +130,17 @@ def shop(process):
     expect("the answer of the bank gets lost", call("Shop/checkout", order("lost", "lost")), (200, "payment-lost"))
     expect("and it is paid once", (charged("lost"), refunded("lost")), ([1500], []))
 
-    call("Stock/slow/add", 9)
+    call("Stock/slow/add", 41)
     began = time.time()
-    results = at_once(*(("Shop/checkout", order(f"s{n}", "slow")) for n in range(8)))
-    expect("eight are slow, and don't wait for each other", ([status for status, _ in results], time.time() - began < 6), ([200] * 8, True))
-    invocation = send("Shop/checkout", order("s8", "slow"))
-    eventually("the bank has the money", lambda: charged("s8"))
+    results = at_once(*(("Shop/checkout", order(f"s{n}", "slow")) for n in range(40)))
+    expect("forty are slow, and don't wait for each other", ([status for status, _ in results], time.time() - began < 15), ([200] * 40, True))
+    invocation = send("Shop/checkout", order("s40", "slow"))
+    eventually("the bank has the money", lambda: charged("s40"))
     workers = workers_of(process)
     for worker in workers: os.kill(worker, signal.SIGKILL)
-    expect("all workers crash, and the order goes through", outcome(invocation), (200, "payment-s8"))
-    expect("with others", (len(workers), len(workers_of(process)), set(workers) & set(workers_of(process))), (16, 16, set()))
-    expect("and it is paid once", charged("s8"), [1500])
+    expect("the worker crashes, and the order goes through", outcome(invocation), (200, "payment-s40"))
+    expect("with another", (len(workers), len(workers_of(process)), set(workers) & set(workers_of(process))), (1, 1, set()))
+    expect("and it is paid once", charged("s40"), [1500])
 
     ids = [f"slow{n}" for n in range(10)]
     began = time.time()
@@ -325,15 +325,18 @@ def wallet(process):
     expect("each pays once", money(), before - 40)
 
 def guarded(name):
-    """The rest of the checks shows that the server may ask. Over HTTP/1.1, which `wallet` doesn't speak."""
-    def told(port, path="/discover", method="GET"): return request(port, path, method=method)
+    """The rest of the checks shows that the server may ask."""
+    def told(port, path="/discover", method="GET"):
+        said = subprocess.run(["curl", "--silent", "--noproxy", "*", "--http2-prior-knowledge", "--max-time", "10", "--request", method, "--write-out", "\n%{http_code}", f"http://127.0.0.1:{port}{path}"], capture_output=True, text=True).stdout
+        body, status = said.rsplit("\n", 1)
+        return int(status), body
     eventually(f"{name} is up", lambda: told(PORTS[name], "/health")[0] == 200)
     expect("a request that isn't signed is refused", (told(PORTS[name]), told(PORTS[name], "/invoke/Transfer/run", "POST")), ((401, "the request isn't signed"),) * 2)
     expect("the template takes any, without a key", told(PORTS["app"])[0], 200)
     # The key of another server.
     other = start_example(name, "publickeyv1_ChjENKeMvCtRnqG2mrBK1HmPKufgFUc98K8B3ononQvp", PORTS["other"])
     eventually("another is up", lambda: told(PORTS["other"], "/health")[0] == 200)
-    status, said = request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS['other']}", "use_http_11": True})
+    status, said = request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS['other']}"})
     expect("a server with another key is refused", (status >= 400, "401" in str(said)), (True, True))
     other.kill()
     broken = start_example(name, "publickeyv1_no", PORTS["broken"])
@@ -348,12 +351,14 @@ def main():
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
           RESTATE_REQUEST_IDENTITY_PRIVATE_KEY_PEM_FILE=os.path.join(work, "private.pem"),
+          # How long an attempt may wait before it is to suspend. A second is what the slow actions take.
+          RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT="1s", RESTATE_DEFAULT_INACTIVITY_TIMEOUT="1s",
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version != "7").lower())
     checks = [wallet] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
-        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}", "use_http_11": version != "actors"})[0] == 201, 60)
+        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}"})[0] == 201, 60)
     eventually("the server is ready", lambda: call("Wallet/nobody/money" if version == "actors" else "Stock/book/left")[0] == 200)
     for check, process in zip(checks, processes): check(process)
     if version == "actors": return

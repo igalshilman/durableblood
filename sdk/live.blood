@@ -1,14 +1,32 @@
-/// Handlers on Restate: every command goes to the state machine of the shared core, which replays it
-/// or writes it.
+/// Handlers on Restate: every command goes to the state machine of the shared core, which replays it or writes it.
+///
+/// The handler isn't held while it waits. It is left, and called again once it can go on: until it is as far as before it
+/// gets what it got then, from memory. So whoever serves needs no thread for it, and an attempt is a value that takes
+/// what comes and gives back what to do: which bytes to send, and which actions to perform.
 namespace durable;
 
 /// An attempt of an invocation.
-priv struct Session {
+struct Session {
     priv vm: restate.CoreVm,
-    priv invocation: Invocation,
-    priv random: u64,
-    /// What to do for a run, by the slot of its result, until it is done.
+    priv target: Target,
+    /// `.None` until the journal is there.
+    priv invocation: Option<Invocation> = .None,
+    priv input: str = "",
+    /// What the random numbers start from, and the next one.
+    priv seed: u64 = 0,
+    priv random: u64 = 0,
+    /// All it was told so far, and how much of that since it was called the last time.
+    priv told: Vec<Known> = [],
+    priv at: u64 = 0,
+    /// What it waits for.
+    priv waits: Option<Vec<Slot>> = .None,
+    /// What to do for a run, by the slot of its result, until somebody does it.
     priv to_perform: std.BTreeMap<Slot, ToPerform> = std.BTreeMap.new(),
+    /// The actions that the state machine wants to be performed, and nobody does yet.
+    priv wanted: Vec<Slot> = [],
+    priv tries: Tries = Tries {},
+    /// Restate says no more in this attempt.
+    priv is_all: bool = false,
     /// The results a cancellation has to wait for: see `is_steady`.
     priv steady: Vec<Slot> = [],
     /// The results of calls: a cancellation is passed on to those.
@@ -19,19 +37,36 @@ priv struct Session {
     priv forgotten: Vec<Slot> = [],
 }
 
+/// What the handler was told by the journal.
+priv enum Known {
+    Made(Command, Issued)
+    First(Result<u64, Failure>)
+    Came(Result<Option<str>, Failure>)
+}
+
+/// The actions of an attempt that are being performed.
+priv struct Tries {
+    /// To hand out.
+    priv next: Vec<Try> = [],
+    priv going_on: Vec<Try> = [],
+    /// Those that are to be tried again. The first one Restate hears of ends the attempt, so the others have to be over by then:
+    /// else what they do is done again.
+    priv failed: Vec<(Try, restate.RunExitResult)> = [],
+}
+
 @derive(Eq)
 priv enum ToPerform {
     Action { name: str, input: str, retry: Retry }
     ReadTime
 }
 
-/// The other side of the journal: `respond` opens it for the handler, and closes it.
+/// The other side of the journal: whoever calls the handler opens it before, and closes it after.
 priv service Connection {
     fn open(move session: Session);
     fn close() -> Option<Session>;
 }
 
-pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } {
+pub layer Journal.Live: Journal, Connection needs { restate.Wire, std.sys.Clock } {
     let session: std.sync.Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
     fn open(move opened: Session) { std.sync.Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
     fn close() -> Option<Session> { std.sync.Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
@@ -43,7 +78,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
             let s: Session = open
             let issued = try s.issue(command)
             at = .Some(s)
-            match move issued { .Ok(done) => .Ok(done), .Err(_) => .Err(.Interrupted) }
+            issued
         })?
     }
     fn first(slots: Vec<Slot>) -> u64 fails { Stop } {
@@ -70,7 +105,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
 
 priv fn no_session() -> Option<Session> { .None }
 priv fn invocation_of(at: std.sync.Shared<Mutex<Option<Session>>>) -> Invocation {
-    std.sync.Shared.with_mutex<Option<Session>, Invocation>(at, { mut s: Option<Session> => if s is .Some(open) { open.invocation.clone() } else { Invocation {} } })
+    std.sync.Shared.with_mutex<Option<Session>, Invocation>(at, { mut s: Option<Session> => if s is .Some(open) && open.invocation is .Some(one) { one.clone() } else { Invocation {} } })
 }
 priv fn draw(at: std.sync.Shared<Mutex<Option<Session>>>) -> u64 {
     std.sync.Shared.with_mutex<Option<Session>, u64>(at, { mut s: Option<Session> =>
@@ -82,6 +117,96 @@ priv fn draw(at: std.sync.Shared<Mutex<Option<Session>>>) -> u64 {
     })
 }
 
+// --- What comes
+
+/// Takes what Restate says, and goes on as far as it can.
+fn Session.hear(mut s: Session, said: [u8], is_all: bool) needs { Handlers, Connection, restate.Wire, std.sys.Clock } {
+    let _ = s.vm.notify_input(said)
+    if is_all { s.is_all = true; s.vm.notify_input_closed() }
+    if s.invocation.is_some() { return s.go_on() }
+    let is_ready = try s.vm.is_ready_to_execute()
+    if !(is_ready is .Ok(true)) { return }
+    let read = try s.vm.sys_input()
+    let .Ok(input) = read else { return }
+    s.invocation = .Some(Invocation { id: input.invocation_id.clone(), key: input.key.clone() })
+    s.input = std.text.from_utf8_lossy(input.input.view_of())
+    s.seed = input.random_seed
+    s.run()
+}
+
+/// Takes the result of an action, and goes on as far as it can.
+fn Session.came(mut s: Session, slot: Slot, result: restate.RunExitResult) needs { Handlers, Connection, restate.Wire, std.sys.Clock } {
+    let .Some(at) = s.tries.going_on.find_index({ one => one.slot == slot }) else { return }
+    let .Some(one) = s.tries.going_on.try_remove(at) else { return }
+    if result is .RetryableFailure { .. } { s.tries.failed.push((one, result.clone())) } else { s.propose(one, result) }
+    if s.tries.going_on.is_empty() { for (failed, why) in std.mem.take(mut s.tries.failed) { s.propose(failed, why) } }
+    s.go_on()
+}
+
+/// Restate isn't told more than one failure that ends the attempt.
+priv fn Session.propose(mut s: Session, one: Try, result: restate.RunExitResult) needs { restate.Wire } {
+    if s.is_over() { return }
+    let _told = try s.vm.propose_run_completion(restate.NotificationHandle { raw: one.slot.raw }, result.clone(), one.policy())
+}
+
+fn Session.is_over(s: Session) -> bool { s.vm.state() == .Closed }
+
+/// If what the handler waits for is there, it is told.
+priv fn Session.go_on(mut s: Session) needs { Handlers, Connection, restate.Wire, std.sys.Clock } {
+    // The attempt would end here, and nobody hear what the others gave.
+    if s.is_all && !s.tries.going_on.is_empty() { return }
+    let .Some(slots) = std.mem.take(mut s.waits) else { return }
+    if s.is_over() { return }
+    let .Some(answer) = s.look_for(slots) else { return }
+    s.told.push(.First(answer))
+    s.run()
+}
+
+/// Calls the handler, from its first line.
+priv fn Session.run(mut s: Session) needs { Handlers, Connection, restate.Wire } {
+    s.at = 0
+    s.random = s.seed
+    let call = Serving { target: s.target.clone(), input: s.input.clone() }
+    Connection.open(s.clone())
+    let served = try Handlers.serve(mut call)
+    if Connection.close() is .Some(left) { s = left.clone() }
+    if s.waits.is_some() || s.is_over() { return }
+    // A failure to write the end is in the output already.
+    let _ended = try s.end(served, call.output)
+}
+
+/// Writes how the handler ended.
+priv fn Session.end(mut s: Session, served: Result<(), Stop>, output: Option<Result<str, Failure>>) needs { restate.Wire } fails { restate.Error } {
+    let result: Result<str, Failure> = match served {
+        .Err(.Failed(failure)) => .Err(failure.clone()),
+        .Err(.Interrupted) => return s.vm.notify_error(restate.Error.new(500, "the handler failed with .Interrupted by itself")),
+        .Ok(_) => output ?? .Err(Failure { message: "the handler gave no result" }),
+    }
+    if result is .Ok(_) && !s.forgotten.is_empty() {
+        return s.vm.notify_error(restate.Error.new(500, "the handler started an action and never waited for it: it doesn't happen"))
+    }
+    s.vm.sys_write_output(match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?
+    s.vm.sys_end()?
+}
+
+// --- What the handler asks for
+
+/// What it was told at this point when it was called before.
+priv fn Session.told_before(mut s: Session) -> Option<Known> {
+    if s.at >= s.told.len() { return .None }
+    s.at += 1
+    .Some(s.told[s.at - 1].clone())
+}
+
+/// It is told this, and will be again.
+priv fn Session.tell(mut s: Session, new: Known) {
+    s.told.push(new.clone())
+    s.at += 1
+}
+
+/// Whether it didn't care that it was interrupted.
+priv fn Session.is_left(s: Session) -> bool { s.waits.is_some() || s.is_over() }
+
 /// The SplitMix64 generator: enough for ids and sampling, and nothing secret.
 @overflow(wrap)
 priv fn splitmix(mut seed: u64) -> u64 {
@@ -91,10 +216,19 @@ priv fn splitmix(mut seed: u64) -> u64 {
     y ^ (y >> 31)
 }
 
-priv fn Session.issue(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
-    let issued: Issued = s.write(command)?
+priv fn Session.issue(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { Stop } {
+    if s.told_before() is .Some(told) {
+        if told is .Made(before, issued) && before == command { return issued.clone() }
+        s.vm.notify_error(restate.Error.new(restate.JOURNAL_MISMATCH, "the handler isn't deterministic: when it was called again it did `$command` instead of what it did before"))
+        fail .Interrupted
+    }
+    if s.is_left() { fail .Interrupted }
+    let made = try s.write(command)
+    // Restate was told.
+    let .Ok(issued) = made else { fail .Interrupted }
     if is_steady(command) { s.steady.push(issued.slot) }
     if command is .Call { .. } { s.calls.push(issued.slot) }
+    s.tell(.Made(command.clone(), issued.clone()))
     issued
 }
 
@@ -148,66 +282,82 @@ priv fn Session.start_run(mut s: Session, name: str, move what: ToPerform) -> Is
     Issued { slot }
 }
 
-priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { restate.Wire, std.sys.Clock } fails { Stop } {
+    let answer: Result<u64, Failure> = if s.told_before() is .Some(told) {
+        if told is .First(before) { before.clone() } else { fail .Interrupted }
+    } else {
+        if s.is_left() { fail .Interrupted }
+        s.forgotten = s.forgotten.filter { slot => !slots.contains(slot) }
+        let .Some(now) = s.look_for(slots) else { fail .Interrupted }
+        s.tell(.First(now.clone()))
+        now
+    }
+    match answer { .Ok(i) => i, .Err(failure) => fail .Failed(failure.clone()) }
+}
+
+/// Which of them is there first, or that the invocation was cancelled. `.None` when none is: it waits, or Restate was told
+/// that the attempt is over.
+priv fn Session.look_for(mut s: Session, slots: Vec<Slot>) -> Option<Result<u64, Failure>> needs { restate.Wire, std.sys.Clock } {
     let any: restate.UnresolvedFuture = restate.UnresolvedFuture.first_completed(slots.map { slot => .Single(restate.NotificationHandle { raw: slot.raw }) })
-    s.forgotten = s.forgotten.filter { slot => !slots.contains(slot) }
     let is_steady: bool = slots.all { slot => s.steady.contains(slot) }
     loop {
         if s.is_cancelled && !is_steady {
             s.is_cancelled = false
-            fail .Failed(CANCELLED.clone())
+            return .Some(.Err(CANCELLED.clone()))
         }
         let told = try s.vm.do_await(any)
         match told {
             .Ok(.AnyCompleted) => for i in 0..slots.len() {
-                if s.vm.is_completed(restate.NotificationHandle { raw: slots[i].raw }) { return i }
+                if s.vm.is_completed(restate.NotificationHandle { raw: slots[i].raw }) { return .Some(.Ok(i)) }
             },
-            .Ok(.ExecuteRun(run)) => { let proposed = try s.perform(Slot { raw: run.raw }); if proposed is .Err(_) { fail .Interrupted } },
+            .Ok(.ExecuteRun(run)) => if s.to_perform.get_cloned(Slot { raw: run.raw }) is .Some(.ReadTime) {
+                let _told = try s.vm.propose_run_completion(run, .Success(std.bytes.of_str("${now_ms()}")))
+            } else { s.wanted.push(Slot { raw: run.raw }) },
             .Ok(.CancelSignalReceived) => s.is_cancelled = true,
+            .Ok(.WaitingExternalProgress { .. }) => {
+                s.waits = .Some(slots.clone())
+                s.start_tries(s.wanted.filter { slot => slots.contains(slot) })
+                return .None
+            },
             // Suspended, or failed: the runtime was told.
-            .Err(_) | .Ok(_) => fail .Interrupted,
+            .Err(_) | .Ok(_) => return .None,
         }
     }
 }
 
-/// Performs what was started: the action that Restate waits for, and at the same time all others that were started and
-/// have no result yet. Then it proposes the results.
-priv fn Session.perform(mut s: Session, asked: Slot) needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } fails { restate.Error } {
-    if s.to_perform.get_cloned(asked) is .Some(.ReadTime) {
-        let _ = s.to_perform.remove(asked)
-        return s.vm.propose_run_completion(restate.NotificationHandle { raw: asked.raw }, .Success(std.bytes.of_str("${now_ms()}")))?
+/// Has the actions performed that the handler waits for, and at the same time all others that were started and have no
+/// result yet. One with a limit is alone: Restate counts the failed attempts since the last result, so a result of
+/// another one would have it start again.
+priv fn Session.start_tries(mut s: Session, wanted: Vec<Slot>) {
+    if wanted.is_empty() || s.tries.going_on.any({ one => one.retry is .AtMost(_) }) { return }
+    let has_company: bool = wanted.any { slot => s.to_perform.get_cloned(slot) is .Some(.Action { retry, .. }) && !(retry is .AtMost(_)) }
+    if !has_company {
+        if s.tries.going_on.is_empty() { s.start_try(wanted[0]) }
+        return
     }
-    let tries: Vec<Try> = s.together_with(asked)
-    let results: Vec<restate.RunExitResult> = std.tasks.run_workers<restate.RunExitResult>(tries.len()) { i => tries[i].result() }
-    // The first that is to be tried again ends the attempt, so what worked has to be known before.
-    for is_retried in [false, true] {
-        for i in 0..tries.len() {
-            let fails: bool = results[i] is .RetryableFailure { .. }
-            if fails != is_retried { continue }
-            s.vm.propose_run_completion(restate.NotificationHandle { raw: tries[i].slot.raw }, results[i].clone(), tries[i].policy())?
-        }
+    for (slot, what) in s.to_perform.entries_cloned() {
+        // Its result may be in the journal already, and the handler not have come to it.
+        if what is .Action { retry, .. } && !(retry is .AtMost(_)) && s.vm.is_open_run(restate.NotificationHandle { raw: slot.raw }) { s.start_try(slot) }
     }
 }
+
+priv fn Session.start_try(mut s: Session, slot: Slot) {
+    s.wanted = s.wanted.filter { other => other != slot }
+    if s.to_perform.remove(slot) is .Some(.Action { name, input, retry }) {
+        let one = Try { slot, name: name.clone(), input: input.clone(), retry, once: "${(s.invocation ?? Invocation {}).id}/${slot.raw}" }
+        s.tries.next.push(one.clone())
+        s.tries.going_on.push(one)
+    }
+}
+
+/// The actions to perform now, for whoever serves. Their results go to `Session.came`.
+fn Session.take_tries(mut s: Session) -> Vec<Try> { std.mem.take(mut s.tries.next) }
 
 /// One try of an action.
-priv struct Try { priv slot: Slot, priv name: str, priv input: str, priv retry: Retry, priv once: str }
+struct Try { priv slot: Slot, priv name: str, priv input: str, priv retry: Retry = .UntilRefused, priv once: str }
 
-/// All that can be tried at the same time as `asked`, by their slots. One with a limit is alone: Restate counts
-/// the failed attempts since the last result, so a result of another one would have it start again.
-priv fn Session.together_with(mut s: Session, asked: Slot) -> Vec<Try> {
-    let tries: Vec<Try> = []
-    for (slot, what) in s.to_perform.entries_cloned() {
-        let .Action { name, input, retry } = what else { continue }
-        if slot != asked && (retry is .AtMost(_) || s.to_perform.get_cloned(asked) is .Some(.Action { retry: .AtMost(_), .. })) { continue }
-        // Its result may be in the journal already, and the handler not have come to it.
-        if !s.vm.is_open_run(restate.NotificationHandle { raw: slot.raw }) { continue }
-        tries.push(Try { slot, name: name.clone(), input: input.clone(), retry, once: "${s.invocation.id}/${slot.raw}" })
-    }
-    for one in tries { let _ = s.to_perform.remove(one.slot) }
-    tries
-}
-
-priv fn Try.result(one: Try) -> restate.RunExitResult needs { Actions, std.sys.Clock } {
+/// Performs it.
+fn Try.result(one: Try) -> restate.RunExitResult needs { Actions, std.sys.Clock } {
     let started: u64 = std.sys.Clock.now()
     let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone() }
     let tried = try Actions.perform(mut call)
@@ -236,17 +386,30 @@ priv fn failed_once(started: u64, why: str) -> restate.RunExitResult needs { std
 }
 
 priv fn Session.take(mut s: Session, slot: Slot) -> Option<str> needs { restate.Wire } fails { Stop } {
+    let came: Result<Option<str>, Failure> = if s.told_before() is .Some(told) {
+        if told is .Came(before) { before.clone() } else { fail .Interrupted }
+    } else {
+        if s.is_left() { fail .Interrupted }
+        let now: Option<Result<Option<str>, Failure>> = s.take_new(slot)
+        let .Some(came) = now else { fail .Interrupted }
+        s.tell(.Came(came.clone()))
+        came
+    }
+    match came { .Ok(value) => value.clone(), .Err(failure) => fail .Failed(failure.clone()) }
+}
+
+priv fn Session.take_new(mut s: Session, slot: Slot) -> Option<Result<Option<str>, Failure>> needs { restate.Wire } {
     let taken = try s.vm.take_notification(restate.NotificationHandle { raw: slot.raw })
     match taken {
-        .Ok(.Some(.Success(bytes))) => .Some(std.text.from_utf8_lossy(bytes.view_of())),
+        .Ok(.Some(.Success(bytes))) => .Some(.Ok(.Some(std.text.from_utf8_lossy(bytes.view_of())))),
         .Ok(.Some(.Failure(failure))) => {
             // A call it was passed on to: so the handler hears of it.
             let why = Failure { message: failure.message.clone(), code: failure.code }
             if s.calls.contains(slot) && why.is_cancellation() { s.is_cancelled = false }
-            fail .Failed(why)
+            .Some(.Err(why))
         },
-        .Ok(.Some(_)) => .None,
-        .Ok(.None) | .Err(_) => fail .Interrupted,
+        .Ok(.Some(_)) => .Some(.Ok(.None)),
+        .Ok(.None) | .Err(_) => .None,
     }
 }
 

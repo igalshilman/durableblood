@@ -1,4 +1,4 @@
-/// Who may ask, over HTTP/1.1 and HTTP/2.
+/// Who may ask.
 namespace durable;
 
 priv const SAY: Handler<Nothing, str> = Handler { service: "Echo", name: "say" }
@@ -54,31 +54,19 @@ priv fn all_asked() -> Vec<Knock> needs { std.sys.Clock } {
     ]
 }
 
-test "with a key, over HTTP/1.1" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+test "with a key, only who has the other one may ask" {
+    provide { std.sys.Clock.Test, Idle, Output, Journal.Live, Actor.Live, Guarded.Handlers } {
         for asked in all_asked() {
-            let request: http.TestReq = http.TestReq.new(if asked.path.starts_with("/invoke") { .Post } else { .Get }, asked.path).header(restate.SCHEME_HEADER, asked.signature.scheme).header(restate.TOKEN_HEADER, asked.signature.token)
-            let answer: http.TestRes = provide { Endpoint(keys_of(.Some(KEY))?) } { http.call_req(request) }
-            assert "${asked.path} ${answer.status}" == "${asked.path} ${asked.status}"
-        }
-    }
-}
-
-test "with a key, over HTTP/2" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
-        for asked in all_asked() {
-            let (opened, head): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
-            let exchange: Exchange = opened
-            let later: Reply = exchange.hear([], true)
-            let said: Response = head.head ?? later.head ?? Response { status: 0 }
-            assert "${asked.path} ${said.status}" == "${asked.path} ${asked.status}"
-            if asked.status == 401 { assert head.is_last && later.body.is_empty() && !later.is_last }
+            let (exchange, reply): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
+            assert reply.head is .Some(said) && "${asked.path} ${said.status}" == "${asked.path} ${asked.status}"
+            // And nothing more is heard.
+            assert reply.is_last && exchange is .Over
         }
     }
 }
 
 test "without a key, anybody may ask" {
-    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
         for asked in all_asked() { assert refusal([], asked.path, asked.signature) is .None }
     }
 }

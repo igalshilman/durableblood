@@ -1,4 +1,4 @@
-/// What must always be true of the service. `make test` runs it in milliseconds, without a server.
+/// What must always be true of the service. `make try` runs it in milliseconds, without a server.
 namespace app;
 
 /// The real handlers, in a made-up world: each action may return anything or fail, and the service may crash at any point.

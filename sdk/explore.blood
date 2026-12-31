@@ -405,7 +405,7 @@ fn Story.has_turn(story: Story, at: u64) -> bool {
 
 /// An invocation is cancelled. Its calls will be too, but they go on until they hear of it.
 fn Story.cancel(mut story: Story, at: u64) {
-    story.tell(if story.calls[at].id == EXPLORED { "world: the invocation is cancelled" } else { "world: ${story.calls[at].who} is cancelled" })
+    story.tell("world: ${if story.calls[at].id == EXPLORED { "the invocation" } else { story.calls[at].who.clone() }} is cancelled${story.overtaken(at)}")
     if story.calls[at].status is .Queued | .Coming | .Later {
         story.end(at, .Err(CANCELLED.clone()))
         return
@@ -418,6 +418,12 @@ fn Story.cancel(mut story: Story, at: u64) {
             if !(story.calls[called].status is .Over(_)) { story.calls[called].is_cancel_coming = true }
         } else { story.calls[at].entries[i].is_cancelled = true }
     }
+}
+
+/// What the results are of that are still on their way, for people.
+priv fn Story.overtaken(story: Story, at: u64) -> str {
+    let late: Vec<str> = [entry.command.as_step() ?? "" for entry in story.calls[at].entries if entry.under_way.is_some()]
+    if late.is_empty() { "" } else { ", before the result of ${std.text.join(late, " and ")} is stored" }
 }
 
 /// The story with each of the timers that can be over next.
@@ -455,11 +461,11 @@ fn Story.end_timer(mut story: Story, timer: Timer) {
     if story.calls[at].status is .Later {
         story.calls[at].status = .Coming
         story.tell("world: it is ${story.now} ms, and time for ${story.calls[at].who}")
-    } else { story.settle(at, timer.slot.raw.to_u64(), .Ok(.None), "world: it is ${story.now} ms, ${story.calls[at].entries[timer.slot.raw.to_u64()].command} is over") }
+    } else { story.settle(at, timer.slot.raw.to_u64(), .Ok(.None), "world: it is ${story.now} ms, ${story.calls[at].entries[timer.slot.raw.to_u64()].command} is over${story.overtaken(at)}") }
 }
 
 /// The story with each of the results that can come next, to a handler that waits for `slots`. No action is performed
-/// before the handler waits for one. Then all that were started are, at the same time: see `Session.perform`.
+/// before the handler waits for one. Then all that were started are, at the same time: see `Session.start_tries`.
 fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let ran: Call = story.calls[at].clone()
     // Restate stores their results one after the other, and the handler may go on after the first.
@@ -516,6 +522,10 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
     }
     // They are performed in the order they were started, but any that the handler waits for may be ahead of the others. Another
     // one is there early.
+    let can_come_late: bool = ran.target.kind != .Actor && slots.any { slot => {
+        let command: Command = ran.entries[slot.raw.to_u64()].command
+        !(command is .Run { .. }) || story.spent.cancellations < bounds.cancellations && !is_steady(command)
+    } }
     for i in to_perform {
         let ahead: Story = story.clone()
         if i != to_perform[0] {
@@ -525,7 +535,7 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
                 ahead.spent.early += 1
             }
         }
-        ahead.try_action(at, i, to_perform.len() == 1, under_way.is_empty(), bounds, mut next)?
+        ahead.try_action(at, i, to_perform.len() == 1 && !can_come_late, under_way.is_empty(), bounds, mut next)?
     }
     if under_way.is_empty() { return }
     // Either a result is stored before the next one is performed, or none before all are. What is between would only make more stories.
@@ -565,8 +575,8 @@ fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<st
     story.tell_of(at, told, event)
 }
 
-/// Tries an action. `is_last` of those to perform, and `is_first`: the result of none is under way. If it is both, its own
-/// is stored at once.
+/// Tries an action. `is_last`: nothing else is performed before its result is stored, nor happens. `is_first`: the result of
+/// none is under way. If it is both, its own is stored at once.
 priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let entry: Entry = story.calls[at].entries[i].clone()
     let .Run { action, input, retry, once } = entry.command.clone() else { return }

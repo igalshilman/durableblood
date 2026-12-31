@@ -1,63 +1,20 @@
-/// The endpoint Restate talks to, as a function from a request to its response. A request holds all
-/// the runtime knows of the invocation, and the response all that the handler did next: when it has to
-/// wait, the attempt ends, and Restate asks again once there is more.
+/// What the endpoint says to who asks for something other than an invocation.
 namespace durable;
 
-pub struct Request { pub path: str, pub content_type: str = "", pub body: Vec<u8> = [] }
+struct Request { priv path: str, priv content_type: str = "" }
 
-pub struct Response { pub status: u16 = 200, pub content_type: str = "text/plain", pub body: Vec<u8> = [] }
+struct Response { priv status: u16 = 200, priv content_type: str = "text/plain", priv body: Vec<u8> = [] }
 
-pub fn respond(request: Request) -> Response needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
+/// `.None` for an invocation of a handler that is served.
+fn answer_to(request: Request) -> Option<Response> needs { Handlers } {
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
-    if parts == ["health"] { return Response {} }
+    if parts == ["health"] { return .Some(Response {}) }
     if parts == ["discover"] {
         let all: Vec<Served> = served()
-        return Response { content_type: "application/vnd.restate.endpointmanifest.${if has_actors(all) { "v6" } else { "v1" }}+json", body: std.bytes.of_str(manifest(all)) }
+        return .Some(Response { content_type: "application/vnd.restate.endpointmanifest.${if has_actors(all) { "v6" } else { "v1" }}+json", body: std.bytes.of_str(manifest(all)) })
     }
-    if parts.len() != 3 || parts[0] != "invoke" { return not_found(request.path) }
-    if !served().any({ one => one.service == parts[1] && one.name == parts[2] }) { return not_found(request.path) }
-    let made = try restate.CoreVm.new(.Some(request.content_type.clone()))
-    match move made {
-        .Err(error) => Response { status: error.code, body: std.bytes.of_str(error.message) },
-        .Ok(vm) => invoke(vm, Target { service: parts[1].clone(), handler: parts[2].clone() }, request.body),
-    }
-}
-
-priv fn not_found(path: str) -> Response { Response { status: 404, body: std.bytes.of_str("nothing is served at $path") } }
-
-/// Runs an attempt as far as it goes.
-priv fn invoke(move vm: restate.CoreVm, target: Target, body: Vec<u8>) -> Response needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
-    let machine: restate.CoreVm = vm
-    let content_type: str = machine.response_head().headers[0].value.clone()
-    let _ = machine.notify_input(body.view_of())
-    machine.notify_input_closed()
-    let read = try machine.sys_input()
-    if read is .Ok(input) {
-        let call = Serving { target: target.clone(), input: std.text.from_utf8_lossy(input.input.view_of()) }
-        Connection.open(Session { vm: machine, invocation: Invocation { id: input.invocation_id.clone(), key: input.key.clone() }, random: input.random_seed })
-        let served = try Handlers.serve(mut call)
-        if Connection.close() is .Some(session) {
-            let last: Session = session.clone()
-            // A failure to write the end is in the output already.
-            let _ended = try end(mut last, served, call.output)
-        }
-    }
-    Response { content_type, body: restate.Wire.Reader.take() }
-}
-
-/// Writes how the handler ended.
-priv fn end(mut s: Session, served: Result<(), Stop>, output: Option<Result<str, Failure>>) needs { restate.Wire } fails { restate.Error } {
-    if s.vm.state() == .Closed { return }
-    let result: Result<str, Failure> = match served {
-        .Err(.Failed(failure)) => .Err(failure.clone()),
-        .Err(.Interrupted) => return s.vm.notify_error(restate.Error.new(500, "the handler failed with .Interrupted by itself")),
-        .Ok(_) => output ?? .Err(Failure { message: "the handler gave no result" }),
-    }
-    if result is .Ok(_) && !s.forgotten.is_empty() {
-        return s.vm.notify_error(restate.Error.new(500, "the handler started an action and never waited for it: it doesn't happen"))
-    }
-    s.vm.sys_write_output(match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?
-    s.vm.sys_end()?
+    if parts.len() == 3 && parts[0] == "invoke" && served().any({ one => one.service == parts[1] && one.name == parts[2] }) { return .None }
+    .Some(Response { status: 404, body: std.bytes.of_str("nothing is served at ${request.path}") })
 }
 
 /// All handlers there are: `call.on` notes them on its way to the one that is called.
@@ -89,8 +46,7 @@ priv fn manifest(handlers: Vec<Served>) -> str {
         let ty: str = if is_workflow { "WORKFLOW" } else if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
         services.push("{\"name\":${std.json.encode(name)},\"ty\":\"$ty\",\"handlers\":[${std.text.join(of_it, ",")}]}")
     }
-    // An actor hears of an answer while its attempt goes on, and for that Restate has to be able to go on too.
-    let speaks: str = if has_actors(handlers) { "\"protocolMode\":\"BIDI_STREAM\",\"explicitRecoveryProtocol\":{\"minVersion\":1,\"maxVersion\":1}," } else { "\"protocolMode\":\"REQUEST_RESPONSE\"," }
+    let actors: str = if has_actors(handlers) { "\"explicitRecoveryProtocol\":{\"minVersion\":1,\"maxVersion\":1}," } else { "" }
     let versions: str = if handlers.all({ one => one.kind.is_of_actor() }) { "" } else { "\"minProtocolVersion\":${restate.VERSIONS[0].number()},\"maxProtocolVersion\":${restate.VERSIONS[restate.VERSIONS.len() - 1].number()}," }
-    "{$speaks$versions\"services\":[${std.text.join(services, ",")}]}"
+    "{\"protocolMode\":\"BIDI_STREAM\",$actors$versions\"services\":[${std.text.join(services, ",")}]}"
 }

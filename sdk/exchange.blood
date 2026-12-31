@@ -1,0 +1,82 @@
+/// One request of Restate and its response, which go on side by side: whatever comes is a step, and gives back what to send
+/// and which actions to perform. Nothing here touches the network or a thread, so the tests take the same steps.
+namespace durable;
+
+/// What became of a request.
+enum Exchange {
+    Handler(Session)
+    Actor(Acting)
+    /// All was said.
+    Over
+}
+
+struct Reply {
+    priv head: Option<Response> = .None,
+    priv body: Vec<u8> = [],
+    priv is_last: bool = false,
+    /// To perform, at the same time. The results go to `Exchange.came`.
+    priv tries: Vec<Try> = [],
+}
+
+/// Somebody asks for something, and may or may not.
+fn admit(keys: Vec<restate.IdentityKey>, request: Request, signature: restate.Signature) -> (Exchange, Reply) needs { Handlers, std.sys.Clock } {
+    if refusal(keys, request.path, signature) is .Some(refused) { all_said(refused) } else { open_exchange(request) }
+}
+
+/// Somebody who may asks for something. For an invocation Restate is told at once that its handler is there.
+fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
+    if answer_to(request) is .Some(answer) { return all_said(answer) }
+    let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
+    let target = Target { service: parts[1].clone(), handler: parts[2].clone() }
+    if served().any({ one => one.kind.is_of_actor() && one.service == target.service && one.name == target.handler }) {
+        let made = try restate.recovery.RecoveryVm.new(.Some(request.content_type.clone()))
+        match move made {
+            .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
+            .Ok(vm) => {
+                let head = Response { content_type: vm.response_head().headers[0].value.clone() }
+                (.Actor(Acting { vm, target }), Reply { head: .Some(head) })
+            },
+        }
+    } else {
+        let made = try restate.CoreVm.new(.Some(request.content_type.clone()))
+        match move made {
+            .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
+            .Ok(vm) => {
+                let head = Response { content_type: vm.response_head().headers[0].value.clone() }
+                (.Handler(Session { vm, target }), Reply { head: .Some(head) })
+            },
+        }
+    }
+}
+
+priv fn all_said(answer: Response) -> (Exchange, Reply) { (.Over, Reply { body: answer.body.clone(), head: .Some(answer.clone()), is_last: true }) }
+
+/// The next part of the request came.
+fn Exchange.hear(move exchange: Exchange, said: [u8], is_all: bool) -> (Exchange, Reply) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    match move exchange {
+        .Handler(session) => { let next: Session = session; next.hear(said, is_all); next.reply() },
+        .Actor(acting) => { let next: Acting = acting; next.hear(said, is_all); next.reply() },
+        .Over => (.Over, Reply {}),
+    }
+}
+
+/// An action was performed.
+fn Exchange.came(move exchange: Exchange, one: Try, result: restate.RunExitResult) -> (Exchange, Reply) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    match move exchange {
+        .Handler(session) => { let next: Session = session; next.came(one.slot, result); next.reply() },
+        .Actor(acting) => { let next: Acting = acting; next.came(one.retry, result); next.reply() },
+        .Over => (.Over, Reply {}),
+    }
+}
+
+priv fn Session.reply(move session: Session) -> (Exchange, Reply) needs { restate.Wire.Reader } {
+    let next: Session = session
+    let reply = Reply { body: restate.Wire.Reader.take(), tries: next.take_tries(), is_last: next.is_over() }
+    (if reply.is_last { .Over } else { .Handler(next) }, reply)
+}
+
+priv fn Acting.reply(move acting: Acting) -> (Exchange, Reply) needs { restate.Wire.Reader } {
+    let next: Acting = acting
+    let reply = Reply { body: restate.Wire.Reader.take(), tries: next.take_tries(), is_last: next.vm.should_close_output() }
+    (if reply.is_last { .Over } else { .Actor(next) }, reply)
+}
