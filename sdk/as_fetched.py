@@ -10,7 +10,7 @@ import os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FETCHED = ["restate", "sdk", "workspace.blood", "package.lock"]
-RELEASE = re.compile(r'url: "https://github\.com/[\w./-]+", tag: "(v[\d.]+)", path: "sdk"')
+RELEASE = re.compile(r'url: "https://github\.com/[\w./-]+", rev: "([0-9a-f]{40})", path: "sdk"')
 
 def git(repo, *command):
     # The same files are the same commit, so nothing is fetched twice.
@@ -39,12 +39,12 @@ def main(where, *command):
     repo, copy = os.path.join(where, "sdk.git"), os.path.join(where, "template")
     os.makedirs(where, exist_ok=True)
     clone(copy)
-    made, tags = commit(repo), set()
+    made, revs = commit(repo), set()
     for path in ("package.blood", "tutorial/package.blood"):
         with open(os.path.join(copy, path)) as file: text = file.read()
-        tags.add(RELEASE.search(text)[1])
+        revs.add(RELEASE.search(text)[1])
         with open(os.path.join(copy, path), "w") as file: file.write(RELEASE.sub(f'url: "file://{repo}", rev: "{made}", path: "sdk"', text))
-    if len(tags) != 1: sys.exit(f"template/ names several releases: {tags}")
+    if len(revs) != 1: sys.exit(f"template/ names several releases: {revs}")
     env = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1"}
     lock, last = os.path.join(copy, "package.lock"), os.path.join(where, "package.lock")
     if os.path.exists(last): shutil.copy(last, lock)

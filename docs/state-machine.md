@@ -62,12 +62,12 @@ repository if it isn't there.
 
 ## Releasing it
 
-`template/` depends on a tag of this repository, as anybody's service does. Packages that are fetched have their own rules, such
+`template/` depends on a commit of this repository, as anybody's service does. Packages that are fetched have their own rules, such
 as no `dbg` and no paths outside: `make template` finds what breaks them. For a new version:
 
-1. Write it in `sdk/package.blood`, and `make verify`. Commit that, tag the commit `v0.2.0`, and push both.
-2. Name the tag in `template/package.blood`, `template/tutorial/package.blood` and `README.md`, run `blood pkg lock` in `template/`, and commit
-   that. CI tests `template/` as it is, with the release.
+1. Write it in `sdk/package.blood`, `make verify`, commit, and push.
+2. Name that commit in `template/package.blood`, `template/tutorial/package.blood` and `README.md`, run `blood pkg lock` in `template/`,
+   and commit that. CI tests `template/` as it is, with the release.
 
 ## Where it differs from Rust
 

@@ -4,7 +4,6 @@ Lock {
       name: "durable"
       url: "https://github.com/igalshilman/durableblood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.0"
       commit: "6a00779d1d2c6da5e1b823879311a2376962a22c"
       hash: "blake3:d406a4e1dd7e9fd9f490d14f853f47a6e2d45713c54db3632d95251d5e7cc76c"
       path: "sdk"

@@ -73,11 +73,11 @@ make lesson N=1    # the first lesson of the tutorial
 - [`lock`](examples/lock): a lock that is given to whoever waits longest
 - [`agent`](examples/agent): a model that uses tools, and a person who approves what does harm
 
-For a project that you have already, this is the SDK alone. Blood fetches packages by Git: a tag is a release, and
+For a project that you have already, this is the SDK alone. Blood fetches packages by Git: a commit is a release, and
 `package.lock` pins what is in it. [`template/workspace.blood`](template/workspace.blood) has the grants that go with it.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", tag: "v0.1.0", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "6a00779d1d2c6da5e1b823879311a2376962a22c", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ```
 
 ## What you get
