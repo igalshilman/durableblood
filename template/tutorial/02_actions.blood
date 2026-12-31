@@ -1,11 +1,12 @@
 /// # 2. Touching the world
 ///
 /// A handler can't send a mail: a socket, a clock or a random number in it doesn't compile. It asks for an **action**,
-/// which does one thing to the world. Restate writes down the result, so a handler that crashes later goes on from there
+/// which does one thing to the world. Restate journals the result, so a handler that crashes later goes on from there
 /// and doesn't mail again.
 ///
-/// Almost. A crash after the mail, and before it is written down, and the action runs once more. No system can prevent that:
-/// what helps is `once`, which stays the same each time. Whoever sends the mails ignores a key it knows.
+/// There is one gap. If the service crashes after the mail is sent and before Restate has the result, the journal is empty and the
+/// action runs again. No system can prevent that. `once` helps: it is the same in each try, so the mail service can ignore a key it
+/// has seen.
 ///
 /// In testing: the model does this to every action. **One test explores each way it can go**, and `expect_sometimes`
 /// asks whether it got where you think it did.
@@ -35,7 +36,7 @@ test "everyone is welcome" {
         stories.expect_always("one mail, to Ann") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", text: "Welcome!" }] }
         stories.expect_always("it is there when we say so") { end => end.outcome is .Failed(_) || !end.performed(send_mail_action).is_empty() }
         // These are the stories in which something goes wrong.
-        stories.expect_sometimes("it is sent twice, as an answer got lost") { end => end.performed(send_mail_action).len() == 2 }
+        stories.expect_sometimes("it is sent twice, after a crash before the result was journaled") { end => end.performed(send_mail_action).len() == 2 }
         stories.expect_sometimes("it can't be sent") { end => end.outcome is .Failed(_) && end.performed(send_mail_action).is_empty() }
         stories.expect_sometimes("it is sent, and seems not to be") { end => end.outcome is .Failed(_) && !end.performed(send_mail_action).is_empty() }
     }

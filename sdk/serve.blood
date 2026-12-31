@@ -57,9 +57,8 @@ pub struct Performing {
     priv never: Vec<str> = [],
 }
 
-/// `perform` gets the input, and a key that is the same whenever this very action is tried again. An
-/// answer can get lost, and the action is then tried though it worked: give the key to the other side,
-/// for it to act once.
+/// `perform` gets the input, and a key that is the same whenever this very action is tried again. If the
+/// service crashes before the result is journaled, that is after it worked: give the key to the other side, for it to act once.
 pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: Action<In, Out>, perform: (In, str) -> Out fails E) fails E {
     if !is_asked(mut call, action.name) { return }
     let decoded = try std.json.decode<In>(call.input)

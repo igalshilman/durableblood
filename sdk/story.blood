@@ -41,7 +41,7 @@ struct Call {
     priv crashes: u32 = 0,
     /// The entries that came to wait, in the order their results came.
     priv settled: Vec<Slot> = [],
-    /// What it did to the world, in order: a try whose answer got lost is here too.
+    /// What it did to the world, in order: a try that was never journaled is here too.
     priv performed: Vec<Performed> = [],
     /// Its caller was cancelled, and it has yet to hear of it.
     priv is_cancel_coming: bool = false,

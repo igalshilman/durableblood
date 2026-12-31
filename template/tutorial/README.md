@@ -1,12 +1,12 @@
 # Learning `durable`
 
-Each lesson is one file, to read from top to bottom: something new in the code, something new in testing, and a change to try.
-`make lesson N=3` runs its tests, and tells what breaks and how.
+Each lesson is one file that you read from top to bottom. It adds something to the code and something to the tests, and ends with a
+change to try. `make lesson N=3` runs the tests of lesson 3 and shows what breaks.
 
 | Lesson | In the code | In testing |
 | --- | --- | --- |
 | [1. Hello](01_hello.blood) | a handler | `explore`, and a law |
-| [2. Actions](02_actions.blood) | an action, and its key `once` | lost answers and failures; `expect_sometimes` |
+| [2. Actions](02_actions.blood) | an action, and its key `once` | crashes and failures; `expect_sometimes` |
 | [3. Undoing](03_undo.blood) | catching a failure, and `ActForever` | laws instead of examples |
 | [4. Doubt](04_doubt.blood) | | `check` tests the tests |
 | [5. Protocol](05_protocol.blood) | | the order of things |
@@ -27,7 +27,7 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | | It finds | It doesn't see |
 | --- | --- | --- |
 | The compiler | a handler that touches the world, or an answer that nobody looks at | whether what it does is right |
-| `explore` | what goes wrong when an answer is lost, late or a failure, and handlers that hang, never end, or do something else in a replay | what no law speaks of |
+| `explore` | what goes wrong when a step fails, is late, or runs twice after a crash, and handlers that hang, never end, or do something else in a replay | what no law speaks of |
 | `expect_always` | a wrong end, however it came about | what was wrong on the way, and put right |
 | `expect_at_any_moment` | what is wrong for a moment, such as two at once | |
 | `expect_sometimes` | tests that never get where they should | |
@@ -38,7 +38,7 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | a test of an action, with `http.Client.Stub` | a wrong address, body or key, and a "no" that is tried again | whether the other side agrees |
 | `make try` | handlers and actions that no test gets to, and names that are taken twice | |
 
-Begin with `check` and a law or two for each handler. Add a protocol for money and the like, `beside` for what several share, and
-`cancellations: 1, dropped: 1` as soon as there is something to undo. When that takes more than a few seconds, test in parts.
+Start with `check` and a law or two for each handler. Add a protocol for things like money, `beside` for anything several callers share,
+and `cancellations: 1, dropped: 1` as soon as there is something to undo. If that takes more than a few seconds, test in parts.
 
-Then [`AGENTS.md`](../AGENTS.md) has the steps to a service of your own, and the reference.
+When you're ready to write your own service, [`AGENTS.md`](../AGENTS.md) has the steps and the reference.

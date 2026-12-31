@@ -47,8 +47,8 @@ pub struct Failure { pub message: str, pub code: u16 = 500 }
 pub enum Retry {
     /// Until it works, or fails with `.ForGood`.
     UntilRefused
-    /// Also not more than so many times. That it failed doesn't say that it did nothing: the last
-    /// answer may have got lost.
+    /// Also not more than so many times. That it failed doesn't say that it did nothing: it may have
+    /// worked, and crashed before that was journaled.
     AtMost(u32)
     /// Until it works, whatever it fails with, and a cancellation has to wait until it did: the
     /// handler can rely on it. For what undoes things.

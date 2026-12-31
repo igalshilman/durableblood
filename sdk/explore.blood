@@ -22,7 +22,7 @@ pub struct Start {
     pub state: Vec<Held> = [],
     /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
     pub beside: Vec<Beside> = [],
-    /// An action works, and its answer gets lost: it is tried again.
+    /// An action works, and the service crashes before the result is journaled: it runs again.
     pub lost_answers: u32 = 1,
     /// An action, or a call the world answers, fails for good, whatever the world says to it: but for
     /// an action that is tried `.Forever`.
@@ -547,7 +547,7 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
     let entry: Entry = story.calls[at].entries[i].clone()
     let .Run { action, input, retry, once } = entry.command.clone() else { return }
     let is_actor: bool = story.calls[at].target.kind == .Actor
-    // That it failed doesn't say that it did nothing: it may have worked before, and its answer got lost.
+    // That it failed doesn't say that it did nothing: it may have worked before, and crashed before that was journaled.
     if retry != .Forever && story.spent.failures < bounds.failures {
         let failed: Story = story.clone()
         failed.spent.failures += 1
@@ -587,7 +587,7 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
                 if !is_actor && done.spent.lost_answers < bounds.lost_answers {
                     let lost: Story = done.clone()
                     lost.spent.lost_answers += 1
-                    lost.tell("world: $action works, but its answer gets lost, and it is tried again")
+                    lost.tell("world: $action works, then the service crashes before the result is journaled, so it runs again")
                     next.push(lost)
                 }
                 done.end_action(at, i, is_alone, .Ok(.Some(answer.clone())), "world: $action gives $answer")

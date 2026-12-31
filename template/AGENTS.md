@@ -1,7 +1,14 @@
 # Writing a service with `durable`
 
-A service decides what happens, and survives whatever does: a crash, a lost answer, a person who takes a week. You write
-functions, and the laws that have to hold. `make try` explores every way it can go, in seconds, without a server.
+You write functions, and the laws that must always hold. Restate, the server, runs your functions and keeps them going:
+
+- It journals the result of each step. After a crash it runs the handler again, and the steps that are done aren't repeated.
+- It retries, queues and delivers calls between services, so you don't write retry loops or set up a message queue.
+- It keeps the state of each object and lets one request at a time change it, so you don't need locks or a database for that.
+- It holds timers and waits. A handler can wait a week, and nothing runs in the meantime.
+
+What is left to you is what your service decides, and what it undoes when a step fails for good. `make try` tests that: it tries every way
+your service can go, in seconds, without a server.
 
 | Part | Here | What it does | What it may touch |
 | --- | --- | --- | --- |
@@ -9,10 +16,10 @@ functions, and the laws that have to hold. `make try` explores every way it can 
 | **Actions** | `main.blood` | do one thing to the world each | whatever they `need` |
 | **Laws** | `app_tests.blood` | say what has to hold, however things go | a world that you make up |
 
-Handlers and actions are functions with a `@derive`, and the compiler makes the rest from their signature. The three files are a small
-service that works: an invoice that is paid, or refunded. Read them first, all of it is about 100 lines. Then replace what is in them.
+Handlers and actions are functions with a `@derive`, and the compiler generates the rest from their signature. The three files are a small
+working service: an invoice is paid or refunded. Read them first (about 100 lines in all), then replace their contents with yours.
 
-`make setup` once installs the compiler and fetches the SDK. `make try` is all you need while you work.
+Run `make setup` once to install the compiler and fetch the SDK. After that, `make try` is the only command you need while you work.
 
 ## The steps
 
@@ -24,7 +31,7 @@ service that works: an invoice that is paid, or refunded. Read them first, all o
 3. **The laws, before the handlers**, from the task as well: a protocol for each thing that has a life of its own, such
    as the money, and laws for what several do together. With `durable.Anything` all that comes from outside may be any
    small value of its type; write a world of your own only for what has to fit the input.
-4. **The handlers.** Then `make try`, again and again. It tells
+4. **The handlers.** Then run `make try` until it is quiet. It reports
    - the simplest story that breaks a law. Read it as a bug report, and decide which is wrong, the handler or the law.
      Never drop a law to get green;
    - `no law would notice: Shop/checkout leaves out: refund`: say what the refund is for, with a rule or a law;
@@ -33,17 +40,18 @@ service that works: an invoice that is paid, or refunded. Read them first, all o
    - `nobody hears leave when it comes while charge`: somebody answers while the handler does something else, and it never
      looks at that again. Listen once more, or declare it, with a comment that says why: `too_late: ["leave while charge"]`;
    - `no test gets to Shop.cancel`: a handler or an action that isn't in any story. It may be green and do nothing right;
-   - rules that are never used, functions that no bundle has, names that are taken twice, and at last what is left to tidy up.
+   - rules that are never used, functions that are in no bundle, names that are used twice, and finally style.
 5. **The bodies of the actions**, with a test of their own. `durable.post` asks a server over HTTP, and `make try` tells
    which of these no test performs.
-6. **Doubt it.** What does the task say that no law does? What if somebody cancels, or comes back, or two come at once?
-   Say in the end what you decided where the task was silent, and what no test here can tell: see below.
+6. **Look for what you missed.** Does the task say something that no law does? What if somebody cancels, or comes back, or two come at once?
+   When you are done, say what you decided where the task didn't, and what no test here can tell: see below.
 
 ## What goes wrong
 
-- **An action can run again although it worked**, when its answer got lost. Give `once` to the other side as an
-  idempotency key; `durable.post` does.
-- **It can fail for good although it worked.** Undo it all the same, by an action that is `ActForever`.
+- **An action can run again although it worked**: the service crashed before Restate had the result, so nothing was journaled. Pass
+  `once` to the other side as an idempotency key; `durable.post` does.
+- **It can fail for good although it worked**: it worked, crashed before that was journaled, and the next try was refused. So undo it even when
+  it failed, with an action that is `ActForever`.
 - **For money with a "no" as an answer, use `ActForever` and an enum**, such as `Payout { Paid { id: str }, Closed }`: then it is
   always known whether it moved. Failing with `.ForGood` there is a mistake: it is tried again.
 - **A cancellation comes once**, as `.Failed(why)` with `why == durable.CANCELLED`, from the next thing the handler waits
@@ -65,7 +73,8 @@ service that works: an invoice that is paid, or refunded. Read them first, all o
 - **Actions of one handler are performed one after the other**, also with `start`. What should go on at the same time goes in
   a handler of its own, and `start` the call.
 - **A killed invocation undoes nothing**, and no test here tells.
-- **New code can't replay the journals of old code**, and no test here tells. Let invocations end on the old deployment.
+- **New code can't replay the journals of old code**, and no test here tells. Serve each version at its own address and register that:
+  Restate finishes a run on the version it started on.
 - **Whoever holds an object makes everybody else wait**: an `Exclusive` handler that runs an action nobody answers has it
   forever, as trying again has no end. Give such an action `at_most`, or pass it on with `.send`. No test here tells.
 - **Time passes while anything goes on**, not only in `sleep`: whatever is compared with `now()` may be over after the
@@ -253,7 +262,7 @@ out and each value changed, and once with answers of people that come at a bad t
 | --- | --- |
 | `end.outcome` | `.Returned(value)` or `.Failed(failure)`; a `match` needs `_ => ..` as well |
 | `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each: for "at most once", and "with this" |
-| `end.performed(ACTION)` | the inputs the world saw: again when an answer got lost, none when it failed before |
+| `end.performed(ACTION)` | the inputs the world saw: twice when it ran again after a crash, none when it failed before it did anything |
 | `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
 | `end.answers(AWAKEABLE)` | what people said, and the handler heard |
 | `end.resolved(AWAKEABLE)`, `end.rejected(AWAKEABLE)` | what handlers told whoever waits for it |

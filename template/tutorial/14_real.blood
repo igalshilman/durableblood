@@ -45,7 +45,7 @@ priv fn book() -> Charge { Charge { id: "c1", item: "book", cents: 900 } }
 test "who doesn't get it gets the money back" {
     let stories = provide { durable.Anything, Checkout.Handlers } {
         let stories = durable.explore(Checkout.pay_handler, book(), durable.Start { cancellations: 1 })
-        stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.asked(refund_card_action) == ["c1"] }
+        stories.expect_always("paid or refunded") { end => end.outcome is .Returned(_) || end.asked(refund_card_action) == ["c1"] }
         stories.expect_always("for this") { end => end.asked(charge_card_action) == [book()] }
         stories
     }

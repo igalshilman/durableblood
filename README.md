@@ -1,25 +1,46 @@
-# Restate, in Blood
+# durableblood
 
-**Test every way your service can go, in milliseconds, without any IO.** An SDK for [Restate](https://restate.dev) in
-[Blood](https://github.com/anomalyco/blood), for services that survive crashes, lost answers and people who take a week.
+Write backend services that finish what they start. [Restate](https://restate.dev) keeps them going through crashes and
+restarts, and this SDK, in [Blood](https://github.com/anomalyco/blood), tests every way they can go in milliseconds.
 
-[![A service that charges an invoice. Of the 6 ways that can go, 2 lose the money: the charge works, its answer gets lost, and then it fails or is cancelled. With a refund there are 8 ways, and in each it is paid, or the money is back.](docs/film/every_way.gif)](docs/film/every_way.mp4)
+[![Restate journals each step of a service. The service crashes, and the next run carries on after the last step. Then an invoice: there are 6 ways to charge it, and 2 lose the money, because the card was charged and the service crashed before Restate had the result. With a refund there are 8 ways, and in every one it is paid or refunded.](docs/film/every_way.gif)](docs/film/every_way.mp4)
 
-- ⚡ **[Model checking](template/tutorial/02_actions.blood) in milliseconds.** Every order of results, lost answer, failure and retry. For
-  the service below that takes 0.5 ms, and `make try` 3.5 s, with compiling.
-- 🔌 **No IO.** No server, no containers, no network, no sleeping: a [deadline in two days](template/tutorial/09_people.blood) is over at once.
-- 📐 **[Properties](template/tutorial/03_undo.blood), not examples.** Say what always has to hold. Inputs from outside are made up from their
-  types, and a failure is always the same, simplest story.
-- 🚦 **[Protocols](template/tutorial/05_protocol.blood).** Say what may happen when, such as to money: no refund before a charge.
-- 🔍 **[Tests of your tests](template/tutorial/04_doubt.blood).** Each step is left out and each value changed, to find the law you forgot: 5 ms.
-- 🏁 **[Races](template/tutorial/07_together.blood) and [cancellation](template/tutorial/11_cancel.blood)**, in every order and at every point.
-- 🔒 **[Effects](template/tutorial/02_actions.blood) in the types.** A clock, a socket or a random number in a handler doesn't compile. Nor does
-  a failure that nobody looks at.
-- 🗂 **[Services, objects](template/tutorial/06_state.blood) and [workflows](template/tutorial/15_workflow.blood)**, with state, promises, timers
-  and calls: all of them in the model.
-- 💥 **[Actors](template/tutorial/16_actors.blood)** that keep what they commit, without a journal. They crash wherever they wait, in every test.
-- 🧩 **All of it from plain functions.** One `@derive`, and there is nothing to register and no code to generate.
-- 🤖 **Made for coding agents.** One prompt to start, one page to learn, one command that says what is wrong.
+## What Restate does for you
+
+Restate is a server that sits in front of your services and keeps track of everything they do. You write ordinary functions, and it takes care of
+the rest:
+
+- **Crashes don't lose work.** Restate journals the result of each step. When a service dies, Restate runs it again,
+  and the steps that are done aren't repeated.
+- **Calls and messages arrive.** Services call each other through Restate, which retries until they get through and doesn't run the
+  same call twice. You don't need a message queue.
+- **State without a database.** Each account, cart or session keeps its own state on the server, and handles one request at
+  a time, so there is nothing to lock.
+- **Waiting is free.** A service can wait a week for a person or a timer. Nothing has to run in the meantime.
+- **You can see what is going on.** Look up any run in the UI or with SQL, down to its last step, and cancel, pause or restart it.
+- **It is one program to run.** Start it with `npx`, run it as a [cluster](https://docs.restate.dev/server/clusters),
+  or let [Restate Cloud](https://docs.restate.dev/hosting/overview) do that.
+
+The [key concepts](https://docs.restate.dev/foundations/key-concepts) explain how it works.
+
+## What this SDK adds
+
+One thing is still up to you. If a card is charged and the service crashes before Restate has the result, Restate can only try again, and
+the second try may fail. Your code has to get that right, and it is hard to test. Here it's one test:
+
+- **Every way it can go, tried in milliseconds.** The tests run your handlers on a [model of Restate](template/tutorial/02_actions.blood)
+  that tries every crash, retry, failure, [race](template/tutorial/07_together.blood) and [cancellation](template/tutorial/11_cancel.blood).
+  The service below takes 0.5 ms.
+- **No server, network or waiting.** A [two-day deadline](template/tutorial/09_people.blood) passes at once.
+- **You say what must always be true.** Write [rules](template/tutorial/03_undo.blood) such as "paid or refunded", or the
+  [order](template/tutorial/05_protocol.blood) things have to happen in. If one breaks, you get the shortest story of how.
+- **Your tests get tested too.** `check` [removes each step and changes each value](template/tutorial/04_doubt.blood), and tells you
+  which of those your tests wouldn't notice.
+- **The compiler catches the rest.** A handler that reads the clock or opens a socket doesn't compile, because it would do something else when Restate runs
+  it again. Neither does a failure you forgot to handle.
+- **Services, [objects](template/tutorial/06_state.blood), [workflows](template/tutorial/15_workflow.blood) and
+  [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`.
+- **Made for coding agents.** There is one guide to read and one command, `make try`, that says what is wrong.
 
 ## Start here
 
@@ -32,29 +53,29 @@ Or do it yourself:
 
 ```
 npx degit igalshilman/durableblood/template my-service && cd my-service
-make setup         # the compiler, Blood 0.0.20, and the SDK
-make try           # what is wrong with it: nothing, to begin with
+make setup         # installs the compiler, Blood 0.0.20, and the SDK
+make try           # tests everything, without a server
 make lesson N=1    # the first lesson of the tutorial
 ```
 
-**[The template](template)** is all it takes: a small service that works, with its tests, and in one place
+To see it on a real server, run `make restate`, `make serve` and `make register`, each in its own terminal except the last. Then open the UI
+at `localhost:9070`.
 
-- **[the guide](template/AGENTS.md)**: the steps, the reference, what the compiler's errors mean, and how to run it;
-- **[the tutorial](template/tutorial)**: sixteen lessons, one file each, from hello world to HTTP. Each adds something to the
-  code and a way to test it, and has a mistake to try.
+[The template](template) is a small working service with its tests. It comes with a [guide](template/AGENTS.md), which has the steps, the reference and
+the compiler errors you may run into, and a [tutorial](template/tutorial) of sixteen short lessons, from hello world to HTTP.
 
-**[Examples](examples)** are complete services, with their tests:
+The [examples](examples) are complete services:
 
-- [`transfer`](examples/transfer): money moves between accounts, or stays where it was
-- [`shop`](examples/shop): stock that never goes negative, payments over HTTP, a person who approves
-- [`escrow`](examples/escrow): money that is held until people decide, with deadlines and refunds
-- [`signup`](examples/signup): a link in a mail, and reminders for days
-- [`lock`](examples/lock): a lock that is given to whoever waits longest
-- [`wallet`](examples/wallet): money and orders as actors, without a journal
-- [`agent`](examples/agent): a model that uses tools, and a person who approves what does harm
+- [`transfer`](examples/transfer) moves money between accounts
+- [`shop`](examples/shop) has stock that never goes negative, payments over HTTP, and a person who approves large orders
+- [`escrow`](examples/escrow) holds money until people decide, with deadlines and refunds
+- [`signup`](examples/signup) mails a link and sends reminders for days
+- [`lock`](examples/lock) gives a lock to whoever has waited longest
+- [`wallet`](examples/wallet) keeps money and orders in actors
+- [`agent`](examples/agent) lets a model use tools, and asks a person before it does anything harmful
 
-For a project that you have already, this is the SDK alone. Blood fetches packages by Git: a commit is a release, and
-`package.lock` pins what is in it. [`template/workspace.blood`](template/workspace.blood) has the grants that go with it.
+To use the SDK in a project you already have, add this dependency. A commit is a release, and `package.lock` pins its contents.
+[`template/workspace.blood`](template/workspace.blood) shows the permissions it needs.
 
 ```blood
 Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "36c41af026ee205abd9057b26a5e9942187dbc9d", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
@@ -76,40 +97,46 @@ pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durabl
     }
 }
 
-test "whoever doesn't get it has the money back" {
+test "nobody pays for nothing" {
     provide { durable.Anything, Invoice.Handlers } {
         durable.check(Invoice.pay_handler, order, durable.Start { cancellations: 1 }) { mut stories =>
-            stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.performed(charge_action).is_empty() || end.performed(refund_action).contains(order.id) }
-            stories.expect_always("they pay for this") { end => end.asked(charge_action) == [order.clone()] }
-            stories.expect_always("and have the payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
+            stories.expect_always("paid or refunded") { end => end.outcome is .Returned(_) || end.performed(charge_action).is_empty() || end.performed(refund_action).contains(order.id) }
+            stories.expect_always("the right amount is charged") { end => end.asked(charge_action) == [order.clone()] }
+            stories.expect_always("and the caller gets that payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
         }
     }
 }
 ```
 
-Leave out the refund, as a charge that failed took nothing, and the test tells the simplest story in which it did:
+The refund looks unnecessary: if the charge failed, no money was taken. Remove it, and the test shows you how that goes wrong:
 
 ```
-not always: paid, or back
+not always: paid or refunded
   handler: charge({"id":"1","cents":1500})
-  world: charge works, but its answer gets lost, and it is tried again
+  world: charge works, then the service crashes before the result is journaled, so it runs again
   world: charge fails for good
   => fails: charge failed (500)
 ```
 
 ## Can you trust the model?
 
-The SDK runs on [a port of the state machine](docs/state-machine.md) that Restate's other SDKs share. The stories of the
-model are compared with what it does, in both directions, and it is compared with the original in Rust, byte by byte. The
-template, its tutorial and the examples also run on a real Restate server, and bugs that are planted in all of this have to be caught.
+The model is a second implementation of what Restate does, so it could be wrong. These checks keep it honest:
 
-What no test here sees: old journals that are replayed by new code, and invocations that are killed.
+- What the model says can happen is compared, in both directions, with the [state machine](docs/state-machine.md) that real invocations run on.
+- That state machine is a port of the one Restate's own SDKs share, and it's compared with the Rust original byte by byte.
+- The template, the tutorial and the examples also run on a real Restate server.
+- Several hundred bugs are planted in all of this, one at a time, and the tests have to catch each one.
 
-**This isn't for production.** Blood is a pre-alpha language without backward compatibility, and its cryptography is
-unaudited. It takes a Restate server that speaks protocol V7 or later, such as 1.8. Actors
-take one that knows the explicit recovery protocol, such as the image `restate:1.8.2-actors`.
+Two things no test here covers. One is an invocation that gets killed: that undoes nothing. The other is new code continuing a run
+that old code started. Restate avoids that by finishing a run on the version it started on, if you
+[deploy each version at its own address](https://docs.restate.dev/services/versioning).
+
+**Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited. The SDK handles one
+request at a time, and it doesn't check that a request really comes from Restate, so keep its port private.
+
+It works with Restate 1.8 and other servers that speak protocol V7 to V9. Actors need the image `ghcr.io/restatedev/restate:1.8.2-actors`.
 
 ## Working on the SDK
 
-[`AGENTS.md`](AGENTS.md) says how, and [`docs/state-machine.md`](docs/state-machine.md) what is where, how it is checked, and where it
-differs from Rust.
+Start with [`AGENTS.md`](AGENTS.md). [`docs/state-machine.md`](docs/state-machine.md) explains how the code is organized, how it's checked, and where it
+differs from the Rust version.

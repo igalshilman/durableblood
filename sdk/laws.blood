@@ -48,7 +48,7 @@ pub fn Performing.rejects<T>(mut call: Performing, _awakeable: Awakeable<T>, id:
 // --- Asking about an ending, or a moment
 
 /// The inputs an action was performed with, in order for each invocation. More than once for the same
-/// is what happens when an answer gets lost.
+/// is what happens in a crash before a result is journaled.
 pub fn Ending.performed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>) -> Vec<In> {
     let found: Vec<In> = []
     for call in ending.story.calls {

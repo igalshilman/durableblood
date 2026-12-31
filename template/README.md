@@ -1,15 +1,15 @@
 # A service that survives
 
-It decides with [Restate](https://restate.dev), in [Blood](https://github.com/anomalyco/blood), and its tests go through every
-way things can go: answers that get lost, people who don't answer, several at once.
+A small service on [Restate](https://restate.dev), written in [Blood](https://github.com/anomalyco/blood). Restate journals each step and runs the service again
+after a crash, from where it was. The tests try every way that can go, on a model, without a server.
 
-    make setup         # the compiler and the SDK
-    make try           # what is wrong with it: nothing, to begin with
+    make setup         # installs the compiler and the SDK
+    make try           # tests everything
     make lesson N=1    # the first lesson of tutorial/
 
-Break it, to see what that looks like: leave out the refund in `app.blood`, and `make try` again.
+To see what a bug looks like, take the refund out of `app.blood` and run `make try` again.
 
-- [`app.blood`](app.blood) decides, [`main.blood`](main.blood) does things to the world, and [`app_tests.blood`](app_tests.blood) says what has to hold.
-- [`AGENTS.md`](AGENTS.md) is the guide, for people and coding agents: the steps, the reference, and how to run it.
-- [`tutorial/`](tutorial/README.md) has a lesson for each idea. Your service doesn't need it: to be rid of it, delete the directory
+- [`app.blood`](app.blood) makes the decisions, [`main.blood`](main.blood) talks to the outside world, and [`app_tests.blood`](app_tests.blood) says what must always be true.
+- [`AGENTS.md`](AGENTS.md) is the guide, for people and coding agents. It has the steps, the reference, and how to run the service.
+- [`tutorial/`](tutorial/README.md) has a short lesson on each idea. Your service doesn't need it. To remove it, delete the directory
   and its name in `workspace.blood`.

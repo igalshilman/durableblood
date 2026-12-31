@@ -32,7 +32,7 @@ pub fn cancel_hotel(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdi
 pub fn Travel.book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
     try_to_book(trip) catch {
         durable.Stop.Failed(why) => {
-            // Both, whichever failed: it may be booked all the same, and only the answer got lost.
+            // Both, whichever failed: it may be booked all the same, by a run that crashed before Restate had the result.
             cancel_hotel.run(trip.id)?
             cancel_flight.run(trip.id)?
             fail .Failed(why.clone())

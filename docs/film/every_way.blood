@@ -1,9 +1,9 @@
-/// Every Way It Can Go. The stories of an invoice that is paid: 6 without the refund, of which 2 lose the money, and 8 with it.
+/// Every Way It Can Go. First what Restate does: it journals each step, and a crash resumes after the last one. Then what it can't know, in the stories of an invoice that is paid: 6 without the refund, of which 2 lose the money, and 8 with it.
 /// The trees are what `durable.explore` finds for `Invoice.pay`, with one cancellation. Stage: 960 x 540 points.
 ///
 /// A film for https://github.com/anomalyco/bloodshot (bc67988), with the fonts Inter and JetBrains Mono, as Ubuntu installs them. In a checkout
 /// of that, copy this file to `src/examples/flagship/`, then `./scripts/bloodshot render every_way every_way.mp4`. The GIF of the README:
-/// `ffmpeg -i every_way.mp4 -vf "fps=20,scale=1280:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" every_way.gif`
+/// `ffmpeg -i every_way.mp4 -vf "fps=15,scale=1200:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" every_way.gif`
 namespace bloodshot.every_way
 
 priv const NIGHT: ui.Color = ui.Color.srgb(20u8, 15u8, 17u8, 1.0)
@@ -23,15 +23,22 @@ priv const CODE_TOP: f32 = 138.0
 priv const CODE_STEP: f32 = 21.0
 
 // The cut, in milliseconds.
-priv const LAW: u64 = 1_300
-priv const GROW: u64 = 3_300
-priv const FOUND: u64 = 7_000
-priv const FIX: u64 = 10_900
+priv const CRASH: u64 = 2_900
+priv const AGAIN: u64 = 4_300
+priv const ASK: u64 = 7_600
+priv const LAW: u64 = 8_900
+priv const GROW: u64 = 10_900
+priv const FOUND: u64 = 14_600
+priv const FIX: u64 = 19_400
 priv const TYPED: u64 = 2_000
-priv const REGROW: u64 = 13_700
-priv const WHOLE: u64 = 17_300
-priv const CLOSE: u64 = 20_600
-priv const OVER: u64 = 25_600
+priv const REGROW: u64 = 22_200
+priv const WHOLE: u64 = 25_800
+priv const CLOSE: u64 = 29_100
+priv const OVER: u64 = 34_500
+
+/// On two lines: the action worked, and the service crashed before Restate had the result.
+priv const GAP: str = "charged, but"
+priv const GAP_2: str = "not journaled"
 
 /// Something that happens, after its parent. The first of a tree has none.
 priv struct Node { parent: Option<u64>, x: f32, y: f32, label: str, depth: u64, is_end: bool, is_lost: bool }
@@ -48,16 +55,16 @@ priv fn without_refund() -> Vec<Node> {
     [
         lost(start_of("charge", y + 2.2 * row)),
         step(0, 1, 610.0, y, "works"), end(1, 2, y, "paid"),
-        step(0, 1, 610.0, y + row, "fails"), end(3, 2, y + row, "not paid"),
-        step(0, 1, 610.0, y + 2.0 * row, "cancelled"), end(5, 2, y + 2.0 * row, "not paid"),
-        lost(step(0, 1, 610.0, y + 4.0 * row, "answer lost")),
+        step(0, 1, 610.0, y + row, "fails"), end(3, 2, y + row, "not charged"),
+        step(0, 1, 610.0, y + 2.0 * row, "cancelled"), end(5, 2, y + 2.0 * row, "not charged"),
+        lost(step(0, 1, 610.0, y + 4.0 * row, GAP)),
         step(7, 2, 734.0, y + 3.0 * row, "works"), end(8, 3, y + 3.0 * row, "paid"),
         lost(step(7, 2, 734.0, y + 4.0 * row, "then fails")), end(10, 3, y + 4.0 * row, "money gone"),
         lost(step(7, 2, 734.0, y + 5.0 * row, "cancelled")), end(12, 3, y + 5.0 * row, "money gone"),
     ]
 }
 
-/// And with the refund. "Twice": its answer got lost, and it was tried again.
+/// And with the refund. "Retried": a crash before it was journaled, and it ran again.
 priv fn with_refund() -> Vec<Node> {
     let row: f32 = 38.0
     let y: f32 = 142.0
@@ -65,17 +72,17 @@ priv fn with_refund() -> Vec<Node> {
         start_of("charge", y + 2.6 * row),
         step(0, 1, 582.0, y, "works"), end(1, 2, y, "paid"),
         step(0, 1, 582.0, y + 1.5 * row, "fails"),
-        step(3, 2, 782.0, y + row, "refund"), end(4, 3, y + row, "back"),
-        step(3, 2, 782.0, y + 2.0 * row, "refund, twice"), end(6, 3, y + 2.0 * row, "back"),
+        step(3, 2, 782.0, y + row, "refund"), end(4, 3, y + row, "refunded"),
+        step(3, 2, 782.0, y + 2.0 * row, "refund, retried"), end(6, 3, y + 2.0 * row, "refunded"),
         step(0, 1, 582.0, y + 3.5 * row, "cancelled"),
-        step(8, 2, 782.0, y + 3.0 * row, "refund"), end(9, 3, y + 3.0 * row, "back"),
-        step(8, 2, 782.0, y + 4.0 * row, "refund, twice"), end(11, 3, y + 4.0 * row, "back"),
-        step(0, 1, 582.0, y + 6.0 * row, "answer lost"),
+        step(8, 2, 782.0, y + 3.0 * row, "refund"), end(9, 3, y + 3.0 * row, "refunded"),
+        step(8, 2, 782.0, y + 4.0 * row, "refund, retried"), end(11, 3, y + 4.0 * row, "refunded"),
+        step(0, 1, 582.0, y + 6.0 * row, GAP),
         step(13, 2, 686.0, y + 5.0 * row, "works"), end(14, 3, y + 5.0 * row, "paid"),
         step(13, 2, 686.0, y + 6.0 * row, "then fails"),
-        step(16, 3, 782.0, y + 6.0 * row, "refund"), end(17, 4, y + 6.0 * row, "back"),
+        step(16, 3, 782.0, y + 6.0 * row, "refund"), end(17, 4, y + 6.0 * row, "refunded"),
         step(13, 2, 686.0, y + 7.0 * row, "cancelled"),
-        step(19, 3, 782.0, y + 7.0 * row, "refund"), end(20, 4, y + 7.0 * row, "back"),
+        step(19, 3, 782.0, y + 7.0 * row, "refund"), end(20, 4, y + 7.0 * row, "refunded"),
     ]
 }
 
@@ -124,9 +131,42 @@ priv fn draw_tree(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Sta
         let r: f32 = if node.is_end { 4.0 } else { 2.6 }
         let _ = bloodshot.draw_panel(mut v, "$name-dot$i", ui.Rect.new(node.x - r, node.y - r, 2.0 * r, 2.0 * r), bloodshot.PanelSpec { radius: r, fill: shown(ink, much * here) })
         // On the line that leads to it; an end stands beside its dot, and the first before it.
+        if node.label == GAP { say(mut v, mut stage, "$name-gap", GAP_2, much * here, bloodshot.TextSpec { x: tree[0].x + 24.0, y: node.y + 4.0, size_pt: 12.0, face: SANS, ink }) }
         let (x, y): (f32, f32) = if node.is_end { (node.x + 11.0, node.y - 8.5) } else if node.parent is .Some(p) { (tree[p].x + 24.0, node.y - 18.0) } else { (node.x - 48.0, node.y - 8.5) }
         say(mut v, mut stage, "$name-$i", node.label, much * here, bloodshot.TextSpec { x, y, size_pt: if node.is_end { 13.0 } else { 12.0 }, face: if node.is_end { SANS_BOLD } else { SANS }, ink })
     }
+}
+
+/// What the opening shows of a service: its steps, and what Restate has of them.
+priv const STEPS: [str; 3] = ["reserve.run(order)?", "charge.run(order)?", "ship.run(order)?"]
+priv const DONE: [str; 3] = ["reserve", "charge", "ship"]
+/// When a step is there for good.
+priv const JOURNALED: [u64; 3] = [1_100, 2_000, 5_900]
+
+priv fn draw_opening(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let much: f32 = during(t, 0, ASK)
+    if much < 0.02 { return }
+    let small = bloodshot.TextSpec { x: LEFT, y: 156.0, size_pt: 13.0, face: SANS, ink: ASH }
+    let is_down: f32 = during(t, CRASH, AGAIN)
+    say(mut v, mut stage, "own", "Your service", much, small)
+    say(mut v, mut stage, "down", "crashed", much * is_down, bloodshot.TextSpec { x: LEFT + 92.0, ink: BLOOD, ..small })
+    say(mut v, mut stage, "up", "runs again", much * after(t, AGAIN, 260), bloodshot.TextSpec { x: LEFT + 92.0, ink: BONE, ..small })
+    let _ = bloodshot.draw_panel(mut v, "journal", ui.Rect.new(520.0, 134.0, 384.0, 214.0), bloodshot.PanelSpec { radius: 14.0, fill: shown(CARD, much) })
+    say(mut v, mut stage, "theirs", "Restate's journal", much, bloodshot.TextSpec { x: 548.0, ..small })
+    for i in 0..STEPS.len {
+        let row: f32 = 200.0 + i.to_f32() * 42.0
+        let first: u64 = [400u64, 1_300, 2_200][i]
+        let second: u64 = [AGAIN + 300, AGAIN + 550, AGAIN + 900][i]
+        let runs: f32 = after(t, first, 200) * (1.0 - after(t, CRASH, 240)) + after(t, second, 200)
+        say(mut v, mut stage, "step$i", STEPS[i], much, bloodshot.TextSpec { x: LEFT, y: row, size_pt: 17.0, face: MONO, ink: bloodshot.mix_color(ASH, BONE, runs) })
+        if i < 2 { say(mut v, mut stage, "skipped$i", "from the journal", much * after(t, second + 100, 260), bloodshot.TextSpec { x: LEFT + 250.0, y: row + 3.0, size_pt: 13.0, face: SANS, ink: ASH }) }
+        let there: f32 = bloodshot.ease_at(.CubicOut, after(t, JOURNALED[i], 320))
+        if there < 0.02 { continue }
+        let _ = bloodshot.draw_panel(mut v, "entry-dot$i", ui.Rect.new(548.0, row + 7.5, 7.0, 7.0), bloodshot.PanelSpec { radius: 3.5, fill: shown(BONE, much * there) })
+        say(mut v, mut stage, "entry$i", DONE[i], much * there, bloodshot.TextSpec { x: 572.0, y: row, size_pt: 17.0, face: SANS_BOLD, ink: BONE })
+        say(mut v, mut stage, "result$i", "done, with its result", much * there, bloodshot.TextSpec { x: 672.0, y: row + 3.0, size_pt: 13.0, face: SANS, ink: ASH })
+    }
+    say(mut v, mut stage, "why", "Retries, queues, state and timers are the server's job. Your code stays plain code.", much * after(t, AGAIN + 1_200, 400), bloodshot.TextSpec { x: LEFT, y: 480.0, size_pt: 14.0, face: SANS, ink: ASH })
 }
 
 priv fn draw_code(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, much: f32) {
@@ -165,29 +205,35 @@ impl bloodshot.Painter for EveryWay {
         let ground = v.style(ui.Style { bg: .Some(NIGHT) })
         v.stack("root", ui.Box { style: ground, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
             let head = bloodshot.TextSpec { x: LEFT, y: 48.0, size_pt: 30.0, face: SANS_BOLD, ink: BONE }
-            say(mut v, mut stage, "h1", "Can this lose somebody's money?", during(t, 0, GROW), head)
-            say(mut v, mut stage, "h2", "Every way it can go: 6 stories", during(t, GROW, FOUND), head)
-            say(mut v, mut stage, "h3", "Two of them lose it", during(t, FOUND, FIX), bloodshot.TextSpec { ink: BLOOD, ..head })
-            say(mut v, mut stage, "h4", "So give it back", during(t, FIX, REGROW), head)
-            say(mut v, mut stage, "h5", "Every way it can go: 8 stories", during(t, REGROW, WHOLE), head)
-            say(mut v, mut stage, "h6", "Paid, or back. In all of them", during(t, WHOLE, CLOSE), head)
+            say(mut v, mut stage, "o1", "Restate journals every step", during(t, 0, CRASH), head)
+            say(mut v, mut stage, "o2", "Then your service crashes", during(t, CRASH, AGAIN), head)
+            say(mut v, mut stage, "o3", "It carries on from the last one", during(t, AGAIN, ASK), head)
+            draw_opening(mut v, mut stage, t)
+            say(mut v, mut stage, "h1", "But can this lose somebody's money?", during(t, ASK, GROW), head)
+            say(mut v, mut stage, "h2", "There are 6 ways this can go", during(t, GROW, FOUND), head)
+            say(mut v, mut stage, "h3", "Two of them lose the money", during(t, FOUND, FIX), bloodshot.TextSpec { ink: BLOOD, ..head })
+            say(mut v, mut stage, "h4", "So refund it", during(t, FIX, REGROW), head)
+            say(mut v, mut stage, "h5", "Now there are 8 ways", during(t, REGROW, WHOLE), head)
+            say(mut v, mut stage, "h6", "Paid or refunded, in every one", during(t, WHOLE, CLOSE), head)
 
-            let scene: f32 = 1.0 - bloodshot.smoother(after(t, CLOSE - 260, 240))
+            let scene: f32 = after(t, ASK, 260) * (1.0 - bloodshot.smoother(after(t, CLOSE - 260, 240)))
             draw_code(mut v, mut stage, t, scene)
             let law: f32 = after(t, LAW, 300) * scene
-            say(mut v, mut stage, "law-name", "What always has to hold", law, bloodshot.TextSpec { x: LEFT, y: 414.0, size_pt: 12.0, face: SANS, ink: ASH })
-            say(mut v, mut stage, "law", "expect_always(\"paid, or back\")", law, bloodshot.TextSpec { x: LEFT, y: 434.0, size_pt: CODE_PT, face: MONO, ink: bloodshot.mix_color(BONE, BLOOD, after(t, FOUND, 300) * (1.0 - after(t, FIX, 300))) })
+            say(mut v, mut stage, "law-name", "What must always hold", law, bloodshot.TextSpec { x: LEFT, y: 414.0, size_pt: 12.0, face: SANS, ink: ASH })
+            say(mut v, mut stage, "law", "expect_always(\"paid or refunded\")", law, bloodshot.TextSpec { x: LEFT, y: 434.0, size_pt: CODE_PT, face: MONO, ink: bloodshot.mix_color(BONE, BLOOD, after(t, FOUND, 300) * (1.0 - after(t, FIX, 300))) })
 
             draw_tree(mut v, mut stage, "before", film.before.view_of(), t, GROW, 1.0 - bloodshot.smoother(after(t, FIX - 260, 240)), bloodshot.smoother(after(t, FOUND, 400)))
             draw_tree(mut v, mut stage, "after", film.after.view_of(), t, REGROW, scene, 0.0)
-            say(mut v, mut stage, "io", "No server, no network, no waiting: a model, in under a millisecond", after(t, GROW + 1_800, 400) * scene, bloodshot.TextSpec { x: LEFT, y: 480.0, size_pt: 14.0, face: SANS, ink: ASH })
+            say(mut v, mut stage, "io", "All of them tried on a model, in under a millisecond, with no server or network", (during(t, GROW + 1_500, FOUND) + after(t, REGROW + 1_500, 400)) * scene, bloodshot.TextSpec { x: LEFT, y: 480.0, size_pt: 14.0, face: SANS, ink: ASH })
+
+            say(mut v, mut stage, "gap", "The card was charged, then the service crashed before Restate had the result.", during(t, FOUND + 300, FIX), bloodshot.TextSpec { x: LEFT, y: 480.0, size_pt: 14.0, face: SANS, ink: BONE })
 
             let last: f32 = during(t, CLOSE, OVER)
             let drop: f32 = bloodshot.ramp(t, bloodshot.ms(CLOSE + 100), bloodshot.ms(500))
             if last > 0.02 { let _ = bloodshot.draw_panel(mut v, "mark", ui.Rect.new(LEFT, 318.0, film.title_w * bloodshot.ease_at(.QuintOut, drop), 3.0), bloodshot.PanelSpec { fill: shown(BLOOD, last) }) }
             say(mut v, mut stage, "name", "durableblood", last, bloodshot.TextSpec { x: LEFT, y: 128.0, size_pt: 84.0, face: SANS_BOLD, ink: BONE })
-            say(mut v, mut stage, "what", "Test every way your service can go,", last, bloodshot.TextSpec { x: LEFT, y: 240.0, size_pt: 24.0, face: SANS, ink: BONE })
-            say(mut v, mut stage, "what2", "in milliseconds, without any IO", last, bloodshot.TextSpec { x: LEFT, y: 272.0, size_pt: 24.0, face: SANS, ink: BONE })
+            say(mut v, mut stage, "what", "Restate keeps your service going.", last, bloodshot.TextSpec { x: LEFT, y: 240.0, size_pt: 24.0, face: SANS, ink: BONE })
+            say(mut v, mut stage, "what2", "Test every way it can go, in milliseconds.", last, bloodshot.TextSpec { x: LEFT, y: 272.0, size_pt: 24.0, face: SANS, ink: BONE })
             say(mut v, mut stage, "get", "npx degit igalshilman/durableblood/template my-service", last * after(t, CLOSE + 500, 300), bloodshot.TextSpec { x: LEFT, y: 352.0, size_pt: 17.0, face: MONO, ink: BONE })
             say(mut v, mut stage, "for", "An SDK for Restate, in Blood", last * after(t, CLOSE + 500, 300), bloodshot.TextSpec { x: LEFT, y: 386.0, size_pt: 15.0, face: SANS, ink: ASH })
         }
@@ -202,7 +248,7 @@ priv fn build_scene() -> bloodshot.Scene<EveryWay> needs { std.sys.Fs, bloodshot
     ]
     for font in fonts { let _ = bloodshot.register_font_file(font.spec, font.slot) }
     let seq = bloodshot.Seq.new()
-    for (name, at) in [("Question", 0u64), ("Grow", GROW), ("Found", FOUND), ("Fix", FIX), ("Regrow", REGROW), ("Whole", WHOLE), ("Close", CLOSE)] {
+    for (name, at) in [("Journal", 0u64), ("Crash", CRASH), ("Again", AGAIN), ("Question", ASK), ("Grow", GROW), ("Found", FOUND), ("Fix", FIX), ("Regrow", REGROW), ("Whole", WHOLE), ("Close", CLOSE)] {
         seq.seek(bloodshot.ms(at))
         let _ = seq.beat(name)
     }
