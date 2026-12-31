@@ -50,6 +50,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
     make fast         # type check, lint, and all tests but the simulations: while you work, and before every push
     make verify       # and the simulations, if what they run changed: before you push something big
     make hooks        # has git run `make fast` by itself, when you commit
+    make fmt          # lays out the files, which `make lint` asks for: Blood has no formatter yet
     make template     # template/ alone, with the SDK fetched by Git, as whoever clones it has it
     make bench        # how fast the runtime is by itself, without a server
     make e2e          # the template, its tutorial and the examples, on a real restate-server from npm

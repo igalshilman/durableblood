@@ -44,6 +44,8 @@ jobs:
       - run: make toolchain
       - run: make verify
       - run: make e2e
+      - run: make setup
+        working-directory: template
 
   # The template as it is, with the release of the SDK that it names. Without a key that takes a public repository.
   template:

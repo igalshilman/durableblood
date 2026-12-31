@@ -5,6 +5,9 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 export PATH := $(HOME)/.blood/bin:$(PATH)
 
+# By its path: the make of a Mac looks for a command in the PATH it was started with, and not in ours.
+BLOOD := $(HOME)/.blood/bin/blood
+
 BLOOD_VERSION := $(shell sed -n 's/^ *toolchain: "\(.*\)"/\1/p' workspace.blood)
 
 # The Rust crate this is a port of. Cargo and the scripts look for it next to this repository.
@@ -30,7 +33,7 @@ SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(pa
 
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: fast bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
+.PHONY: fast fmt bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
 
 fast: lint test template
 
@@ -44,20 +47,25 @@ all: verify e2e e2e-actors differential recorded mutants
 
 # Blood's own `proto` and `verify`, as package.lock pins them. Doesn't need the network for what it has.
 deps:
-	blood pkg fetch
+	$(BLOOD) pkg fetch
 
 # A library has no entry to link: this type checks all of it, and `test` compiles it to native code.
 build: deps
-	blood check
+	$(BLOOD) check
+
+# Lays out the files in the same way everywhere, or `make lint` refuses them.
+fmt:
+	@python3 sdk/layout.py
 
 # The slices know neither the VM nor the effect of writing: only so can they be tested alone.
 # The VMs do no IO: `caps: []` would say so, but it holds for a whole workspace. Then,
 # whatever `blood lint` finds, but for what is in dependencies and generated code, and that a future doesn't copy.
 lint: build
+	@python3 sdk/layout.py --check
 	@if grep -n 'CoreVm\|Wire\|needs {' restate/core/*.blood restate/log/*.blood restate/inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(foreach part,core log inbox wire vm recovery,$(wildcard restate/$(part)/*.blood))); then echo "the VMs touch the world"; exit 1; fi
 	@python3 sdk/service_tests.py && python3 template/service.py lint
-	@out=$$(blood lint 2>&1) || failed=yes; \
+	@out=$$($(BLOOD) lint 2>&1) || failed=yes; \
 	names=$$(echo restate pulse pulse_bench durable $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
@@ -69,7 +77,7 @@ test: build
 # How fast the runtime is by itself, without Restate. Under a minute, on a machine that does nothing else.
 bench: build
 	@mkdir -p .e2e
-	@blood build pulse_bench.main -o .e2e/pulse_bench --release
+	@$(BLOOD) build pulse_bench.main -o .e2e/pulse_bench --release
 	@.e2e/pulse_bench
 
 # template/, as whoever clones it has it: alone, and with the SDK fetched by Git. The service it starts with, and the tutorial.
@@ -81,7 +89,7 @@ template:
 slow: build .blood/simulated .blood/refused
 
 .blood/simulated: $(SIMULATED)
-	blood test restate/sim/ --timeout 120
+	$(BLOOD) test restate/sim/ --timeout 120
 	@mkdir -p .blood && touch $@
 
 # What must not compile, and has to say why.
@@ -93,7 +101,7 @@ slow: build .blood/simulated .blood/refused
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
-	@for example in $(EXAMPLES); do blood build $$example.main -o .e2e/$$example --dev || exit 1; done
+	@for example in $(EXAMPLES); do $(BLOOD) build $$example.main -o .e2e/$$example --dev || exit 1; done
 	@python3 sdk/as_fetched.py .fetched blood build app.main -o ../../.e2e/app --dev
 	@python3 sdk/as_fetched.py .fetched blood build tutorial.main -o ../../.e2e/tutorial --dev
 	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
@@ -102,7 +110,7 @@ e2e: build
 e2e-actors: build
 	@mkdir -p .e2e
 	@if [ ! -s $(ACTORS_SERVER) ]; then docker run --rm --entrypoint cat ghcr.io/restatedev/restate:1.8.2-actors /usr/local/bin/restate-server > $(ACTORS_SERVER) && chmod +x $(ACTORS_SERVER); fi
-	@blood build wallet.main -o .e2e/wallet --dev
+	@$(BLOOD) build wallet.main -o .e2e/wallet --dev
 	python3 sdk/e2e/run.py .e2e $(ACTORS_SERVER) actors
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
@@ -119,8 +127,8 @@ differential: deps shared-core
 	generate="cargo run --release --locked --manifest-path differential/Cargo.toml"; \
 	$$generate --bin differential -- $(SEED) $(SCRIPTS) > restate/tests/differential.corpus; \
 	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > restate/recovery/differential.corpus; \
-	blood test 'restate.answers and writes what the Rust VM does' --timeout 120; \
-	blood test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
+	$(BLOOD) test 'restate.answers and writes what the Rust VM does' --timeout 120; \
+	$(BLOOD) test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
 
 # Whether the two rust_tests.corpus are still what the Rust crate's own tests do.
 recorded: shared-core

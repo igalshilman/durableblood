@@ -17,7 +17,6 @@ pub struct Reply {
     pub uses: Vec<Use>,
 }
 
-
 @derive(durable.Value)
 pub struct Question { pub what: Use, pub approval: str }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }

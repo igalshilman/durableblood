@@ -84,7 +84,7 @@ priv layer Tape: Wire, Wire.Reader {
 }
 
 test "an attempt speaks the version it is asked in" {
-    for version in VERSIONS { 
+    for version in VERSIONS {
         let vm = CoreVm.new(.Some(version.content_type()))?
         assert vm.response_head().headers[0].value == version.content_type()
     }

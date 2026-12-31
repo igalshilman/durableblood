@@ -1,7 +1,6 @@
 /// The pool on real threads.
 namespace pulse;
 
-
 test "each job is done once, by the crew or by a task" {
     provide { std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
         let poller: std.sys.Poller = std.sys.Poll.open()?

@@ -31,7 +31,7 @@ test "what is known locally is what is true, and nothing that could be known is 
                 let value: Option<Vec<u8>> = if t.bool() { .Some(bytes_like(t.pick(6))) } else { .None }
                 // A whole scope comes with every key that has a value.
                 let preloads: bool = t.bool() || (!partial[s] && value.is_some())
-                if preloads { 
+                if preloads {
                     let preloaded: StateChange = match value { .Some(bytes) => .Set { key: KEYS[k].clone(), value: bytes.clone() }, .None => .Clear { key: KEYS[k].clone() } }
                     state.apply(scopes[s], preloaded, MAX_LENGTH)
                 }
