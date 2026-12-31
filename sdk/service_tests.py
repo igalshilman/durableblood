@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """What `make try` tells of what `blood test` says."""
 import sys
-from service import told
+from service import told, unreached
 
 SAID = """query-v2 test scope=reaching
 invoice.it works (depth 0, Direct) native
+  pass cases=1
+sdk/explore.blood:148: durable ran: Invoice.pay, charge
+()
+
 invoice.a thing that never is (depth 0, Direct) native
   fail cases=1: blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
 "in none of 5 stories: it flies" != ""
@@ -37,3 +41,25 @@ WANTED = [
 ]
 
 if told(SAID) != WANTED: sys.exit("sdk/service.py tells " + "\n".join(told(SAID)))
+
+# What the tests of another service get to doesn't count here.
+SHOP = """query-v2 test scope=reaching
+shop.a book is sold (depth 0, Direct) native
+  pass cases=1
+sdk/explore.blood:148: durable ran: Shop.checkout, Stock.reserve, charge, ask
+sdk/serve.blood:80: durable performed: ask
+transfer.money moves (depth 0, Direct) native
+  pass cases=1
+sdk/explore.blood:148: durable ran: Stock.add, refund
+sdk/serve.blood:80: durable performed: refund
+"""
+
+UNREACHED = [
+    "examples/shop: no test gets to refund",
+    "examples/shop: no test gets to Stock.add",
+    "examples/shop: no test gets to Stock.left",
+    "examples/shop: no test looks at what charge asks the server: `charge_action.perform(..)`, with `http.Client.Stub`",
+    "examples/shop: no test looks at what refund asks the server: `refund_action.perform(..)`, with `http.Client.Stub`",
+]
+
+if sorted(unreached("shop", SHOP)) != sorted(UNREACHED): sys.exit("sdk/service.py tells " + "\n".join(unreached("shop", SHOP)))

@@ -74,6 +74,18 @@ test "an account that isn't there" {
     }
 }
 
+test "an account keeps its money when it is opened again" {
+    provide { Test } {
+        for (before, cents) in [(Option<u64>.None, 0u64), (.Some(100), 100)] {
+            let start = durable.Start { state: if before is .Some(cents) { [ANN.holding(cents)] } else { [] } }
+            let opened = durable.explore(Account.open_handler.of("ann"), durable.Nothing {}, start)
+            opened.expect_always("it is there") { end => end.outcome == .Returned(cents) && end.state(ANN) == .Some(cents) }
+            let asked = durable.explore(Account.balance_handler.of("ann"), durable.Nothing {}, start)
+            asked.expect_always("what is on it, if there is one") { end => end.state(ANN) == before && (end.outcome == .Returned(cents)) == before.is_some() }
+        }
+    }
+}
+
 test "what looks like fraud stops there" {
     provide { durable.Journal.Model, Transfer.Handlers, Fraud } {
         let stories = durable.explore(Transfer.run_handler, order("ann", "bob", 30), rich())

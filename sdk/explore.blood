@@ -143,8 +143,25 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             },
         }
     }
-    Stories<Out> { is_partial: at < moments.len() && endings.len() >= enough, endings, moments }
+    let stories = Stories<Out> { is_partial: at < moments.len() && endings.len() >= enough, endings, moments }
+    // For `make try`, which tells what no test gets to. Nobody sees it when the test passes.
+    if doubt is .None { let _ = dbg("durable ran: ${std.text.join(stories.functions(), ", ")}") }
+    stories
 }
+
+/// The handlers that ran, and the actions that were tried, by the names of their functions.
+priv fn Stories.functions<Out>(stories: Stories<Out>) -> Vec<str> {
+    let found: Vec<str> = []
+    for ending in stories.endings {
+        for call in ending.story.calls {
+            if !call.entries.is_empty() || call.status is .Over(.Ok(_)) { note_once(mut found, "${call.target.service}.${call.target.handler}") }
+            for one in call.performed { note_once(mut found, one.action) }
+        }
+    }
+    found
+}
+
+priv fn note_once(mut all: Vec<str>, one: str) { if !all.contains(one) { all.push(one.clone()) } }
 
 /// Of the handler or of the test.
 priv struct Mistake { priv why: str }

@@ -30,8 +30,10 @@ Both are functions with a `@derive`, and the compiler makes the rest from their 
      it says. When that may really be anything, such as the wording of a mail, name it: `whatever: ["send.text"]`;
    - `nobody hears leave when it comes while charge`: somebody answers while the handler does something else, and it never
      looks at that again. Listen once more, or declare it, with a comment that says why: `too_late: ["leave while charge"]`;
+   - `no test gets to Shop.cancel`: a handler or an action that isn't in any story. It may be green and do nothing right;
    - rules that are never used, functions that no bundle has, and names that are taken twice.
-5. **The bodies of the actions**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP.
+5. **The bodies of the actions**, with a test of their own (`shop` has one). `durable.post` asks a server over HTTP, and
+   `make try` tells which of these no test performs.
 6. **`make fast`**, for everything here. `blood run invoice.main` serves it at `PORT`, or 9080; then
    `restate deployments register --use-http1.1 http://localhost:9080`. That needs a server with protocol V7 to V9,
    such as 1.8.
@@ -112,6 +114,11 @@ test "who pays has it, and who doesn't has the money" {
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Let invocations end on the old deployment.
 
+- **Whoever holds an object makes everybody else wait**: an `Exclusive` handler that runs an action nobody answers has it
+  forever, as trying again has no end. Give such an action `at_most`, or pass it on with `.send`. No test here tells.
+- **Time passes while anything goes on**, not only in `sleep`: whatever is compared with `now()` may be over after the
+  next action. A cancellation doesn't interrupt `now()`.
+
 ## Long workflows
 
 Three periods with three tries each, a person and a cancellation are too many stories for one test. So:
@@ -119,6 +126,8 @@ Three periods with three tries each, a person and a cancellation are too many st
 - **Give the world a parameter**, such as the period in which the card is declined: `priv layer World(bad: u64): durable.Actions`.
   Check each, with a protocol that has the same parameter.
 - **Check the handlers of an object alone**, and answer for them in the test of who calls them: `call.on_call(HANDLER)`.
+- **For a course of events**, such as three bids in a row, write a handler in the tests that makes these calls, with
+  `@derive(durable.Service)` and its `.Serves` in the `provide` of the test.
 - **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
 - **A law sees stories that can't be**, as `check` leaves steps out: don't subtract or index in it without looking first.
 
@@ -171,9 +180,9 @@ Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `d
 | | |
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
-| `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy or broken is `.Retry`. It `needs { http.Client }` |
+| `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy (408, 409, 425, 429), broken, away or silent for 20 s is `.Retry`. For an answer without a body `Out` is `durable.Nothing`. It `needs { http.Client }` |
 | `ACTION.perform(input, once)` | in a test: performs one. `http.Client.Stub` is a server that isn't there |
-| `stories.expect_performed_by_actions()` | in a test, with the real actions: performs all that the stories ask for |
+| `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 
 ## In the world of a test
 
@@ -218,7 +227,8 @@ out and each value changed, and once with answers of people that come at a bad t
 | `end.performed(ACTION)` | the inputs the world saw: again when an answer got lost, none when it failed before |
 | `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
 | `end.answers(AWAKEABLE)`, `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what people said, what callers got, how every invocation ended: also of those `beside` |
-| `end.state(STATE.of(key))`, `end.time()`, `end.was_cancelled()`, `end.story()` | |
+| `end.state(STATE.of(key))`, `end.was_cancelled()`, `end.story()` | |
+| `end.time()` | milliseconds since the start, which is 0: only timers that are over move the clock |
 
 Prefer evidence (`performed`, `state`) to what the handler says of itself. A closure in a closure can't use what the outer one does: a law that needs a loop, or `all` with
 something from outside, goes in a function.

@@ -19,6 +19,11 @@ test "who says no means it, and who can't tell is asked again" {
         }
         http.ClientStubCtrl.on_post("/garbage", 200, "<html>")
         assert (try post<u64, str>("http://bank/garbage", 5, "once")) is .Err(.Retry(_))
+        for status in [200u16, 204] {
+            http.ClientStubCtrl.on_post("/silent$status", status, "")
+            assert (try post<u64, Nothing>("http://bank/silent$status", 5, "once")) == .Ok(Nothing {})
+            assert (try post<u64, str>("http://bank/silent$status", 5, "once")) == .Err(.Retry("http://bank/silent$status says $status, and nothing else"))
+        }
         http.ClientStubCtrl.on_error(.Post, .Exact { path: "/slow" }, .Timeout { phase: .Header })
         assert (try post<u64, str>("http://bank/slow", 5, "once")) is .Err(.Retry(_))
         // Nothing that a header can have.

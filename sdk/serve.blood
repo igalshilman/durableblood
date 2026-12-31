@@ -76,6 +76,7 @@ priv fn is_performed(name: str, key: str) -> bool needs { Actions } {
 
 /// Performs an action once, as the SDK would: to test an `Actions` layer by itself.
 pub fn Action.perform<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In, once: str = "once") -> Out needs { Actions } fails { Trouble } {
+    let _ = dbg("durable performed: ${action.name}")
     let call = Performing { name: action.name.clone(), input: std.json.encode(input), once: once.clone() }
     Actions.perform(mut call)?
     match call.output {

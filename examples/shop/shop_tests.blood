@@ -107,6 +107,8 @@ test "the stock counts right" {
                 end.state(BOOKS) == .Some(count.saturating_sub(1)) && end.outcome == .Returned(count > 0) }
             let added = durable.explore(Stock.add_handler.of("book"), 2, start)
             added.expect_always("two more") { end => end.state(BOOKS) == .Some(count.saturating_add(2)) }
+            let left = durable.explore(Stock.left_handler.of("book"), durable.Nothing {}, start)
+            left.expect_always("as many as there are") { end => end.state(BOOKS) == .Some(count) && end.outcome == .Returned(count) }
         }
     }
 }
@@ -118,6 +120,9 @@ test "the real shop has all the actions" {
         http.ClientStubCtrl.on_post("/refunds", 200, "null")
         stories.expect_performed_by_actions()
         assert (try charge_action.perform(book("1", 5))) == .Ok("payment")
+        assert (try refund_action.perform("1", "again")) is .Ok(_)
+        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[1].url.ends_with("/refunds") && sent[1].body == .Json("\"1\"") && sent[1].headers.get("idempotency-key") == .Some("again")
     }
 }
 

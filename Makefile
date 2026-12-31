@@ -70,7 +70,7 @@ lint: build
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
 
 test: build
-	blood test $(FAST) --timeout 60
+	@python3 sdk/service.py test $(FAST)
 
 # The real VM in a simulated Restate, through every order of events. It takes over 30 s, the default limit
 # of a test, on a slow machine. Blood remembers no test that has a layer with a state, so make does.
