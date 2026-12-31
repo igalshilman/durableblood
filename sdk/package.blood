@@ -1,6 +1,8 @@
 Package {
     name: "durable"
     version: "0.1.0"
+    // `fcntl`, to hand the port to the workers: see workers.blood.
+    ffi: Ffi { symbols: ["fcntl"] }
     deps: [
         Dep { name: "restate", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -37,8 +37,8 @@ def start_example(name, key=None, port=None):
     return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded)
 
 class Bank(http.server.BaseHTTPRequestHandler):
-    """Does what it is asked once for each key. It is down when somebody asks for the first time, and the answer to
-    whoever has order `lost` gets lost once it is done."""
+    """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
+    whoever has order `lost` gets lost once it is done, and an order for something slow takes a second."""
     asked, done, lock = collections.Counter(), {}, threading.Lock()
 
     def do_POST(self):
@@ -50,6 +50,7 @@ class Bank(http.server.BaseHTTPRequestHandler):
             is_lost = key not in self.done and self.path == "/charges" and what["id"] == "lost"
             self.done.setdefault(key, (self.path, what))
         if is_lost: return self.close_connection
+        if self.path == "/charges" and what.get("item") == "slow": time.sleep(1)
         self.answer(200, f"payment-{what['id']}" if self.path == "/charges" else None)
 
     def answer(self, status, says):
@@ -111,6 +112,8 @@ def id_in_log(name, pattern): return eventually(f"{pattern} in the log of {name}
 def at_once(*calls):
     with concurrent.futures.ThreadPoolExecutor(len(calls)) as pool: return list(pool.map(lambda c: call(*c), calls))
 
+def workers_of(process): return [int(id) for id in subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True).stdout.split()]
+
 def shop(process):
     def order(id, item="book", cents=1500): return {"id": id, "item": item, "cents": cents}
     expect("an object keeps its state", call("Stock/book/add", 3), (200, 3))
@@ -126,6 +129,18 @@ def shop(process):
     call("Stock/lost/add", 1)
     expect("the answer of the bank gets lost", call("Shop/checkout", order("lost", "lost")), (200, "payment-lost"))
     expect("and it is paid once", (charged("lost"), refunded("lost")), ([1500], []))
+
+    call("Stock/slow/add", 9)
+    began = time.time()
+    results = at_once(*(("Shop/checkout", order(f"s{n}", "slow")) for n in range(8)))
+    expect("eight are slow, and don't wait for each other", ([status for status, _ in results], time.time() - began < 6), ([200] * 8, True))
+    invocation = send("Shop/checkout", order("s8", "slow"))
+    eventually("the bank has the money", lambda: charged("s8"))
+    workers = workers_of(process)
+    for worker in workers: os.kill(worker, signal.SIGKILL)
+    expect("all workers crash, and the order goes through", outcome(invocation), (200, "payment-s8"))
+    expect("with others", (len(workers), len(workers_of(process)), set(workers) & set(workers_of(process))), (16, 16, set()))
+    expect("and it is paid once", charged("s8"), [1500])
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")

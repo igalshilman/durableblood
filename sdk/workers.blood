@@ -1,0 +1,92 @@
+/// Several requests at once. The process that is started opens the port, and starts copies of itself, the workers,
+/// that inherit it. A worker takes one request at a time, and while all of them are busy the others wait at the port.
+///
+/// So nothing is shared: handlers and actions are written as if they were alone, and one that crashes takes nobody
+/// else's request with it.
+namespace durable;
+
+/// Tells a worker the descriptor of the port.
+priv const WORKER: str = "DURABLE_WORKER_PORT"
+
+/// In nanoseconds: between two looks at the workers.
+priv const A_LOOK: u64 = 100_000_000
+/// How long the workers have to finish what they do when the service is stopped.
+priv const TO_FINISH: u64 = 10_000_000_000
+
+/// The system closes the port in processes that are started, but for the workers: `fcntl(fd, F_SETFD, 0)` leaves it open there, and 1 doesn't.
+pub extern service Ports { fn mark(fd: i32, command: i32, ...mark: i32) -> i32 fails { std.os.Errno } = "fcntl"; }
+/// The same on Linux and macOS.
+priv const F_SETFD: i32 = 2
+
+/// Whether the system can hand a port to other processes.
+fn has_workers() -> bool { !(std.os.target() is .Windows | .Wasm) }
+
+/// The port that this process got, if it is a worker.
+fn inherited_port() -> Option<i32> needs { std.sys.Env } {
+    let number: Option<u64> = try std.num.parse_u64(std.sys.Env.var(WORKER) ?? "")
+    if number is .Some(n) && n <= 1_000_000 { .Some(n.to_i32()) } else { .None }
+}
+
+/// Starts the workers, and another for each that ends, until somebody stops the service.
+fn oversee(port: std.os.Fd, workers: u64) needs { Ports, std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let raw: i32 = port.borrow().raw_fd()
+    hand_on(raw, true)?
+    let env: Vec<str> = [entry.clone() for entry in environment() if !entry.starts_with("$WORKER=")]
+    env.push("$WORKER=$raw")
+    let command = std.sys.Command { env: .Some(env), ..std.sys.command(std.sys.Process.self_path()?) }
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Int])?
+    defer forget(move signals)
+    let crew: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+    defer dismiss(move crew)
+    for _ in 0..workers { crew.push_linear(hire(command)?) }
+    while std.sys.Signals.wait(signals, .Some(A_LOOK))? is .None {
+        for i in 0..crew.len() {
+            let ended = try crew[i].try_wait()
+            if ended is .Ok(.None) { continue }
+            // Without room for another, the rest goes on, and it is tried again.
+            let another = try hire(command)
+            match move another { .Ok(worker) => { let old = std.mem.replace(mut crew[i], move worker); old.abort() }, .Err(_) => () }
+        }
+    }
+}
+
+/// Whether processes that this one starts have the port as well.
+fn hand_on(port: i32, does: bool) needs { Ports } fails { std.sys.IoError } {
+    let _ = Ports.mark(port, F_SETFD, if does { 0 } else { 1 }) catch { errno => fail std.sys.io_of(errno.code, "the port") }
+}
+
+fn forget(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } { let _closed = try signals.close() }
+
+priv fn environment() -> Vec<str> needs { std.sys.Env } {
+    std.sys.Env.vars_bytes().map { one => "${std.text.from_utf8_lossy(one.key.view_of())}=${std.text.from_utf8_lossy(one.value.view_of())}" }
+}
+
+/// Its input stays open for as long as this process is there: see `until_alone`.
+priv fn hire(command: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+}
+
+/// Tells all of them to stop, and waits until they did.
+priv fn dismiss(move crew: Vec<std.sys.IoChild>) needs { std.sys.Process, std.sys.Clock } {
+    for i in 0..crew.len() { let _told = try std.sys.Process.kill(crew[i].pid().to_u64(), std.sys.Signal.Term.number()) }
+    let until: u64 = std.sys.Clock.now() + TO_FINISH
+    for one in move crew {
+        let worker = one
+        let _ended = try worker.wait_within(until.saturating_sub(std.sys.Clock.now()))
+        worker.abort()
+    }
+}
+
+/// For a worker. Nobody writes to its input, which ends when the process that started it is gone. Then it goes at once:
+/// to Restate it crashed, and the port is free for whoever comes next.
+fn until_alone() needs { std.sys.Poll, std.sys.Process } {
+    let _ended = try wait_for_input()
+    std.sys.Process.exit(1)
+}
+
+priv fn wait_for_input() needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    while events.is_empty() { let _ = std.sys.Poll.wait(mut poller, mut events, .None)? }
+}

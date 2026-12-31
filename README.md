@@ -78,8 +78,10 @@ To use the SDK in a project you already have, add this dependency. A commit is a
 [`template/workspace.blood`](template/workspace.blood) shows the permissions it needs.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "340c5e3426c9a0c88dd66626f22204e9c39fbbde", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "340c5e3426c9a0c88dd66626f22204e9c39fbbde", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
+
+`allow_ffi` lets the SDK, and not your code, call one function of the system, `fcntl`. It needs that to share its port between processes.
 
 ## What it looks like
 
@@ -131,8 +133,10 @@ Two things no test here covers. One is an invocation that gets killed: that undo
 that old code started. Restate avoids that by finishing a run on the version it started on, if you
 [deploy each version at its own address](https://docs.restate.dev/services/versioning).
 
-**Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited. The SDK handles one
-request at a time.
+**Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited.
+
+A service handles 16 requests at once, each in a process of its own, so a slow action or a crash affects no other request.
+`durable.serve(9080, 64)` makes it 64. Actors are the exception: a service that has them runs in one process and performs one action at a time.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
 it checks the signature of every request, and refuses anyone else. [The guide](template/AGENTS.md#running-it) says how to get the key.

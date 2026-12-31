@@ -1,15 +1,16 @@
-/// What has to hold, however things go.
+/// What must always be true of the service. `make test` runs it in milliseconds, without a server.
 namespace app;
 
-/// The handlers as they are, and a world where every action may give anything, fail, or lose its answer.
+/// The real handlers, in a made-up world: each action may return anything or fail, and the service may crash at any point.
 priv bundle Test = { durable.Anything, Handlers }
 
 priv fn an_order() -> Order { Order { id: "1", cents: 1500 } }
 
-/// What may happen to the money, and in which order.
+/// Where the customer's money can be.
 @derive(durable.States, Copy)
 priv enum Money { Untouched, Asked, Paid, Back }
 
+/// How it gets from one state to the next. A step that isn't listed here fails the test.
 priv fn money() -> durable.Protocol<Money> {
     durable.protocol<Money>()
         .on(.Untouched, charge_action.asked().with(an_order()), .Asked)
@@ -19,18 +20,18 @@ priv fn money() -> durable.Protocol<Money> {
         .may_fail([.Back])
 }
 
-test "who pays has it, and who doesn't has the money" {
+test "a customer has either paid or been refunded" {
     provide { Test } {
         durable.check(Invoice.pay_handler, an_order(), durable.Start { cancellations: 1 }) { mut stories =>
             stories.expect_follows(Invoice.pay_handler, money())
-            stories.expect_always("they get their payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
+            stories.expect_always("the caller gets the id of the payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
         }
     }
 }
 
-// --- The actions, each alone, with a bank that isn't there
+// The actions in main.blood are tested one by one. The stub answers in place of the bank.
 
-test "what we ask the bank" {
+test "the bank gets the right requests" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
         http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
         http.ClientStubCtrl.on_post("/refunds", 204, "")
@@ -43,7 +44,8 @@ test "what we ask the bank" {
     }
 }
 
-test "a no is a no, and silence isn't" {
+test "a refused charge is final, and a busy bank is asked again" {
+    // 402 means that the customer can't pay, and 503 that the bank is busy.
     for (status, is_final) in [(402u16, true), (503, false)] {
         provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
             http.ClientStubCtrl.on_post("/charges", status, "")

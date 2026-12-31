@@ -139,6 +139,9 @@ Anyone else then gets a 401, and only `/health` stays open. A value that isn't a
 shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
 traffic, put something with TLS in front of the service.
 
+The service handles 16 requests at once, each in a process of its own, and starts another process when one crashes. `durable.serve(9080, 64)`
+makes it 64. So don't keep anything in memory between requests: the next one may run in another process. State belongs in an object.
+
 Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an action. Never write a key in a file here.
 
 # Reference
