@@ -16,8 +16,6 @@ pub enum Event {
     Met(u64)
     /// It said this.
     Heard(u64, std.bytes.Bytes)
-    /// It has room for more of what it is sent.
-    HasRoom(u64)
     /// It is over, and its number means nothing any more.
     Gone(u64)
     /// The process got a signal.
@@ -28,7 +26,8 @@ pub enum Event {
 priv linear struct Line {
     priv id: u64,
     priv fd: std.os.Fd,
-    /// How much of its output is.
+    /// To send, and how much of it is.
+    priv output: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv sent: u64 = 0,
     priv awaits: std.sys.Interest = std.sys.Interest.of(.Readable),
 }
@@ -43,6 +42,8 @@ pub linear struct Loop {
     priv met: u64,
     /// What is read comes here first, and is then copied: room for `A_PART`, each time, is slower than all the rest.
     priv said: std.bytes.Bytes,
+    /// Those that were gone when they were sent something. Nobody knows yet.
+    priv gone: Vec<u64>,
 }
 
 pub bundle Sockets = { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
@@ -56,7 +57,7 @@ pub fn Loop.open(move listener: std.os.Fd, signals: Vec<std.sys.Signal>) -> Loop
     let poller: std.sys.Poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), NEW_LINES, std.sys.Interest.of(.Readable))?
     if std.sys.Signals.poll_fd(watcher) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, SIGNAL, std.sys.Interest.of(.Readable))? }
-    Loop { poller, listener: .Some(move listener), signals: move watcher, lines: [], met: 0, said: std.bytes.Bytes.with_capacity(A_PART) }
+    Loop { poller, listener: .Some(move listener), signals: move watcher, lines: [], met: 0, said: std.bytes.Bytes.with_capacity(A_PART), gone: [] }
 }
 
 /// Has it stop waiting, from any thread.
@@ -65,12 +66,16 @@ pub fn Loop.waker(mut l: Loop) -> std.sys.Waker fails { std.sys.IoError } { l.po
 /// Waits until something happens, or for the time `until`, and says what did. Nothing at all means that somebody woke it, or that it is time.
 pub fn Loop.wait(mut l: Loop, until: Option<u64> = .None) -> Vec<Event> needs { Sockets } fails { std.sys.IoError } {
     let told: Vec<std.sys.PollEvent> = []
-    let _ = std.sys.Poll.wait(mut l.poller, mut told, if until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None })?
+    let time: Option<u64> = if !l.gone.is_empty() { .Some(0) } else if until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None }
+    let _ = std.sys.Poll.wait(mut l.poller, mut told, time)?
     let events: Vec<Event> = []
     for one in told {
         if one.token == WOKEN || one.token == SIGNAL { continue }
-        if one.token == NEW_LINES { l.let_in(mut events) } else { l.listen_to(one.token.raw, mut events) }
+        if one.token == NEW_LINES { l.let_in(mut events); continue }
+        if one.writable && l.lines.find_index({ line => line.id == one.token.raw }) is .Some(at) { l.flush(at) }
+        if one.readable || one.hangup || one.error { l.listen_to(one.token.raw, mut events) }
     }
+    for id in std.mem.take(mut l.gone) { events.push(.Gone(id)) }
     if told.any({ one => one.token == SIGNAL }) || std.sys.Signals.poll_fd(l.signals).is_none() {
         while (std.sys.Signals.try_recv(l.signals) ?? .None) is .Some(signal) { events.push(.Signal(signal)) }
     }
@@ -98,13 +103,13 @@ priv fn Loop.let_in(mut l: Loop, mut events: Vec<Event>) needs { Sockets } {
 
 priv fn Loop.listen_to(mut l: Loop, id: u64, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll } {
     let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return }
-    if !l.lines[at].awaits.contains(.Readable) { return events.push(.HasRoom(id)) }
+    if !l.lines[at].awaits.contains(.Readable) { return }
     let said: std.bytes.Bytes = std.mem.replace(mut l.said, std.bytes.Bytes.new())
     said.clear()
     let came = try std.sys.Net.recv_upto(l.lines[at].fd, mut said, A_PART)
     match came {
         .Ok(count) => if count > 0 { events.push(.Heard(id, copy(said))) } else { l.hang_up(id); events.push(.Gone(id)) },
-        .Err(why) => if why.kind == .WouldBlock { events.push(.HasRoom(id)) } else { l.hang_up(id); events.push(.Gone(id)) },
+        .Err(why) => if why.kind != .WouldBlock { l.hang_up(id); events.push(.Gone(id)) },
     }
     l.said = said
 }
@@ -116,25 +121,37 @@ priv fn copy(bytes: std.bytes.Bytes) -> std.bytes.Bytes {
     copied
 }
 
-/// Sends as much of the `output` as there is room for, and keeps the rest in it: send that when it `HasRoom`. `false` when nobody is there
-/// any more: the number means nothing then.
-pub fn Loop.send(mut l: Loop, id: u64, mut output: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } {
-    let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return false }
-    let works: bool = l.lines[at].send(mut l.poller, mut output)
-    if !works { l.hang_up(id) }
-    works
+/// Sends it all, in time: what there is no room for now goes later, without a word. When nobody is there any more it says so with `Gone`.
+pub fn Loop.send(mut l: Loop, id: u64, move bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return }
+    if l.lines[at].left() == 0 { l.lines[at].output = bytes } else { l.lines[at].output.push_bytes(bytes.view_of()) }
+    l.flush(at)
 }
 
-priv fn Line.send(mut line: Line, mut poller: std.sys.Poller, mut output: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } {
-    while line.sent < output.len() {
-        let went = try std.sys.Net.send_from(line.fd, output, line.sent)
+/// Whether there is something that nobody has taken yet.
+pub fn Loop.owes(l: Loop) -> bool { l.lines.any { line => line.left() > 0 } }
+
+priv fn Loop.flush(mut l: Loop, at: u64) needs { std.sys.Net, std.sys.Poll } {
+    if l.lines[at].flush(mut l.poller) { return }
+    let id: u64 = l.lines[at].id
+    l.hang_up(id)
+    l.gone.push(id)
+}
+
+priv fn Line.left(line: Line) -> u64 { line.output.len() - line.sent }
+
+/// `false` when nobody is there any more.
+priv fn Line.flush(mut line: Line, mut poller: std.sys.Poller) -> bool needs { std.sys.Net, std.sys.Poll } {
+    while line.left() > 0 {
+        let went = try std.sys.Net.send_from(line.fd, line.output, line.sent)
         match went {
             .Ok(count) => line.sent += count,
             .Err(why) => { if why.kind == .WouldBlock { break }; return false },
         }
     }
-    let left: u64 = output.len() - line.sent
-    if left == 0 && line.sent > 0 { output = std.bytes.Bytes.new(); line.sent = 0 }
+    let left: u64 = line.left()
+    // What is gone makes room, but not each time: that moves all the rest.
+    if line.sent >= left { line.output.consume(line.sent); line.sent = 0 }
     let awaits = if left == 0 { std.sys.Interest.of(.Readable) } else if left < ENOUGH { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Writable) }
     if awaits == line.awaits { return true }
     line.awaits = awaits
@@ -142,6 +159,7 @@ priv fn Line.send(mut line: Line, mut poller: std.sys.Poller, mut output: std.by
     changed is .Ok(_)
 }
 
+/// Without `Gone`: whoever says it knows.
 pub fn Loop.hang_up(mut l: Loop, id: u64) needs { std.sys.Net, std.sys.Poll } {
     let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return }
     let _gone = try std.sys.Poll.deregister(mut l.poller, l.lines[at].fd.borrow().raw_fd())

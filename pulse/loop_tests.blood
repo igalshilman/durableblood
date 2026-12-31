@@ -30,17 +30,14 @@ priv fn echoes(seed: u64, faults: std.sim.NetFaults) -> u64 needs { Sockets, std
         clients.push(Client { fd: move fd, says, hears: std.bytes.Bytes.new() })
     }
     std.sim.Env.set_net_faults(faults)
-    let outputs: std.BTreeMap<u64, std.bytes.Bytes> = std.BTreeMap.new()
     let gone: Vec<u64> = []
     for _ in 0u64..20_000 {
         for client in mut clients { client.goes_on() }
         for event in server.wait(.Some(std.sys.Clock.now() + 1_000_000))? {
-            let id: u64 = match event { .Met(id) | .Heard(id, _) | .HasRoom(id) | .Gone(id) => id, .Signal(_) => 0 }
+            let id: u64 = match event { .Met(id) | .Heard(id, _) | .Gone(id) => id, .Signal(_) => 0 }
             assert !gone.contains(id)
             if event is .Gone(_) { gone.push(id); continue }
-            let output: std.bytes.Bytes = outputs.remove(id) ?? std.bytes.Bytes.new()
-            if event is .Heard(_, said) { output.push_bytes(said.view_of()) }
-            if server.send(id, mut output) { outputs.insert(id, output) } else { gone.push(id) }
+            if event is .Heard(_, said) { server.send(id, said.clone()) }
         }
         if clients.all({ one => one.is_cut || one.hears.len() == one.says.len() }) && gone.len() == clients.count({ one => one.is_cut }) { break }
     }
@@ -100,5 +97,32 @@ test "what is heard takes no more room than it needs" {
         let events: Vec<Event> = server.wait()?
         let .Some(.Heard(1, said)) = events.try_remove(0) else { assert false; return }
         assert said.view_of() == [1, 2, 3] && said.cap() < 100
+    }
+}
+
+test "whoever takes nothing at first gets all of it, whatever else it is sent" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let port: u16 = std.sys.Net.local_port(listener) ?? 0
+        let server: Loop = Loop.open(move listener, [])?
+        defer server.close()
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.set_nonblocking(client, true)?
+        let _met = server.wait()?
+        // More than fits on the way.
+        let long: str = "0123456789".repeat(1_600_000)
+        let sent: std.bytes.Bytes = std.bytes.Bytes.new()
+        sent.push_str(long)
+        server.send(1, move sent)
+        server.send(1, std.bytes.Bytes.from_vec(std.bytes.of_str("hello")))
+        assert server.owes()
+        let heard: std.bytes.Bytes = std.bytes.Bytes.new()
+        for _ in 0..20_000 {
+            if heard.len() == long.len() + 5 { break }
+            let _some = try std.sys.Net.recv_upto(client, mut heard, 300_000)
+            let _ = server.wait(.Some(std.sys.Clock.now() + 1_000_000))?
+        }
+        assert heard.view_of() == std.bytes.of_str("${long}hello").view_of() && !server.owes()
     }
 }

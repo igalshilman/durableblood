@@ -23,8 +23,8 @@ pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions
 }
 
 /// How many actions there may be at once, of those `asked` for, when there can be so many `threads`: handlers have one for each of
-/// the `cores`.
-fn most_actions(asked: u64, threads: u64, cores: u64) -> u64 ensures { most => most > 0 } { std.num.max(1, std.num.min(asked, threads.saturating_sub(cores))) }
+/// the `cores`, and one has the sockets.
+fn most_actions(asked: u64, threads: u64, cores: u64) -> u64 ensures { most => most > 0 } { std.num.max(1, std.num.min(asked, threads.saturating_sub(cores + 1))) }
 
 priv fn at_port(kind: std.sys.IoKind, path: str, port: u16) -> std.sys.IoError { std.sys.io(kind, if path.is_empty() { "port $port" } else { path }) }
 

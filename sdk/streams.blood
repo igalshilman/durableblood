@@ -30,17 +30,18 @@ fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most:
     scope {
         let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move job => job.do() }; 0u64 } }
         let tasks: pulse.Tasks = pulse.Tasks.none()
-        while desk.goes_on() {
+        while desk.goes_on(sockets) {
             let waited = try sockets.wait(desk.until)
             // Not to wait for an action that goes on.
             if waited is .Err(_) { std.sys.Process.exit(1) }
             if move waited is .Ok(events) { for event in events { desk.note(event, keys, mut sockets) } }
-            while pool.done(mut tasks) is .Some(one) { desk.take(one, mut sockets) }
-            while desk.orders.steps.try_remove(0) is .Some(job) { desk.steps += 1; pool.step(job) }
+            while pool.done(mut tasks) is .Some(one) { desk.take(one) }
+            for job in move std.mem.take(mut desk.orders.steps) { desk.steps += 1; pool.step(job) }
             while desk.orders.tries.next() is .Some(job) {
                 let ticket: u64 = pool.begin(mut tasks, job)
                 tasks.keep(ticket, fork { pool.task(ticket) { move job => job.do() } })
             }
+            desk.speak(mut sockets)
         }
         std.sys.Process.exit(0)
         pool.dismiss()
@@ -50,43 +51,41 @@ fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most:
 }
 
 /// When it is to stop, actions that go on are finished, and Restate told what came of them.
-fn Desk.goes_on(desk: Desk) -> bool needs { std.sys.Clock } {
+fn Desk.goes_on(desk: Desk, sockets: pulse.Loop) -> bool needs { std.sys.Clock } {
     let .Some(until) = desk.until else { return true }
-    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.steps > 0 || desk.peers.any({ peer => !peer.output.is_empty() }))
+    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.steps > 0 || sockets.owes())
 }
 
 fn Desk.note(mut desk: Desk, event: pulse.Event, keys: Vec<restate.IdentityKey>, mut sockets: pulse.Loop) needs { Handlers, pulse.Sockets } {
     match event {
-        .Met(id) => { desk.peers.push(Peer.meet(id)); desk.send(id, mut sockets) },
+        .Met(id) => desk.peers.push(Peer.meet(id)),
         .Heard(id, said) => {
             let .Some(at) = desk.peers.find_index({ one => one.id == id }) else { return }
             let goes_on: bool = desk.peers[at].hear(said.view_of(), keys, mut desk.orders)
-            desk.send(id, mut sockets)
-            if !goes_on { sockets.hang_up(id); desk.forget(id) }
+            // It hears why.
+            if !goes_on { sockets.send(id, std.mem.take(mut desk.peers[at].output)); sockets.hang_up(id); desk.forget(id) }
         },
-        .HasRoom(id) => desk.send(id, mut sockets),
         .Gone(id) => desk.forget(id),
         .Signal(signal) => if desk.until is .None {
             desk.until = .Some(std.sys.Clock.now() + TO_FINISH)
             desk.orders.tries.close()
             sockets.let_nobody_in()
-            for id in [peer.id for peer in desk.peers] { if desk.peers.find_index({ one => one.id == id }) is .Some(at) { desk.peers[at].part(); desk.send(id, mut sockets) } }
+            for peer in mut desk.peers { peer.part() }
         } else if signal is .Int { desk.until = .Some(0) },
     }
 }
 
-/// Takes what came of a job, and tells Restate.
-fn Desk.take(mut desk: Desk, move one: Done, mut sockets: pulse.Loop) needs { std.sys.Net, std.sys.Poll } {
+/// Takes what came of a job.
+fn Desk.take(mut desk: Desk, move one: Done) {
     if one.came is .Performed(_, _) { desk.orders.tries.over() } else { desk.steps -= 1 }
     let id: u64 = one.peer
     let .Some(at) = desk.peers.find_index({ peer => peer.id == id }) else { return }
     desk.peers[at].came(one, mut desk.orders)
-    desk.send(id, mut sockets)
 }
 
-priv fn Desk.send(mut desk: Desk, id: u64, mut sockets: pulse.Loop) needs { std.sys.Net, std.sys.Poll } {
-    let .Some(at) = desk.peers.find_index({ peer => peer.id == id }) else { return }
-    if !sockets.send(id, mut desk.peers[at].output) { desk.forget(id) }
+/// Tells each all there is for it, at once: that is one call of the system for many answers.
+fn Desk.speak(mut desk: Desk, mut sockets: pulse.Loop) needs { std.sys.Net, std.sys.Poll } {
+    for peer in mut desk.peers { if !peer.output.is_empty() { sockets.send(peer.id, std.mem.take(mut peer.output)) } }
 }
 
 /// Restate makes another connection.

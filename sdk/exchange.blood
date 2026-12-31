@@ -7,7 +7,8 @@ bundle Runtime = { Handlers, Replay, News, restate.Wire, restate.Wire.Reader, st
 
 /// A request that goes on.
 enum Exchange {
-    Invocation(Attempt)
+    /// It is large, and goes from thread to thread.
+    Invocation(Box<Attempt>)
     /// All was said.
     Over
 }
@@ -33,7 +34,7 @@ fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
     let opened = try Side.open(kind, request.content_type)
     match move opened {
         .Err(error) => all_said(Response { status: error.code, body: std.bytes.of_str(error.message) }),
-        .Ok((side, answers_in)) => (.Invocation(Attempt { target: Target { service: parts[1].clone(), handler: parts[2].clone() }, kind, side }), Reply { head: .Some(Response { content_type: answers_in }) }),
+        .Ok((side, answers_in)) => (.Invocation(Box.new(Attempt { target: Target { service: parts[1].clone(), handler: parts[2].clone() }, kind, side })), Reply { head: .Some(Response { content_type: answers_in }) }),
     }
 }
 
@@ -55,7 +56,7 @@ priv fn all_said(answer: Response) -> (Exchange, Reply) { (.Over, Reply { body: 
 /// Something happened: calls the handler if that has it go on.
 fn Exchange.go_on(move exchange: Exchange, happened: Happened) -> (Exchange, Reply) needs { Runtime } {
     let .Invocation(attempt) = move exchange else { return (.Over, Reply {}) }
-    let a: Attempt = attempt
+    let a: Attempt = attempt.into_inner()
     if a.tell(happened) {
         a = a.run()
         match a.rest.clone() {
@@ -65,7 +66,7 @@ fn Exchange.go_on(move exchange: Exchange, happened: Happened) -> (Exchange, Rep
         }
     }
     let reply = Reply { body: restate.Wire.Reader.take(), tries: std.mem.take(mut a.tries), is_last: a.is_over }
-    (if reply.is_last { .Over } else { .Invocation(a) }, reply)
+    (if reply.is_last { .Over } else { .Invocation(Box.new(a)) }, reply)
 }
 
 /// Tells the side of the attempt, and gives back whether the handler knows more by that.

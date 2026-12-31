@@ -96,7 +96,7 @@ priv fn echoed(clients: u64, count: u64) -> u64 needs { World } fails { std.sys.
             let .Ok(events) = move waited else { break }
             for event in events {
                 match event {
-                    .Heard(id, said) => { let output: std.bytes.Bytes = said.clone(); if !server.send(id, mut output) { gone += 1 } },
+                    .Heard(id, said) => server.send(id, said.clone()),
                     .Gone(_) => gone += 1,
                     _ => (),
                 }

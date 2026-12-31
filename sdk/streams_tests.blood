@@ -2,7 +2,7 @@
 namespace durable;
 
 test "actions leave threads for the handlers" {
-    assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 250 && most_actions(8, 254, 4) == 8
+    assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 249 && most_actions(8, 254, 4) == 8
     // Where there can hardly be any threads, and for who asks for none.
     assert most_actions(AS_MANY_AS_CAN_BE, 3, 4) == 1 && most_actions(0, 254, 4) == 1
 }
@@ -40,11 +40,33 @@ test "an action that is over makes room for the next, and a service that stops b
         for stream in 1u32..4 { desk.orders.tries.add(Job { peer: 1, stream, work: .Perform(one.clone()) }) }
         let is_over: Done = Done { peer: 1, stream: 1, came: .Performed(one, .Success([])) }
         assert desk.orders.tries.next() is .Some(_) && desk.orders.tries.next() is .None
-        desk.take(is_over.clone(), mut sockets)
+        desk.take(is_over.clone())
         assert desk.orders.tries.next() is .Some(_)
         desk.note(.Signal(.Term), [], mut sockets)
-        assert desk.goes_on()
-        desk.take(is_over, mut sockets)
-        assert desk.orders.tries.next() is .None && !desk.goes_on()
+        assert desk.goes_on(sockets)
+        desk.take(is_over)
+        assert desk.orders.tries.next() is .None && !desk.goes_on(sockets)
+    }
+}
+
+test "a service that stops says first what it still has to say" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
+        std.sim.Env.seed(1)
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        let port: u16 = std.sys.Net.local_port(listener) ?? 0
+        let sockets: pulse.Loop = pulse.Loop.open(move listener, [.Term])?
+        defer sockets.close()
+        let caller: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move caller)
+        let desk = Desk { orders: Orders.new(1) }
+        for event in sockets.wait()? { desk.note(event, [], mut sockets) }
+        desk.note(.Signal(.Term), [], mut sockets)
+        // There is no room for it.
+        std.sim.Env.set_net_faults(std.sim.NetFaults { eagain_one_in: 1 })
+        desk.speak(mut sockets)
+        assert desk.goes_on(sockets)
+        std.sim.Env.set_net_faults(std.sim.NetFaults.none())
+        for event in sockets.wait(.Some(std.sys.Clock.now() + 1))? { desk.note(event, [], mut sockets) }
+        assert !desk.goes_on(sockets)
     }
 }
