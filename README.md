@@ -78,7 +78,7 @@ To use the SDK in a project you already have, add this dependency. A commit is a
 [`template/workspace.blood`](template/workspace.blood) shows the permissions it needs.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "e38f02c18e0e33dd17e0b4bd47d4931d0d1e8408", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "5bd973b35d32f3565fa0eb661209bd5e4cd3c397", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ```
 
 ## What it looks like
