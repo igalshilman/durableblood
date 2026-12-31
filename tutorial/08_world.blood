@@ -1,0 +1,61 @@
+/// # 8. A world with opinions
+///
+/// The orders of a month come in pages, and each page says where the next one starts.
+///
+/// In testing: with `durable.Anything` an action may give any small value of its type. Mostly that is what you want: the handler
+/// has to be right whatever comes. Here a page would always point to another one, and nothing would ever end. **A world of your
+/// own** is a layer that says how answers fit together, and nothing about the rest.
+namespace tutorial.world;
+
+@derive(durable.Value)
+pub struct Page { pub cents: Vec<u64>, pub next: Option<u64> }
+
+@derive(durable.Act)
+pub fn fetch_page(start: u64, _once: str) -> Page needs { std.sys.Stdio } { std.sys.Stdio.eprintln("page $start"); Page { cents: [100], next: if start < 2 { .Some(start + 1) } else { .None } } }
+
+@derive(durable.Act)
+pub fn send_total(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents in all") }
+
+/// What was sold, in cents.
+@derive(durable.Service)
+pub fn Sales.report() -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let total: u64 = 0
+    let start: Option<u64> = .Some(0)
+    while start is .Some(at) {
+        let page: Page = fetch_page.run(at)?
+        for cents in page.cents { total = total.saturating_add(cents) }
+        start = page.next
+    }
+    send_total.run(total)?
+    total
+}
+
+pub bundle Sales.Handlers = { durable.Nobody.Serves, Sales.report.Serves }
+
+/// Three pages, and the last is empty: some servers do that.
+priv layer Pages: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        // Always the same for the same input. What isn't mentioned, such as `send_total`, is as with `Anything`.
+        call.on(fetch_page_action) { start, _ => match start {
+            0 => Page { cents: [100, 20], next: .Some(7) },
+            7 => Page { cents: [3], next: .Some(9) },
+            _ => Page { cents: [], next: .None },
+        } }
+    }
+}
+
+test "all pages count" {
+    // The parts of `Anything`, with a world between them: the model, the handlers, and what the world says.
+    provide { durable.Journal.Model, Sales.Handlers, Pages } {
+        durable.check(Sales.report_handler, durable.Nothing {}) { mut stories =>
+            stories.expect_always("the total is sent") { end => end.outcome is .Failed(_) || (end.outcome == .Returned(123) && end.asked(send_total_action) == [123]) }
+            stories.expect_always("each page is asked for once") { end => end.outcome is .Failed(_) || end.asked(fetch_page_action) == [0, 7, 9] }
+        }
+    }
+}
+
+// More that a world can say is in `sdk/AGENTS.md`: that something is refused, that it is one thing this time and another
+// the next, or what a handler gives that isn't to run in the test.
+//
+// Try it: stop at a page without orders, in the handler, and put an empty page in the middle of the world. A world is where you
+// write down what you know of the others: the test is as good as that.

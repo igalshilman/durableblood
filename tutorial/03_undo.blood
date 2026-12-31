@@ -1,0 +1,67 @@
+/// # 3. Undoing
+///
+/// A trip needs a flight and a hotel, or neither. When the hotel fails for good, the flight has to go back.
+///
+/// In testing: **a law instead of an example**. It doesn't say what happens when the hotel is full, but what holds after
+/// it, whatever happened. So it also holds for what you didn't think of.
+namespace tutorial.undo;
+
+@derive(durable.Value)
+pub struct Trip { pub id: str, pub city: str }
+
+/// `at_most`: after so many tries it has failed. Without, it is tried until it works, or is refused with
+/// `fail .ForGood(..)`: a test expects either from every action that is an `Act`.
+@derive(durable.Act)
+pub fn book_flight(trip: Trip, @durable.Act(at_most: 5) once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] a flight to ${trip.city}") }
+
+@derive(durable.Act)
+pub fn book_hotel(trip: Trip, once: str) needs { std.sys.Stdio } fails { durable.Trouble } {
+    if trip.city == "Atlantis" { fail .ForGood(durable.Failure { message: "no hotel there", code: 404 }) }
+    std.sys.Stdio.eprintln("[$once] a hotel in ${trip.city}")
+}
+
+/// Tried until it works, however long it takes: what undoes something can't be given up.
+/// It has to be fine with a trip that was never booked.
+@derive(durable.ActForever)
+pub fn cancel_flight(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] no flight for $trip") }
+
+@derive(durable.ActForever)
+pub fn cancel_hotel(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] no hotel for $trip") }
+
+@derive(durable.Service)
+pub fn Travel.book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
+    try_to_book(trip) catch {
+        durable.Stop.Failed(why) => {
+            // Both, whichever failed: it may be booked all the same, and only the answer got lost.
+            cancel_hotel.run(trip.id)?
+            cancel_flight.run(trip.id)?
+            fail .Failed(why.clone())
+        },
+        // The other way to stop is that Restate runs it again later. That is nobody's failure.
+        _ => ?,
+    }
+}
+
+/// An ordinary function can be part of a handler.
+priv fn try_to_book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
+    book_flight.run(trip)?
+    book_hotel.run(trip)?
+}
+
+pub bundle Travel.Handlers = { durable.Nobody.Serves, Travel.book.Serves }
+
+test "a trip has both, or neither" {
+    provide { durable.Anything, Travel.Handlers } {
+        let trip = Trip { id: "t1", city: "Rome" }
+        let stories = durable.explore(Travel.book_handler, trip)
+        stories.expect_always("whoever has a trip has both") { end =>
+            end.outcome is .Failed(_) || (!end.performed(book_flight_action).is_empty() && !end.performed(book_hotel_action).is_empty()) }
+        stories.expect_always("whoever has none pays for none") { end =>
+            end.outcome is .Returned(_) || ((end.performed(book_flight_action).is_empty() || end.performed(cancel_flight_action).contains("t1"))
+                && (end.performed(book_hotel_action).is_empty() || end.performed(cancel_hotel_action).contains("t1"))) }
+        stories.expect_sometimes("the hotel is booked, and we don't know it") { end => end.outcome is .Failed(_) && !end.performed(book_hotel_action).is_empty() }
+    }
+}
+
+// Try it: cancel only the flight, as "the hotel failed, so there is none". A test with a hotel that is full would be fine
+// with that. The story that breaks the law has one that is booked, and doesn't say so.

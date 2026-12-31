@@ -12,7 +12,8 @@ pub fn Performing.on_call<In: std.Json, Out: std.Json>(mut call: Performing, han
 }
 
 /// An action that may give any of these, one time this and the next time that: such as `.Pending` and
-/// `.Done` of something that is asked again and again. Every one is a story of its own.
+/// `.Done` of something that is asked again and again. Every one is a story of its own. None is for an input that the
+/// world has nothing special to say about.
 pub fn Performing.on_any<In: std.Json, Out: std.Json>(mut call: Performing, action: Action<In, Out>, answers: (In) -> Vec<Out>) {
     let is_new: bool = call.output.is_none()
     call.on(Action<In, Vec<Out>> { name: action.name.clone() }) { input, _ => answers(input) }
@@ -21,7 +22,8 @@ pub fn Performing.on_any<In: std.Json, Out: std.Json>(mut call: Performing, acti
     let decoded = try std.json.decode<Vec<Out>>(text)
     let .Ok(all) = decoded else { return }
     let texts: Vec<str> = all.map { one => std.json.encode(one) }
-    call.output = if texts.is_empty() { .Some(.Err(Failure { message: "gives none of no answers to ${action.name}" })) } else { .Some(.Ok(texts[0].clone())) }
+    if texts.is_empty() { call.output = .None; return }
+    call.output = .Some(.Ok(texts[0].clone()))
     call.others = texts[1..].to_vec()
 }
 

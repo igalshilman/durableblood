@@ -232,6 +232,8 @@ priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
     let me: Target = a.story.calls[a.call].target.clone()
     let command: Command = if a.story.doubt is .SaysWrong(_) { meant.rewritten { path, json => a.story.said(me, path, json) } } else { meant.clone() }
     if !(a.stopped is .Runs) { fail .Interrupted }
+    // It may do so without ever waiting for anything.
+    if a.at >= LONGEST_STORY { a.stopped = .Wrong("never ends"); fail .Interrupted }
     if a.mistake_in(command) is .Some(why) { a.stopped = .Wrong(why.clone()); fail .Interrupted }
     let slot = Slot { raw: a.at.to_u32() }
     let call: str = a.story.calls[a.call].id.clone()

@@ -1,0 +1,50 @@
+/// # 4. Who tests the tests?
+///
+/// Nothing new in the handler: it charges for an order, and sends a receipt.
+///
+/// In testing: **`durable.check`** explores, and then does so again with a handler that is wrong: once without each of its
+/// steps, once with each value changed. When all the laws still hold, no law is about that, and it tells you which.
+namespace tutorial.doubt;
+
+@derive(durable.Value)
+pub struct Payment { pub order: str, pub cents: u64 }
+
+/// Gives the number of the payment.
+@derive(durable.ActForever)
+pub fn take_payment(payment: Payment, once: str) -> u64 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[$once] ${payment.cents} for ${payment.order}")
+    1
+}
+
+@derive(durable.ActForever)
+pub fn send_receipt(number: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] receipt $number") }
+
+@derive(durable.Service)
+pub fn Till.pay(payment: Payment) -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let number: u64 = take_payment.run(payment)?
+    send_receipt.run(number)?
+    number
+}
+
+pub bundle Till.Handlers = { durable.Nobody.Serves, Till.pay.Serves }
+
+test "who pays gets a receipt" {
+    provide { durable.Anything, Till.Handlers } {
+        let payment = Payment { order: "o1", cents: 1_200 }
+        // The laws go in a block, as they are needed several times.
+        durable.check(Till.pay_handler, payment) { mut stories =>
+            stories.expect_always("they pay once, and just that") { end => end.asked(take_payment_action) == [payment.clone()] }
+            stories.expect_always("the receipt is for this payment") { end => end.asked(send_receipt_action) == end.gave(take_payment_action) }
+            // Not `end.gave(..)[0]`: there is none in the stories without a payment.
+            stories.expect_always("we give its number") { end => end.outcome is .Returned(number) && end.gave(take_payment_action) == [number] }
+        }
+    }
+}
+
+// Try it: remove the second law. The test fails, although the handler is right:
+//
+//     no law would notice: Till/pay leaves out: send_receipt
+//     no law would notice: Till/pay gets it wrong: send_receipt (such as 2 instead of 1)
+//
+// Use `check` for each handler, and `explore` for a narrow question about it. What may really be anything, such as the
+// wording of a mail, goes in `durable.Start { whatever: ["send_mail.text"] }`.

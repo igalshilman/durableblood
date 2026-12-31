@@ -81,6 +81,31 @@ test "of many stories, the one with the fewest faults, and then the shortest" {
     }
 }
 
+/// Asks until it is there, and never waits.
+priv const ASKER: Handler<Nothing, u64> = Handler { service: "Asker", name: "ask", kind: .Exclusive }
+priv const FOUND: State<u64> = State { service: "Asker", name: "found" }
+priv layer Asker.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } { call.on(ASKER) { _ => loop { if FOUND.get()? is .Some(n) { return n } } }? }
+}
+
+test "a loop that waits for nothing never ends" {
+    provide { Anything, Asker.Handlers } {
+        let stories: Stories<u64> = explore(ASKER.of("a"), Nothing {})
+        assert (stories.counterexample({ _ => true }) ?? "").contains("never ends")
+        let found: Stories<u64> = explore(ASKER.of("a"), Nothing {}, Start { state: [FOUND.of("a").holding(3)] })
+        found.expect_always("it is there") { end => end.outcome == .Returned(3) }
+    }
+}
+
+priv layer Silent.Poll: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on_any(POLL) { _ => [] } } }
+
+test "what the world has nothing to say about may be anything" {
+    provide { Journal.Model, Shop.Handlers, Silent.Poll } {
+        let stories: Stories<u64> = explore(SHOP.of("a"), "polls", NOTHING_GOES_WRONG)
+        stories.expect_sometimes("such as 1") { end => end.gave(POLL).contains(1) }
+    }
+}
+
 test "another one that hangs" {
     provide { Journal.Model, Shop.Handlers, Shop.World } {
         let both: Stories<u64> = explore(SHOP.of("a"), "", Start { beside: [SHOP.of("b").with("waits for nobody")] })

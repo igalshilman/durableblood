@@ -1,0 +1,67 @@
+/// # 9. Waiting for people
+///
+/// A person decides about a holiday, now or in two days or never. An **awakeable** is an answer that comes from outside: its
+/// `id` goes to somebody, and its `future` is what the handler waits for. It can wait for months, and restarts don't matter.
+/// So can `durable.sleep(ms)?`.
+///
+/// In testing: whoever is told an id may answer, **with any value and at any time**. The clock of the model jumps from timer
+/// to timer. For people who stay silent, a world says `call.never(..)`.
+namespace tutorial.people;
+
+@derive(durable.Value)
+pub struct Request { pub who: str, pub days: u64 }
+
+/// Both are known by the id: whoever resolves it has to have it.
+@derive(durable.Value)
+pub struct Letter { pub to: str, pub text: str, pub answer_with: str }
+
+pub const DECISION: durable.Awakeable<bool> = durable.Awakeable { name: "decision" }
+
+pub const TWO_DAYS: u64 = 2 * 24 * 60 * 60 * 1000
+
+@derive(durable.ActForever)
+pub fn write_to(letter: Letter, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] to ${letter.to}: ${letter.text} ${letter.answer_with}") }
+
+/// No answer in two days is a yes.
+@derive(durable.Service)
+pub fn Holiday.ask(request: Request) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let decision: durable.Ticket<bool> = DECISION.create()?
+    write_to.run(Letter { to: "the boss", text: "${request.who} wants ${request.days} days off", answer_with: decision.id.clone() })?
+    // `None` when the time is over.
+    let is_fine: bool = decision.future.wait_for(TWO_DAYS)? ?? true
+    write_to.run(Letter { to: request.who.clone(), text: if is_fine { "have fun" } else { "sorry" }, answer_with: "" })?
+    is_fine
+}
+
+pub bundle Holiday.Handlers = { durable.Nobody.Serves, Holiday.ask.Serves }
+
+priv fn request() -> Request { Request { who: "ann", days: 3 } }
+
+test "the boss decides" {
+    provide { durable.Anything, Holiday.Handlers } {
+        // `check` also looks for answers that come at a bad time, and asks whether that is right. Here it is: once Ann packs,
+        // a no comes too late.
+        durable.check(Holiday.ask_handler, request(), durable.Start { whatever: ["write_to.text"], too_late: ["decision while write_to"] }) { mut stories =>
+            // `answers`: what people said, and the handler heard.
+            stories.expect_always("a no is a no") { end => end.outcome == .Returned(end.answers(DECISION) != [false]) }
+            stories.expect_always("both hear of it") { end => end.asked(write_to_action).map({ letter => letter.to.clone() }) == ["the boss", "ann"] }
+            stories.expect_always("only the boss can answer") { end => end.asked(write_to_action).map({ letter => letter.answer_with.is_empty() }) == [false, true] }
+            stories.expect_always("nobody waits longer") { end => end.time() <= 172_800_000 }
+            stories.expect_sometimes("the boss forgets") { end => end.answers(DECISION).is_empty() && end.time() == 172_800_000 }
+            for said in [true, false] { stories.expect_sometimes("the boss says $said") { end => end.answers(DECISION) == [said] } }
+        }
+    }
+}
+
+priv layer OnHoliday: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.never(DECISION) } }
+
+test "and when the boss is away" {
+    provide { durable.Journal.Model, Holiday.Handlers, OnHoliday } {
+        let stories = durable.explore(Holiday.ask_handler, request())
+        stories.expect_always("it is a yes, after two days") { end => end.outcome == .Returned(true) && end.time() == 172_800_000 }
+        stories.expect_always("and Ann hears it") { end => end.asked(write_to_action)[1].text == "have fun" }
+    }
+}
+
+// Try it: wait without an end, with `decision.future.wait()?`. The second test shows the handler that is stuck. No law is
+// needed for that: one that waits forever is always wrong.

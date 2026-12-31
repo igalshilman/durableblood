@@ -1,5 +1,5 @@
 Workspace {
-    members: [".", "sdk", "examples/shop", "examples/transfer", "examples/signup", "examples/lock", "examples/agent", "examples/escrow"]
+    members: [".", "sdk", "examples/shop", "examples/transfer", "examples/signup", "examples/lock", "examples/agent", "examples/escrow", "tutorial"]
     toolchain: "0.0.20"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

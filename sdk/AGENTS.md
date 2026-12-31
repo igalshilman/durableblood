@@ -2,7 +2,7 @@
 
 A service decides what happens, and survives whatever does: a crash, a lost answer, a person who takes a week.
 You write functions, and the laws that have to hold; `make try` explores every way it can go, in seconds, without a
-server.
+server. New to it? `../tutorial/` has a lesson for each idea.
 
 | Part | File | What it does | What it may touch |
 | --- | --- | --- | --- |
@@ -196,7 +196,7 @@ by an action completes it with any small value, sooner or later: but always in t
 | | |
 | --- | --- |
 | `call.on(ACTION) { input, once => answer }` | always the same for the same input |
-| `call.on_any(ACTION) { input => [a, b] }` | one or the other, such as when polling |
+| `call.on_any(ACTION) { input => [a, b] }` | one or the other, such as when polling; `[]` is as if it weren't mentioned |
 | `call.on(ACTION) { _, _ => fail .ForGood(failure) }?` | refuses; with `?` after it |
 | `call.on_call(HANDLER) { input => answer }`, `call.any_call(HANDLER)` | instead of running that handler |
 | `call.never(AWAKEABLE)` | nobody ever answers |

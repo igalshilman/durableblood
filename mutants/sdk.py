@@ -179,6 +179,19 @@ MUTANTS += [
     ("examples: who never answers does", "sdk/explore.blood", " || asked.never.contains(name)", ""),
     ("examples: an answer comes beside that of the world", "sdk/explore.blood", " || asked.completed.any({ one => one.id == id })", ""),
     ("protocol: any value will do", "sdk/protocol.blood", "value: .Some(std.json.encode(value)), ..when.event", "..when.event"),
+    ("model: a world without an answer gives none", "sdk/laws.blood", "if texts.is_empty() { call.output = .None; return }", "if texts.is_empty() { return }"),
+    # What each lesson says to try: the tests have to say what it says.
+    ("lesson 1: another greeting", "tutorial/01_hello.blood", '-> str { "Hello,', '-> str { "Hi,'),
+    ("lesson 2: a mail is never sent twice", "tutorial/02_actions.blood", "{ end => end.outcome is .Failed(_) || !end.performed(send_mail_action).is_empty() }", "{ end => end.performed(send_mail_action).len() <= 1 }"),
+    ("lesson 3: only the flight is cancelled", "tutorial/03_undo.blood", "            cancel_hotel.run(trip.id)?\n", ""),
+    ("lesson 4: a law is missing", "tutorial/04_doubt.blood", "            stories.expect_always(\"the receipt is for this payment\") { end => end.asked(send_receipt_action) == end.gave(take_payment_action) }\n", ""),
+    ("lesson 5: the money first", "tutorial/05_protocol.blood", "    hand_over.run(order)?\n    capture.run(order)?", "    capture.run(order)?\n    hand_over.run(order)?"),
+    ("lesson 6: never the last points", "tutorial/06_state.blood", "if points < cost {", "if points <= cost {"),
+    ("lesson 7: two look first", "tutorial/07_together.blood", 'durable.explore(Cinema.visit_handler, "ann", one_left([Cinema.visit_handler.with("bob")]))', 'durable.explore(Cinema.rush_handler, "ann", one_left([Cinema.rush_handler.with("bob")]))'),
+    ("lesson 8: an empty page is the last", "tutorial/08_world.blood", "        for cents in page.cents {", "        if at == 7 { break }\n        for cents in page.cents {"),
+    ("lesson 9: it waits without an end", "tutorial/09_people.blood", "decision.future.wait_for(TWO_DAYS)? ?? true", "decision.future.wait()?"),
+    ("lesson 10: the bike is only sent back", "tutorial/10_cancel.blood", "Bikes.give_back.until_done(city)?", "Bikes.give_back.send(city)?"),
+    ("lesson 11: another address", "tutorial/11_real.blood", '/charges", charge, once', '/charge", charge, once'),
     ("examples: an answer comes only once", "sdk/explore.blood", "                for result in story.completed[c].results {\n", "                for result in story.completed[c].results[..1] {\n"),
 ]
 

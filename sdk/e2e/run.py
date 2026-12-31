@@ -213,6 +213,24 @@ def escrow(_):
     expect("cancelled", outcome(invocation)[0], 409)
     expect("money moves once", [moved(f"e{n}") for n in range(1, 7)], [["capture"], ["capture", "refund"], ["capture", "pay"], ["capture", "refund"], ["capture", "pay", "refund"], ["capture", "refund"]])
 
+def tutorial(_):
+    expect("hello", call("Greeter/greet", "Ann"), (200, "Hello, Ann!"))
+    expect("a hotel that is refused", call("Travel/book", {"id": "t1", "city": "Atlantis"})[0], 404)
+    expect("and nobody has the flight", [name in log_of("tutorial") for name in ("a flight to Atlantis", "no flight for t1")], [True, True])
+    call("Points/ann/add", 5)
+    expect("points", (call("Points/ann/spend", 3), call("Points/ann/spend", 3), call("Points/ann/balance")), ((200, True), (200, False), (200, 2)))
+    expect("two seats", [call("Cinema/visit", guest)[0] for guest in ("ann", "bob", "cy")], [200, 200, 410])
+    expect("all pages", call("Sales/report"), (200, 300))
+    invocation = send("Holiday/ask", {"who": "ann", "days": 3})
+    resolve(id_in_log("tutorial", r"wants 3 days off (\S+)"), False)
+    expect("the boss says no", outcome(invocation), (200, False))
+    call("Bikes/rome/give_back")
+    invocation = waits(send("Ride/run", "rome"))
+    cancel(invocation)
+    expect("a ride is cancelled", outcome(invocation)[0], 409)
+    expect("and the bike is back", call("Bikes/rome/take"), (200, True))
+    expect("a payment", call("Checkout/pay", {"id": "c1", "item": "book", "cents": 900}), (200, "payment-c1"))
+
 def main():
     bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
     threading.Thread(target=bank.serve_forever, daemon=True).start()
@@ -220,7 +238,7 @@ def main():
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version >= 8).lower())
-    checks = [shop, transfer, signup, lock, agent, escrow]
+    checks = [tutorial, shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
         eventually(f"{name} is up", lambda: request(PORTS[name], "/health", method="GET")[0] == 200)

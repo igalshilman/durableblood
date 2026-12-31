@@ -1,0 +1,36 @@
+/// # 1. Hello, world
+///
+/// A **handler** is a function that Restate calls. `@derive(durable.Service)` makes everything around it: the address
+/// `Greeter/greet`, reading the input and writing the output. `make lesson N=1` runs the test at the end of this file.
+///
+/// In testing: **`durable.explore`** runs a handler in a model of Restate, in memory. There is no server, no network and
+/// no clock, so it takes milliseconds.
+namespace tutorial.hello;
+
+@derive(durable.Service)
+pub fn Greeter.greet(name: str) -> str { "Hello, $name!" }
+
+/// What a program serves, or a test. `Nobody.Serves` ends the list, and answers for nothing.
+pub bundle Greeter.Handlers = { durable.Nobody.Serves, Greeter.greet.Serves }
+
+test "it greets by name" {
+    // `durable.Anything` is the model.
+    provide { durable.Anything, Greeter.Handlers } {
+        // `greet_handler` is the handler as a value, for tests. What comes back is a list of stories: all the ways it
+        // can go. This one can go only one way.
+        let stories = durable.explore(Greeter.greet_handler, "Ann")
+        // A **law** is what has to hold at the end of each.
+        stories.expect_always("it is a greeting") { end => end.outcome == .Returned("Hello, Ann!") }
+    }
+}
+
+// So far this says no more than any unit test: one input, one output. It also sees that the handler comes to an end,
+// and does the same when it runs again. That is all there is to get wrong here, until it touches the world.
+//
+// Try it: greet with "Hi", and read how a law fails: with the story, and how it ended.
+//
+// To see it run, `main.blood` serves all the lessons:
+//
+//     blood run tutorial.main &
+//     restate-server & restate deployments register --use-http1.1 http://localhost:9080
+//     curl localhost:8080/Greeter/greet --json '"Ann"'

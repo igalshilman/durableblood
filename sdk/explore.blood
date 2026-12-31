@@ -95,7 +95,7 @@ pub struct Stories<Out> {
 /// More than this need a smaller input to be tested with, or lower bounds.
 priv const MOST_MOMENTS: u64 = 100_000
 /// One story as long as this never ends.
-priv const LONGEST_STORY: u64 = 500
+const LONGEST_STORY: u64 = 500
 
 /// The id of the call that is explored.
 priv const EXPLORED: str = "inv"

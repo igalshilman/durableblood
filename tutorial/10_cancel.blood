@@ -1,0 +1,67 @@
+/// # 10. Being cancelled
+///
+/// Anyone can cancel an invocation. It hears of that once, as `.Failed(durable.CANCELLED)` from whatever it waits for next, and
+/// has to clean up as after any failure. What it called is cancelled too, and what was cancelled before it started never
+/// does anything.
+///
+/// So don't give the bike back with `send`: nobody would hear that it never happened. `until_done` asks until it has.
+///
+/// In testing: `cancellations: 1` **cancels at each point where it waits**, and `dropped: 1` cancels a call before it
+/// starts. Both are off unless you ask, as not every handler has something to undo.
+namespace tutorial.cancel;
+
+/// Bikes that are free. The key is the city.
+pub const FREE: durable.State<u64> = durable.State { service: "Bikes", name: "free" }
+
+pub const RETURNED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "returned" }
+
+/// Whether there was one.
+@derive(durable.Exclusive)
+pub fn Bikes.take() -> bool needs { durable.Journal } fails { durable.Stop } {
+    let free: u64 = FREE.get()? ?? 0
+    if free == 0 { return false }
+    FREE.set(free - 1)?
+    true
+}
+
+@derive(durable.Exclusive)
+pub fn Bikes.give_back() needs { durable.Journal } fails { durable.Stop } { FREE.set((FREE.get()? ?? 0).saturating_add(1))? }
+
+/// Opens the lock of a bike, and tells it whom to tell that it is back.
+@derive(durable.Act)
+pub fn unlock_bike(returned: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] it is open, until $returned") }
+
+@derive(durable.Service)
+pub fn Ride.run(city: str) needs { durable.Journal } fails { durable.Stop } {
+    if !Bikes.take.call(city)? { fail .Failed(durable.Failure { message: "no bike", code: 410 }) }
+    // `try` keeps what happened for later.
+    let rode = try ride()
+    Bikes.give_back.until_done(city)?
+    rode?
+}
+
+priv fn ride() needs { durable.Journal } fails { durable.Stop } {
+    let returned: durable.Ticket<durable.Nothing> = RETURNED.create()?
+    unlock_bike.run(returned.id)?
+    let _ = returned.future.wait()?
+}
+
+pub bundle Ride.Handlers = { durable.Nobody.Serves, Ride.run.Serves, Bikes.take.Serves, Bikes.give_back.Serves }
+
+priv const IN_ROME: durable.Kept<u64> = FREE.of("rome")
+
+test "in the end the bike is back" {
+    provide { durable.Anything, Ride.Handlers } {
+        durable.check(Ride.run_handler, "rome", durable.Start { state: [IN_ROME.holding(1)], cancellations: 1, dropped: 1 }) { mut stories =>
+            stories.expect_always("the bike is there") { end => end.state(IN_ROME) == .Some(1) }
+            stories.expect_always("nobody rides without one") { end => end.performed(unlock_bike_action).is_empty() || end.returned(Bikes.take_handler) == [true] }
+            stories.expect_sometimes("a ride") { end => end.outcome is .Returned(_) && !end.performed(unlock_bike_action).is_empty() }
+            stories.expect_sometimes("cancelled on the way") { end => end.outcome == .Failed(durable.CANCELLED) && !end.performed(unlock_bike_action).is_empty() }
+        }
+        let none = durable.explore(Ride.run_handler, "rome", durable.Start { state: [IN_ROME.holding(0)] })
+        none.expect_always("no bike, no ride") { end => end.outcome is .Failed(why) && why.code == 410 && end.state(IN_ROME) == .Some(0) }
+    }
+}
+
+// Try it: give the bike back with `Bikes.give_back.send(city)?`. The test is green without `dropped`. With it there is the
+// story of a bike that is gone: it stayed that way in three of our own examples, until the model could do this.

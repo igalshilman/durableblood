@@ -1,0 +1,47 @@
+/// # 2. Touching the world
+///
+/// A handler can't send a mail: a socket, a clock or a random number in it doesn't compile. It asks for an **action**,
+/// which does one thing to the world. Restate writes down the result, so a handler that crashes later goes on from there
+/// and doesn't mail again.
+///
+/// Almost. A crash after the mail, and before it is written down, and the action runs once more. No system can prevent that:
+/// what helps is `once`, which stays the same each time. Whoever sends the mails ignores a key it knows.
+///
+/// In testing: the model does this to every action. **One test explores each way it can go**, and `expect_sometimes`
+/// asks whether it got where you think it did.
+namespace tutorial.actions;
+
+/// What goes in and out: `durable.Value` makes it JSON, and lets tests compare it and make some up.
+@derive(durable.Value)
+pub struct Mail { pub to: str, pub text: str }
+
+/// To `need` something of the world is only for actions.
+@derive(durable.Act)
+pub fn send_mail(mail: Mail, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] to ${mail.to}: ${mail.text}") }
+
+/// It `needs` the journal, where the results are, and may stop. `?` passes that on.
+@derive(durable.Service)
+pub fn Welcome.run(address: str) needs { durable.Journal } fails { durable.Stop } {
+    send_mail.run(Mail { to: address.clone(), text: "Welcome!" })?
+}
+
+pub bundle Welcome.Handlers = { durable.Nobody.Serves, Welcome.run.Serves }
+
+test "everyone is welcome" {
+    // The real `send_mail` isn't here: the model answers for it, with whatever may come back.
+    provide { durable.Anything, Welcome.Handlers } {
+        let stories = durable.explore(Welcome.run_handler, "ann@example.com")
+        // `asked`: what the handler decided to do. `performed`: what the world saw of that.
+        stories.expect_always("one mail, to Ann") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", text: "Welcome!" }] }
+        stories.expect_always("it is there when we say so") { end => end.outcome is .Failed(_) || !end.performed(send_mail_action).is_empty() }
+        // These are the stories in which something goes wrong.
+        stories.expect_sometimes("it is sent twice, as an answer got lost") { end => end.performed(send_mail_action).len() == 2 }
+        stories.expect_sometimes("it can't be sent") { end => end.outcome is .Failed(_) && end.performed(send_mail_action).is_empty() }
+        stories.expect_sometimes("it is sent, and seems not to be") { end => end.outcome is .Failed(_) && !end.performed(send_mail_action).is_empty() }
+    }
+}
+
+// `expect_always` finds what is wrong. `expect_sometimes` finds tests that are worth nothing: a law about a story that never
+// happens always holds.
+//
+// Try it: expect always that no more than one is `performed`. The story that breaks it is how a customer gets two.

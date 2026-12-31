@@ -207,9 +207,10 @@ def targets_of(copy, path):
     """What to test, one after the other: what is quick first."""
     top = path.split("/")[0]
     if top == "examples": return [["/".join(path.split("/")[:2]) + "/"]]
+    if top == "tutorial": return [[path]]
     if top == "sdk": return [["sdk/", "examples/"]]
     if top == "package.blood": return [[]]
-    parts = sorted(d + "/" for d in os.listdir(copy) if d not in ("sdk", "examples") and glob.glob(os.path.join(copy, d, "*_tests.blood")))
+    parts = sorted(d + "/" for d in os.listdir(copy) if d not in ("sdk", "examples", "tutorial") and glob.glob(os.path.join(copy, d, "*_tests.blood")))
     return [[f"{top}/"], parts] if top in SLICES else [parts]
 
 def run(original, mutant):
@@ -225,7 +226,7 @@ def run(original, mutant):
         if refusal:
             out = subprocess.run(["blood", "check"], cwd=copy, capture_output=True, text=True)
             return name, "caught by the compiler" if refusal[0] in out.stdout + out.stderr else "SURVIVED", []
-        if path.startswith("examples/"):
+        if path.startswith(("examples/", "tutorial/")):
             linted = subprocess.run([sys.executable, "sdk/service.py", "lint"], cwd=copy, capture_output=True, text=True)
             if linted.returncode: return name, "caught by make lint", linted.stdout.splitlines()
         for targets in targets_of(copy, path):

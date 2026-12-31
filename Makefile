@@ -24,12 +24,12 @@ SCRIPTS ?= 2000
 RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 
 # The simulations are slow. Whatever else has tests is fast.
-FAST = $(filter-out sim/,$(sort $(dir $(wildcard */*_tests.blood)))) examples/
+FAST = $(filter-out sim/,$(sort $(dir $(wildcard */*_tests.blood)))) examples/ tutorial/
 SIMULATED = $(wildcard core/*.blood wire/*.blood log/*.blood inbox/*.blood vm/*.blood pb/*.blood sim/*.blood) package.blood package.lock workspace.blood
 
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: new try fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
+.PHONY: new try lesson fast verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
 
 # For who writes a service: `make new NAME=invoice` makes one, and `make try NAME=invoice` tells what is wrong with it.
 new:
@@ -37,6 +37,10 @@ new:
 
 try:
 	@python3 sdk/service.py try $(NAME)
+
+# The tests of one lesson of tutorial/: `make lesson N=1`.
+lesson:
+	@python3 sdk/service.py test tutorial/$$(printf %02d $$((10#$(N))))_*.blood
 
 fast: lint test
 
@@ -64,7 +68,7 @@ lint: build
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(wildcard core/*.blood log/*.blood inbox/*.blood wire/*.blood vm/*.blood recovery/*.blood)); then echo "the VMs touch the world"; exit 1; fi
 	@python3 sdk/service_tests.py && python3 sdk/service.py lint
 	@out=$$(blood lint 2>&1) || failed=yes; \
-	names=$$(echo restate durable $(EXAMPLES) | tr ' ' '|'); \
+	names=$$(echo restate durable tutorial $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
@@ -85,11 +89,12 @@ slow: build .blood/simulated .blood/refused
 	@python3 sdk/refused.py
 	@touch $@
 
-# The examples of the SDK, on a real restate-server, with each version of the protocol it speaks.
+# The tutorial and the examples of the SDK, on a real restate-server, with each version of the protocol it speaks.
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
 	@for example in $(EXAMPLES); do blood build $$example.main -o .e2e/$$example --dev || exit 1; done
+	@blood build tutorial.main -o .e2e/tutorial --dev
 	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
