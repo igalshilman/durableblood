@@ -116,6 +116,9 @@ again for each mistake it plants. So:
     make register    # tells it where the service is, again whenever its handlers change
     curl localhost:8080/Invoice/pay --json '{"id":"1","cents":1500}'
 
+With actors it takes a server that knows them, and there is only an image of that yet: `ghcr.io/restatedev/restate:1.8.2-actors`,
+in place of `make restate`. The service then speaks HTTP/2, with its other handlers as well, and performs one action at a time.
+
 Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an action. Never write a key in a file here.
 
 # Reference
@@ -128,6 +131,7 @@ Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an
 | `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 ..` |
 | `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 ..` |
 | `@derive(durable.Workflow)` | the one handler of a workflow that runs, once for each key. Its others are `Shared` | `fn Loan.run(cents: u64) -> Stage ..` |
+| `@derive(durable.ActorHandler)`, `@derive(durable.ActorView)` | an actor, and what reads it: see "Actors" | `fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop }` |
 | `@derive(durable.Act)` | an action, tried until it works or is refused | `fn charge(order: Order, once: str) -> str needs { .. } fails { durable.Trouble }` |
 | `@derive(durable.ActForever)` | an action, tried until it works | the same |
 
@@ -166,6 +170,34 @@ pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", n
 | `fail .Failed(durable.Failure { message, code })` | ends the invocation for good. Nothing else in a handler is a failure, and only actions are tried again |
 
 Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is for none.
+
+## Actors
+
+An actor is an object without a journal. It keeps what it commits, and runs again from its first line when it crashes. Take one
+for what lives long or changes often, such as an account or a session, and a handler with a journal for a course of steps, to undo or
+to wait for people. [Lesson 16](tutorial/16_actors.blood) has it all. It takes a Restate that knows the protocol of actors.
+
+```blood
+pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "money" }
+```
+
+| | |
+| --- | --- |
+| `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
+| `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
+| `Shop.checkout.once("name", x)?`, `charge.once("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer is, too. In a handler with a journal it is `call` and `run` instead |
+| `durable.Actor.key()`, `.id()`, `.now()?` | the key, the id of the invocation, which is the same when it runs again, and the time, which isn't |
+
+- **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
+  id of the request, or with `Actor.id()` for this invocation, written by the same commit.
+- **A message in a commit is sent once for each commit**, a `once` once for each name. There is no other way to send.
+- **To undo something, commit a message**: that isn't cancelled, and outlives the actor's crash.
+- **Cancelled**, the next call or the one it waits for is cancelled too, and says what it did, until one fails with
+  `durable.CANCELLED`. Commits and actions go on.
+- A handler of an actor that waits holds its key, as an `Exclusive` one. Views go on.
+
+A test has an actor crash once, wherever it waits: `crashes: 1` in `Start`, unless you say `0`. `end.performed(..)` tells what
+the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` count what goes by the same name once.
 
 ## In an action
 

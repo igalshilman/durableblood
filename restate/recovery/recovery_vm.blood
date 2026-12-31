@@ -247,6 +247,8 @@ pub fn RecoveryVm.atomic_group_start(mut vm: RecoveryVm) needs { restate.Wire } 
     vm.in_group = true
 }
 
+pub fn RecoveryVm.is_in_group(vm: RecoveryVm) -> bool { vm.in_group }
+
 /// Sends the group. Only from here on its results can come, and the attempt sees its changes.
 pub fn RecoveryVm.atomic_group_end(mut vm: RecoveryVm, options: ActionOptions = ActionOptions {}, want_result: bool = false) -> Option<restate.NotificationHandle> needs { restate.Wire } fails { restate.Error } {
     let closed = try close_group(mut vm, "AtomicGroupEnd")

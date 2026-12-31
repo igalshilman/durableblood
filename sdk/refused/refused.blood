@@ -29,5 +29,11 @@ pub fn Shop.two_values(from: str, to: str) needs { durable.Journal } {} //! it t
 @derive(durable.Shared)
 pub fn Shop.fails_otherwise() needs { durable.Journal } fails { durable.Trouble } { fail .Retry(durable.Failure { message: "no" }) } //! it says `fails { durable.Stop }`, and nothing else
 
+@derive(durable.ActorHandler)
+pub fn Shop.has_a_journal() needs { durable.Journal } {} //! `needs { durable.Actor }` alone
+
+@derive(durable.Exclusive)
+pub fn Shop.has_none() needs { durable.Actor } {} //! `needs { durable.Journal }` alone
+
 @derive(durable.Service)
 pub struct NotAFunction {} //! it is for a function

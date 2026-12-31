@@ -1,5 +1,5 @@
 # `make fast` while you work and before a commit: seconds. `make verify` before a push: it adds the
-# simulations, when what they run changed. CI does the rest: `e2e`, `differential` and `recorded` for every
+# simulations, when what they run changed. CI does the rest: `e2e`, `e2e-actors`, `differential` and `recorded` for every
 # push, and `mutants` once a week.
 
 SHELL := /bin/bash
@@ -22,6 +22,8 @@ SCRIPTS ?= 2000
 
 # For `make e2e`, which gets one from npm.
 RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
+# For `make e2e-actors`, which gets one from an image.
+ACTORS_SERVER ?= .e2e/actors-server
 
 # The simulations are slow. Whatever else has tests is fast.
 FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) sdk/ examples/
@@ -29,7 +31,7 @@ SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(pa
 
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: fast template verify slow all hooks deps build lint test e2e mutants differential recorded shared-core toolchain
+.PHONY: fast template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
 
 fast: lint test template
 
@@ -39,7 +41,7 @@ verify: fast slow
 hooks:
 	git config core.hooksPath .githooks
 
-all: verify e2e differential recorded mutants
+all: verify e2e e2e-actors differential recorded mutants
 
 # Blood's own `proto` and `verify`, as package.lock pins them. Doesn't need the network for what it has.
 deps:
@@ -90,6 +92,13 @@ e2e: build
 	@python3 sdk/as_fetched.py .fetched blood build app.main -o ../../.e2e/app --dev
 	@python3 sdk/as_fetched.py .fetched blood build tutorial.main -o ../../.e2e/tutorial --dev
 	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
+
+# The actors, on a restate-server that knows them. None of those is on npm, so it comes from an image.
+e2e-actors: build
+	@mkdir -p .e2e
+	@if [ ! -s $(ACTORS_SERVER) ]; then docker run --rm --entrypoint cat ghcr.io/restatedev/restate:1.8.2-actors /usr/local/bin/restate-server > $(ACTORS_SERVER) && chmod +x $(ACTORS_SERVER); fi
+	@blood build wallet.main -o .e2e/wallet --dev
+	python3 sdk/e2e/run.py .e2e $(ACTORS_SERVER) actors
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
 mutants: build

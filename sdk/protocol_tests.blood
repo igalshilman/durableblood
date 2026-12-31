@@ -251,7 +251,7 @@ test "a value is written, compared and shown, and has examples" {
 
 test "a handler leaves out its own steps only" {
     let omission = Omission { who: "Desk/sell", step: "call Shelf/pack", answer: .None }
-    let packs: Command = .Call { target: target_of(PACK.of("a")), input: "1" }
+    let packs: Command = .Call { target: target_of(PACK.of("a")), input: "1", once: "" }
     assert omission.is_of(target_of(SELL), packs)
     assert !omission.is_of(target_of(PACK), packs)
     assert !omission.is_of(target_of(SELL), .Send { target: target_of(PACK.of("a")), input: "1", delay_ms: 0 })

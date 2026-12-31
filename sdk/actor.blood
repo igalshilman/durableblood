@@ -1,0 +1,72 @@
+/// Actors: handlers of an object that remember what they committed, and nothing else.
+///
+/// The others have a journal: what they did is recorded, step by step, and when they crash it is replayed. An actor has none.
+/// When it crashes it runs again from its first line, on what it committed before. So a commit is all there is to
+/// think about, and what isn't in one didn't happen, but for what was done to the world or to others `once`.
+///
+/// `durable.Start` has it crash, wherever it waits, and the laws tell whether that shows.
+namespace durable;
+
+/// The effect of an actor's handler, as `Journal` is of the others: with one of them it can't use what is for the other.
+pub service Actor {
+    /// Does all of it, and gives the result of the last. `examples`: see `Journal.may_give`.
+    fn does(commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop };
+    fn running() -> Invocation;
+}
+
+/// A value that an actor keeps for each key, or many of them: see `at`.
+pub struct Cell<T> { pub actor: str, pub name: str }
+
+/// Something for `durable.Actor.commit`. It doesn't compile to forget it.
+pub linear struct Write { priv command: Command }
+
+/// One of many values of that name: `PAID.at(order.id)`.
+pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}/$id" } }
+
+pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Actor } fails { Stop } {
+    if Actor.does([.Get { service: cell.actor.clone(), key: cell.name.clone() }], nothing_to_say)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+}
+
+/// The ids that have a value: `PAID.at(id)` for each. In the order of the alphabet.
+pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Actor } fails { Stop } {
+    from_json<Vec<str>>(Actor.does([.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" }], nothing_to_say)? ?? "[]")?
+}
+
+pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { command: .Set { service: cell.actor.clone(), key: cell.name.clone(), value: std.json.encode(value) } } }
+pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { command: .Clear { service: cell.actor.clone(), key: cell.name.clone() } } }
+
+/// All of these writes and messages, or none of them. After it, they are there whatever happens.
+pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
+    let commands: Vec<Command> = []
+    for write in move writes { let Write { command } = move write; commands.push(command) }
+    commands.push(.Commit)
+    let _ = Actor.does(commands, nothing_to_say)?
+}
+
+/// The key of the actor.
+pub fn Actor.key() -> str needs { Actor } { Actor.running().key.clone() }
+
+/// The same whenever this invocation runs again, and never that of another: for remembering that it did something.
+pub fn Actor.id() -> str needs { Actor } { Actor.running().id.clone() }
+
+/// The time, in milliseconds since the Unix epoch. When it runs again it is another.
+pub fn Actor.now() -> u64 needs { Actor } fails { Stop } { from_json<u64>(Actor.does([.Now], nothing_to_say)? ?? "null")? }
+
+/// Calls the handler, and waits for its result. When this one runs again it gets the result of the same call, as long as `id`
+/// is the same: that is any name for the call, which is unique in this invocation.
+pub fn Handler.once<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, id: str, input: In) -> Out needs { Actor } fails { Stop } {
+    from_json<Out>(Actor.does([.Call { target: target_of(handler), input: std.json.encode(input), once: id.clone() }], nothing_to_say)? ?? "null")?
+}
+
+/// Has the handler called when it is committed, or so long after that.
+pub fn Handler.message<In: std.Json, Out>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) -> Write {
+    Write { command: .Send { target: target_of(handler), input: std.json.encode(input), delay_ms } }
+}
+
+/// Performs the action. When this one runs again it is performed again, with the same `once`: the other side has to know
+/// that by it. `id` is any name for it, which is unique in this invocation.
+pub fn Action.once<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, id: str, input: In) -> Out needs { Actor } fails { Stop } {
+    from_json<Out>(Actor.does([.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: id.clone() }], { => json_examples<Out>() })? ?? "null")?
+}
+
+priv fn nothing_to_say() -> Vec<str> { [] }

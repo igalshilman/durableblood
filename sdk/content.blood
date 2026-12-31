@@ -65,8 +65,8 @@ priv fn end_of_text(bytes: Vec<u8>, start: u64) -> u64 {
 /// The same command with something else in it: `change` gets what each part is called, and what it is.
 fn Command.rewritten(command: Command, change: (str, str) -> str) -> Command {
     match command {
-        .Run { action, input, retry } => .Run { action: action.clone(), input: retold(input, action, change), retry },
-        .Call { target, input } => .Call { target: target.rewritten(change), input: retold(input, target.name(), change) },
+        .Run { action, input, retry, once } => .Run { action: action.clone(), input: retold(input, action, change), retry, once: once.clone() },
+        .Call { target, input, once } => .Call { target: target.rewritten(change), input: retold(input, target.name(), change), once: once.clone() },
         .Send { target, input, delay_ms } => .Send {
             target: target.rewritten(change), input: retold(input, target.name(), change),
             delay_ms: if delay_ms == 0 { 0 } else { changed(delay_ms, "${target.name()}.delay_ms", change) },
@@ -108,7 +108,7 @@ fn Stories.all_said<Out>(stories: Stories<Out>) -> Vec<Said> {
     for ending in stories.endings {
         for call in ending.story.calls {
             let who: str = call.target.name()
-            for entry in call.entries {
+            for entry in call.steps() {
                 let _ = entry.command.rewritten { path, json => note(mut found, who, path, json); json.clone() }
             }
             if call.id == EXPLORED && call.status is .Over(.Ok(text)) {

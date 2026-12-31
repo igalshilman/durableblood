@@ -1,0 +1,200 @@
+/// Actors on Restate: an attempt goes on for as long as Restate listens, and nothing of it is there afterwards but what
+/// it committed.
+///
+/// Within the attempt the handler isn't held while it waits. It is left, and called again when the answer is there: until
+/// then it gets the same answers as before, from memory.
+namespace durable;
+
+/// An attempt of an actor.
+struct Acting {
+    priv vm: restate.recovery.RecoveryVm,
+    priv target: Target,
+    /// `.None` until Restate said what is to be done.
+    priv invocation: Option<Invocation> = .None,
+    priv input: str = "",
+    /// 1 for the first.
+    priv attempt: u32 = 1,
+    /// What came of all it did, and how many of these the handler got since it was called the last time.
+    priv done: Vec<Result<Option<str>, Failure>> = [],
+    priv at: u64 = 0,
+    priv waits: Option<Awaits> = .None,
+    /// The invocation was cancelled, and nothing that the handler called has said so yet.
+    priv is_cancelled: bool = false,
+}
+
+/// What it waits for.
+priv struct Awaits {
+    priv result: restate.NotificationHandle,
+    /// Of a call: where its id comes, and the id once it did.
+    priv callee: Option<restate.NotificationHandle> = .None,
+    priv callee_id: str = "",
+    /// Of keys: what they start with.
+    priv prefix: str = "",
+}
+
+/// As `Connection`, for an actor.
+priv service Stage {
+    fn enter_stage(move acting: Acting);
+    fn leave_stage() -> Option<Acting>;
+}
+
+pub layer Actor.Live: Actor, Stage needs { Actions, restate.Wire, std.sys.Clock } {
+    let on_stage: std.sync.Shared<Mutex<Option<Acting>>> = std.sync.Shared.new_mutex<Option<Acting>>(nobody_acts())
+    fn enter_stage(move acting: Acting) { std.sync.Shared.with_mutex<Option<Acting>, ()>(on_stage, { mut at: Option<Acting> => at = .Some(acting.clone()) }) }
+    fn leave_stage() -> Option<Acting> { std.sync.Shared.with_mutex<Option<Acting>, Option<Acting>>(on_stage, { mut at: Option<Acting> => std.mem.take(mut at) }) }
+    fn does(commands: Vec<Command>, _examples: () -> Vec<str>) -> Option<str> fails { Stop } {
+        std.sync.Shared.with_mutex<Option<Acting>, Result<Option<str>, Stop>>(on_stage, { mut at: Option<Acting> =>
+            let .Some(open) = std.mem.take(mut at) else { return .Err(.Interrupted) }
+            let acting: Acting = open
+            let came = try acting.does(commands)
+            at = .Some(acting)
+            came
+        })?
+    }
+    fn running() -> Invocation {
+        std.sync.Shared.with_mutex<Option<Acting>, Invocation>(on_stage, { mut at: Option<Acting> => if at is .Some(open) && open.invocation is .Some(one) { one.clone() } else { Invocation {} } })
+    }
+}
+
+priv fn nobody_acts() -> Option<Acting> { .None }
+
+/// Takes what Restate says, and goes on as far as it can.
+fn Acting.hear(mut acting: Acting, said: [u8], is_all: bool) needs { Handlers, Stage, restate.Wire } {
+    acting.vm.notify_input(said)
+    let is_ready = try acting.vm.is_ready_to_execute()
+    if !(is_ready is .Ok(true)) { if is_all { acting.vm.notify_input_closed() }; return }
+    if acting.invocation.is_none() {
+        let read = try acting.vm.get_input()
+        let .Ok(input) = read else { return }
+        acting.invocation = .Some(Invocation { id: input.invocation_id.clone(), key: input.key.clone() })
+        acting.input = std.text.from_utf8_lossy(input.input.view_of())
+        acting.attempt = input.attempt
+        acting.is_cancelled = acting.vm.is_cancelled()
+        acting.run()
+    }
+    loop {
+        let next = try acting.vm.take_next_notification()
+        let .Ok(.Some(news)) = next else { break }
+        let was_waiting: bool = acting.waits.is_some()
+        acting.note(news)
+        if was_waiting && acting.waits.is_none() { acting.run() }
+    }
+    if is_all { acting.vm.notify_input_closed() }
+}
+
+/// Calls the handler, from its first line.
+priv fn Acting.run(mut acting: Acting) needs { Handlers, Stage, restate.Wire } {
+    acting.at = 0
+    let call = Serving { target: acting.target.clone(), input: acting.input.clone() }
+    Stage.enter_stage(acting.clone())
+    let served = try Handlers.serve(mut call)
+    if Stage.leave_stage() is .Some(left) { acting = left.clone() }
+    if acting.waits.is_some() || acting.vm.state() == .Closed { return }
+    let result: Result<str, Failure> = match served {
+        .Err(.Failed(failure)) => .Err(failure.clone()),
+        .Err(.Interrupted) => return acting.vm.notify_error(restate.Error.new(500, "the handler failed with .Interrupted by itself")),
+        .Ok(_) => call.output ?? .Err(Failure { message: "the handler gave no result" }),
+    }
+    // A failure to write the end is in the output already.
+    let _ended = try acting.vm.end(match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })
+}
+
+priv fn Acting.does(mut acting: Acting, commands: Vec<Command>) -> Option<str> needs { Actions, restate.Wire, std.sys.Clock } fails { Stop } {
+    acting.at += 1
+    if acting.at > acting.done.len() {
+        // It didn't care that it was interrupted.
+        if acting.waits.is_some() || acting.vm.state() == .Closed { fail .Interrupted }
+        for command in commands {
+            let issued = try acting.issue(command)
+            // Restate was told.
+            if issued is .Err(_) { fail .Interrupted }
+        }
+        // What is known already isn't worth an interruption.
+        while acting.waits.is_some() {
+            let next = try acting.vm.take_next_notification()
+            let .Ok(.Some(news)) = next else { break }
+            acting.note(news)
+        }
+        if acting.done.len() < acting.at { fail .Interrupted }
+    }
+    match acting.done[acting.at - 1] { .Ok(came) => came.clone(), .Err(failure) => fail .Failed(failure.clone()) }
+}
+
+priv fn Acting.issue(mut acting: Acting, command: Command) needs { Actions, restate.Wire, std.sys.Clock } fails { restate.Error } {
+    if command is .Set { .. } | .Clear { .. } | .Send { .. } | .Commit && !acting.vm.is_in_group() { acting.vm.atomic_group_start()? }
+    match command {
+        .Get { key, .. } => acting.waits = .Some(Awaits { result: acting.vm.state_get(.UserObject, key)? }),
+        .Keys { prefix, .. } => acting.waits = .Some(Awaits { result: acting.vm.state_get_keys(.UserObject)?, prefix: prefix.clone() }),
+        .Set { key, value, .. } => { let _ = acting.vm.state_set(.UserObject, key, std.bytes.of_str(value))? },
+        .Clear { key, .. } => { let _ = acting.vm.state_clear(.UserObject, key)? },
+        .Send { target, input, delay_ms } => { let _ = acting.vm.send(to_core(target), std.bytes.of_str(input), if delay_ms == 0 { .None } else { .Some(restate.Duration.from_millis(now_ms().saturating_add(delay_ms))) })? },
+        .Commit => {
+            if acting.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { acting.waits = .Some(Awaits { result }) }
+        },
+        .Call { target, input, once } => {
+            let to: restate.Target = to_core(target)
+            to.idempotency_key = .Some(acting.known_as(once))
+            let made: restate.CallHandle = acting.vm.call(to, std.bytes.of_str(input))?
+            acting.waits = .Some(Awaits { result: made.result, callee: .Some(made.invocation_id) })
+        },
+        .Now => acting.done.push(.Ok(.Some("${now_ms()}"))),
+        .Run { action, input, retry, once } => acting.perform(action, input, retry, once),
+        // They need a journal, and so don't compile in an actor.
+        .Sleep { .. } | .Awakeable { .. } | .Complete { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .CompletePromise { .. } => return,
+    }
+}
+
+/// The other side knows it by this, whenever it is done again.
+priv fn Acting.known_as(acting: Acting, once: str) -> str { "${if acting.invocation is .Some(one) { one.id } else { "" }}/$once" }
+
+priv fn Acting.perform(mut acting: Acting, name: str, input: str, retry: Retry, once: str) needs { Actions, restate.Wire } {
+    let call = Performing { name: name.clone(), input: input.clone(), once: acting.known_as(once) }
+    let tried = try Actions.perform(mut call)
+    let result: Result<str, Failure> = match tried {
+        .Ok(_) => call.output ?? .Err(Failure { message: "" }),
+        .Err(.ForGood(failure)) => if retry == .Forever { return acting.try_again("$failure") } else { .Err(failure.clone()) },
+        .Err(.Retry(why)) => if retry is .AtMost(most) && acting.attempt >= most { .Err(Failure { message: why.clone() }) } else { return acting.try_again(why) },
+    }
+    if call.output.is_none() && tried is .Ok(_) { return acting.try_again("nobody performs $name: the actions here lack $name.Acts") }
+    acting.done.push(match move result { .Ok(text) => .Ok(.Some(text)), .Err(failure) => .Err(failure) })
+}
+
+/// Restate has it run again, after a while.
+priv fn Acting.try_again(mut acting: Acting, why: str) needs { restate.Wire } { acting.vm.notify_error(restate.Error.new(500, why.clone())) }
+
+priv fn Acting.note(mut acting: Acting, news: restate.recovery.Notification) needs { restate.Wire } {
+    if news.handle == restate.CANCEL_HANDLE {
+        acting.is_cancelled = true
+        return acting.cancel_callee()
+    }
+    let .Some(waits) = acting.waits else { return }
+    if waits.callee == .Some(news.handle) {
+        if news.value is .InvocationId(id) { acting.waits = .Some(Awaits { callee_id: id.clone(), ..waits.clone() }) }
+        return if acting.is_cancelled { acting.cancel_callee() }
+    }
+    if news.handle != waits.result { return }
+    acting.done.push(match news.value {
+        .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
+        .Failure(failure) => .Err(Failure { message: failure.message.clone(), code: failure.code }),
+        .StateKeys(keys) => .Ok(.Some(ids_of(keys, waits.prefix))),
+        .Void | .InvocationId(_) => .Ok(.None),
+    })
+    // The handler hears of it by that.
+    if waits.callee.is_some() && news.value is .Failure(failure) && failure.code == CANCELLED.code { acting.is_cancelled = false }
+    acting.waits = .None
+}
+
+/// Once cancelled, so is what it calls. The handler then hears what became of that.
+priv fn Acting.cancel_callee(mut acting: Acting) needs { restate.Wire } {
+    let .Some(waits) = acting.waits else { return }
+    if waits.callee_id.is_empty() { return }
+    // If this fails Restate was told.
+    let _asked = try acting.vm.cancel_invocation(waits.callee_id)
+}
+
+/// Those that start with the prefix, without it, as JSON.
+fn ids_of(names: Vec<str>, prefix: str) -> str {
+    let ids: Vec<str> = [name[prefix.len()..].clone() for name in names if name.starts_with(prefix)]
+    ids.sort()
+    std.json.encode(ids)
+}

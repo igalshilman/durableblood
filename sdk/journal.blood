@@ -70,8 +70,9 @@ pub fn Target.object(target: Target) -> str { "${target.service}/${target.key}" 
 
 @derive(Eq)
 pub enum Command {
-    Run { action: str, input: str, retry: Retry }
-    Call { target: Target, input: str }
+    /// `once`, here and in a call: of an actor, what it calls it by. Else empty, as the journal knows it by its place.
+    Run { action: str, input: str, retry: Retry, once: str }
+    Call { target: Target, input: str, once: str }
     Send { target: Target, input: str, delay_ms: u64 }
     Sleep { ms: u64 }
     /// The time, in milliseconds since the Unix epoch.
@@ -87,20 +88,36 @@ pub enum Command {
     AwaitPromise { service: str, name: str }
     PeekPromise { service: str, name: str }
     CompletePromise { service: str, name: str, result: Result<str, Failure> }
+    /// The names of what an actor keeps that start with this, without that.
+    Keys { service: str, prefix: str }
+    /// What an actor did since the last one happens, all of it.
+    Commit
+}
+
+/// What an actor calls it by, if it is something that it does again when it runs again.
+fn Command.once(command: Command) -> str { match command { .Run { once, .. } | .Call { once, .. } => once.clone(), _ => "" } }
+
+/// Both are the same for the other side: an action or a handler, and what it is called by.
+fn Command.is_again(command: Command, other: Command) -> bool {
+    match command {
+        .Run { action, once, .. } => !once.is_empty() && other is .Run { action: same, once: again, .. } && action == same && once == again,
+        .Call { target, once, .. } => !once.is_empty() && other is .Call { target: same, once: again, .. } && target == same && once == again,
+        _ => false,
+    }
 }
 
 /// Whether a cancellation waits for its result, and interrupts the wait after it instead.
 ///
 /// What always works does, so that a handler can undo what it did without looking out for that. And
 /// so does a call: it is cancelled too, and tells what it did all the same. Nobody else would.
-priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .PeekPromise { .. } | .CompletePromise { .. } }
+priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .PeekPromise { .. } | .CompletePromise { .. } | .Commit | .Keys { .. } }
 
 /// As a story tells it.
 impl std.Show for Command {
     fn show(command: Self, mut out: str) {
         out.push(match command {
             .Run { action, input, .. } => "$action($input)",
-            .Call { target, input } => "call $target($input)",
+            .Call { target, input, .. } => "call $target($input)",
             .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
             .Sleep { ms } => "a timer of $ms ms",
             .Now => "read the time",
@@ -113,6 +130,8 @@ impl std.Show for Command {
             .AwaitPromise { name, .. } => "the promise $name",
             .PeekPromise { name, .. } => "look at the promise $name",
             .CompletePromise { name, result: .Ok(value), .. } => "resolve the promise $name with $value",
+            .Keys { prefix, .. } => "read the ids of ${prefix[0..prefix.len() - 1]}",
+            .Commit => "commit",
             .CompletePromise { name, result: .Err(failure), .. } => "reject the promise $name: $failure",
         })
     }

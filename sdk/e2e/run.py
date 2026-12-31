@@ -2,12 +2,12 @@
 """Runs the template and the examples behind a real restate-server, and checks what comes out.
 
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
-the version of the protocol it speaks. What they write stays in a temporary directory.
+the version of the protocol it speaks, or `actors` for the example with those. That takes a server that knows them. What they write stays in a temporary directory.
 """
 import base64, collections, concurrent.futures, http.server, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
-version = int(sys.argv[3])
+version = sys.argv[3]
 work = tempfile.mkdtemp(prefix="examples-e2e-")
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 running = []
@@ -249,22 +249,66 @@ def tutorial(_):
     expect("and a workflow runs once", (call("Loan/a1/run", 900)[0], len(re.findall("900 cents", log_of("tutorial")))), (409, 1))
     expect("a payment", call("Checkout/pay", {"id": "c1", "item": "book", "cents": 900}), (200, "payment-c1"))
 
+def wallet(process):
+    def order(id, item="book", cents=30): return {"id": id, "who": "ann", "item": item, "cents": cents}
+    def money(): return call("Wallet/ann/money")[1]
+    expect("an actor commits", call("Wallet/ann/fill", {"id": "salary", "cents": 200_00}), (200, 200_00))
+    expect("once, whoever asks again", call("Wallet/ann/fill", {"id": "salary", "cents": 200_00}), (200, 200_00))
+    expect("a view reads it", money(), 200_00)
+    expect("an actor calls another, acts, and sends", call("Shop/1/buy", order("1")), (200, "Sent"))
+    eventually("the letter is written", lambda: "writes ann: book is on its way as parcel-1" in log_of("wallet"))
+    expect("and asked again it knows", call("Shop/1/buy", order("1")), (200, "Sent"))
+    expect("the money is gone once", money(), 199_70)
+    expect("it is too heavy", call("Shop/2/buy", order("2", "piano")), (200, "Refused"))
+    eventually("the money comes back", lambda: money() == 199_70)
+    expect("a view reads ids", call("Wallet/ann/payments"), (200, ["1", "2", "salary"]))
+
+    def asked(id): return id_in_log("wallet", rf"May ann buy {id}\? (\S+)")
+    bought = send("Shop/4/buy", order("4", "bike", 100_00))
+    resolve(asked("bike"), True)
+    expect("it waits for one with a journal", outcome(bought), (200, "Sent"))
+    refused = send("Shop/5/buy", order("5", "boat", 100_00))
+    resolve(asked("boat"), False)
+    expect("which says no", outcome(refused), (200, "Refused"))
+
+    crashed = send("Shop/6/buy", order("6", "ring", 99_00 + 1_00))
+    permit = asked("ring")
+    call("Wallet/ann/fill", {"id": "gift", "cents": 100_00})
+    os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    process = start_example("wallet")
+    resolve(permit, True)
+    expect("it crashes, and runs again", outcome(crashed), (200, "Sent"))
+    expect("and asked once", log_of("wallet").count("May ann buy ring?"), 1)
+    expect("and paid once", money(), 199_70 - 100_00 + 100_00 - 100_00)
+
+    stopped = send("Shop/7/buy", order("7", "yacht", 100_00))
+    asked("yacht")
+    expect("it can be cancelled", cancel(stopped)[0], 202)
+    expect("and hears so from who it waits for", outcome(stopped)[0], 409)
+    expect("before it pays", "7" in call("Wallet/ann/payments")[1], False)
+
+    before = money()
+    many = [(f"Shop/m{n}/buy", order(f"m{n}", "pen", 1)) for n in range(40)]
+    expect("many at once", {answer for answer in at_once(*many)}, {(200, "Sent")})
+    expect("each pays once", money(), before - 40)
+
 def main():
     bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
     threading.Thread(target=bank.serve_forever, daemon=True).start()
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
           # 1.8 speaks V7 at most without it.
-          RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version >= 8).lower())
-    checks = [app, tutorial, shop, transfer, signup, lock, agent, escrow]
+          RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version != "7").lower())
+    checks = [wallet] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
-        eventually(f"{name} is up", lambda: request(PORTS[name], "/health", method="GET")[0] == 200)
-        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}", "use_http_11": True})[0] == 201, 60)
-    eventually("the server is ready", lambda: call("Stock/book/left")[0] == 200)
+        eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}", "use_http_11": version != "actors"})[0] == 201, 60)
+    eventually("the server is ready", lambda: call("Wallet/nobody/money" if version == "actors" else "Stock/book/left")[0] == 200)
     for check, process in zip(checks, processes): check(process)
+    if version == "actors": return
     spoken = {"query": "select distinct pinned_service_protocol_version as version from sys_invocation where pinned_service_protocol_version is not null"}
-    expect(f"all of it with V{version}", request(ADMIN, "/query", spoken)[1]["rows"], [{"version": version}])
+    expect(f"all of it with V{version}", request(ADMIN, "/query", spoken)[1]["rows"], [{"version": int(version)}])
 
 try: main()
 except BaseException as error:

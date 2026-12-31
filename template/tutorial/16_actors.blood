@@ -1,0 +1,117 @@
+/// # 16. Actors
+///
+/// All handlers so far have a journal: each step is recorded, and after a crash it is replayed. An **actor** has none. It is an
+/// object that remembers what it **commits**, and nothing else. When it crashes it runs again from its first line, and finds
+/// there what it committed before.
+///
+/// So there is no history to be compatible with, and an actor may work for days, or be changed while it does. In return
+/// you have to think of one thing: **what if it runs again from here?** There are three answers, and this lesson has each:
+///
+/// - commit, together with what it did, that it did it. Then look at that first;
+/// - ask others by `once("a name", ..)`: when it runs again it asks by the same name, and they do it once;
+/// - make a message a part of the commit: `X.message(..)` is sent just when the rest of it is there.
+///
+/// The compiler keeps the two apart: an actor `needs { durable.Actor }`, and nothing of the journal works in there. But everybody
+/// can call everybody.
+///
+/// In testing: an actor **crashes**, wherever it waits, and right after an action worked. You don't have to ask for that.
+///
+/// It takes a Restate that knows the protocol of actors, which 1.8.2 doesn't yet. So this lesson isn't served with the others:
+/// see the example `wallet` of the SDK.
+namespace tutorial.actors;
+
+@derive(durable.Value)
+pub struct Coin { pub id: str, pub cents: u64 }
+
+/// What a jar keeps, and the ids of the coins in it: `COINS.at(id)` is one of many.
+pub const CENTS: durable.Cell<u64> = durable.Cell { actor: "Jar", name: "cents" }
+pub const COINS: durable.Cell<bool> = durable.Cell { actor: "Jar", name: "coins" }
+
+/// What was in it whenever it was emptied, by the invocation that did.
+pub const EMPTIED: durable.Cell<u64> = durable.Cell { actor: "Jar", name: "emptied" }
+
+pub const GOAL: u64 = 100
+
+/// Puts a coin in, once, and tells the parents when there is enough. Gives back what is in it.
+@derive(durable.ActorHandler)
+pub fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let before: u64 = CENTS.get()? ?? 0
+    if COINS.at(coin.id).get()?.is_some() { return before }
+    let cents: u64 = before + coin.cents
+    let writes: Vec<durable.Write> = [COINS.at(coin.id).set(true), CENTS.set(cents)]
+    if before < GOAL && cents >= GOAL { writes.push(Parents.hear.message("the jar of ${durable.Actor.key()} is full")) }
+    durable.Actor.commit(move writes)?
+    cents
+}
+
+/// Takes all of it to the bank. When it crashes after that and before the commit, it asks the bank again, by the same `once`.
+/// And when it crashes after the commit the jar is empty, and what it was to answer is only in `EMPTIED`.
+@derive(durable.ActorHandler)
+pub fn Jar.empty() -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let me: durable.Cell<u64> = EMPTIED.at(durable.Actor.id())
+    if me.get()? is .Some(cents) { return cents }
+    let cents: u64 = CENTS.get()? ?? 0
+    if cents == 0 { return 0 }
+    take_to_bank.once("bank", cents)?
+    durable.Actor.commit([CENTS.clear(), me.set(cents)])?
+    cents
+}
+
+/// Only reads, and beside whoever writes.
+@derive(durable.ActorView)
+pub fn Jar.coins() -> Vec<str> needs { durable.Actor } fails { durable.Stop } { COINS.ids()? }
+
+@derive(durable.ActForever)
+pub fn take_to_bank(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents cents go to the bank") }
+
+/// This one has a journal. An actor calls it, or sends it something, as any other.
+@derive(durable.Service)
+pub fn Parents.hear(news: str) needs { durable.Journal } fails { durable.Stop } { call_parents.run(news)? }
+
+@derive(durable.Act)
+pub fn call_parents(news: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("Hello? $news") }
+
+pub bundle Jar.Handlers = { durable.Nobody.Serves, Jar.put.Serves, Jar.empty.Serves, Jar.coins.Serves, Parents.hear.Serves }
+pub bundle Jar.Actions = { durable.Nobody.Acts, take_to_bank.Acts, call_parents.Acts }
+
+test "a coin counts once, and so does the news" {
+    provide { durable.Anything, Jar.Handlers } {
+        let start = durable.Start { state: [CENTS.of("ann").holding(80)] }
+        durable.check(Jar.put_handler.of("ann"), Coin { id: "c9", cents: 20 }, start) { mut stories =>
+            stories.expect_always("it is in the jar") { end => end.outcome is .Returned(_) && end.state(CENTS.of("ann")) == .Some(100) && end.state(COINS.at("c9").of("ann")) == .Some(true) }
+            stories.expect_always("the parents hear of it") { end => end.called(Parents.hear_handler) == ["the jar of ann is full"] && end.asked(call_parents_action) == ["the jar of ann is full"] }
+            stories.expect_always("whoever put it hears how much there is") { end => end.outcome == .Returned(100) }
+            stories.expect_sometimes("it crashes after the commit") { end => end.story().contains("crashes") }
+        }
+    }
+}
+
+test "the news is told once, not with every coin after that" {
+    provide { durable.Anything, Jar.Handlers } {
+        let start = durable.Start { state: [CENTS.of("ann").holding(80)], beside: [Jar.put_handler.of("ann").with(Coin { id: "c2", cents: 20 })] }
+        let stories = durable.explore(Jar.put_handler.of("ann"), Coin { id: "c1", cents: 20 }, start)
+        stories.expect_always("two coins, one call") { end => end.state(CENTS.of("ann")) == .Some(120) && end.called(Parents.hear_handler).len() == 1 }
+    }
+}
+
+test "the bank gets it once" {
+    provide { durable.Anything, Jar.Handlers } {
+        let start = durable.Start { state: [CENTS.of("ann").holding(80)], cancellations: 1 }
+        durable.check(Jar.empty_handler.of("ann"), durable.Nothing {}, start) { mut stories =>
+            stories.expect_always("all of it") { end => end.asked(take_to_bank_action) == [80] && end.outcome == .Returned(80) }
+            stories.expect_always("and the jar is empty") { end => end.state(CENTS.of("ann")).is_none() }
+            stories.expect_sometimes("asked twice, by the same key") { end => end.performed(take_to_bank_action) == [80, 80] }
+        }
+    }
+}
+
+test "whoever looks sees the coins" {
+    provide { durable.Anything, Jar.Handlers } {
+        let start = durable.Start { state: [COINS.at("c2").of("ann").holding(true), COINS.at("c1").of("ann").holding(true)] }
+        let stories = durable.explore(Jar.coins_handler.of("ann"), durable.Nothing {}, start)
+        stories.expect_always("by their ids") { end => end.outcome == .Returned(["c1", "c2"]) }
+    }
+}
+
+// Try it: don't look at `COINS` in `put`. The first test tells of a crash right after the commit, and of 120 cents. Then forget
+// `EMPTIED`: the bank still has the money once, but whoever emptied the jar hears that nothing was in it.

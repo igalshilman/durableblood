@@ -2,7 +2,7 @@
 
 The SDK runs on a port of [sdk-shared-core](https://github.com/restatedev/sdk-shared-core), the state machine that
 Restate's SDKs share, from Rust (9.0.0) to Blood. It speaks the protocol with Restate: it replays the journal, sends commands, and
-decides what an invocation waits for. Paths are from the root of the repository. There are two: the invocation VM, and the explicit recovery VM for handlers without a journal.
+decides what an invocation waits for. Paths are from the root of the repository. There are two: the invocation VM, and the explicit recovery VM for actors, which have no journal.
 
 The behavior is Rust's; the design leans on what Blood can prove:
 
@@ -23,12 +23,13 @@ The behavior is Rust's; the design leans on what Blood can prove:
   (`restate/core/error.blood`, `restate/recovery/fault.blood`).
 
 `sdk/conformance_tests.blood` checks that the stories of the SDK's tests are what the real VM does, in both directions.
+`sdk/acting_tests.blood` does that for actors: 1,000 random ones, with crashes, lost messages and cancellations.
 
 ## What is where
 
 | | |
 |---|---|
-| `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM |
+| `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM. For actors: `actor.blood` is what they use, `acting.blood` runs them on the explicit recovery VM, and `streams.blood` serves them over HTTP/2 |
 | `template/` | what somebody clones to begin with: a service, the guide, the tutorial, and `service.py`, which is `make try` |
 | `restate/core/` | the vocabulary: types, errors, retry policies |
 | `restate/wire/` | message types, framing, how replay compares commands, the `Wire` effect |
@@ -50,6 +51,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
     make hooks        # has git do both by itself, when you commit and when you push
     make template     # template/ alone, with the SDK fetched by Git, as whoever clones it has it
     make e2e          # the template, its tutorial and the examples, on a real restate-server from npm
+    make e2e-actors   # the actors, on one that knows them: from an image, with docker
     make all          # also compares with Rust again, and plants bugs that the tests have to catch
 
 CI runs all of it for every push, but for the planted bugs: those once a week.

@@ -18,7 +18,15 @@ pub enum Kind {
     Shared
     /// Of a workflow: once for each key, and never again. It writes state too.
     Workflow
+    /// Of an actor: one at a time for each key, and it commits.
+    Actor
+    /// Of an actor, beside the one that commits. Only reads.
+    View
 }
+
+/// Whether nobody else has the object meanwhile.
+fn Kind.is_exclusive(kind: Kind) -> bool { kind is .Exclusive | .Actor }
+fn Kind.is_of_actor(kind: Kind) -> bool { kind is .Actor | .View }
 
 /// A handler, for others to call and for `Handlers` to serve.
 pub struct Handler<In, Out> {
@@ -53,7 +61,7 @@ pub fn Action.run<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out
 
 /// Starts an action without waiting for it, to do several at once. It has to be waited for.
 pub fn Action.start<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry })?
+    let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: "" })?
     Journal.may_give(issued.slot, { => json_examples<Out>() })
     Future<Out> { slot: issued.slot }
 }
@@ -83,7 +91,7 @@ pub fn Handler.until_done<In: std.Json, Out: std.Json>(handler: Handler<In, Out>
 }
 
 pub fn Handler.start<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
-    let issued: Issued = Journal.issue(.Call { target: target_of(handler), input: std.json.encode(input) })?
+    let issued: Issued = Journal.issue(.Call { target: target_of(handler), input: std.json.encode(input), once: "" })?
     Future<Out> { slot: issued.slot }
 }
 

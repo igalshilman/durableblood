@@ -4,22 +4,27 @@ namespace durable;
 /// What runs handlers on Restate. It goes between your two layers, as each needs the one before:
 ///
 ///     provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
-pub bundle Live = { Output, Journal.Live }
+pub bundle Live = { Output, Journal.Live, Actor.Live }
 
 /// Listens at the port in the environment variable `PORT`, or else at `port`. On every interface, and
 /// it doesn't check who asks: only Restate should be able to reach it.
 /// It takes one request after the other, so a slow action holds the others up.
-pub fn serve(port: u16 = 9080) needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+///
+/// It speaks HTTP/1.1, or HTTP/2 if there are actors: Restate has to be told of the first when it is registered.
+pub fn serve(port: u16 = 9080) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_JOURNAL } }
     let at: u16 = port_of(std.sys.Env.var("PORT"), port)
+    if has_actors(served()) { return serve_streams(at) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) } }
     try { provide { Endpoint } { http.serve_with(at, options, { _ms => http.TickAction.Continue })? } } catch {
         // The routes are always the same.
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
         | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => assert false,
         // Such as that somebody else has it, which is code 98 on Linux.
-        std.sys.IoError { kind, path } => fail std.sys.io(kind, if path.is_empty() { "port $at" } else { path }),
+        std.sys.IoError { kind, path } => fail at_port(kind, path, at),
     }
 }
+
+priv fn at_port(kind: std.sys.IoKind, path: str, port: u16) -> std.sys.IoError { std.sys.io(kind, if path.is_empty() { "port $port" } else { path }) }
 
 priv fn port_of(set: Option<str>, other: u16) -> u16 {
     let number: Option<u64> = try std.num.parse_u64(set ?? "")
@@ -27,6 +32,9 @@ priv fn port_of(set: Option<str>, other: u16) -> u16 {
 }
 
 priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
+
+/// How the endpoint calls itself.
+const SERVER: str = "restate-sdk-blood/0.1.0"
 
 priv layer Endpoint: http.App needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -38,6 +46,6 @@ priv layer Endpoint: http.App needs { Handlers, Connection, restate.Wire, restat
         let request = Request { path: std.text.from_utf8_lossy(req.path()), content_type: req.header("content-type") ?? "" }
         request.body.push_bytes(req.body_bytes())
         let response: Response = respond(request)
-        http.Response.bytes(response.status, response.body.clone()).with_header("content-type", response.content_type).with_header("x-restate-server", "restate-sdk-blood/0.1.0")
+        http.Response.bytes(response.status, response.body.clone()).with_header("content-type", response.content_type).with_header("x-restate-server", SERVER)
     }
 }

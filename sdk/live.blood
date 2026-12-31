@@ -96,9 +96,9 @@ priv fn Session.issue(mut s: Session, command: Command) -> Issued needs { restat
 
 priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
     let handle: restate.NotificationHandle = match command {
-        .Run { action, input, retry } => return s.start_run(action, .Action { name: action.clone(), input: input.clone(), retry })?,
+        .Run { action, input, retry, .. } => return s.start_run(action, .Action { name: action.clone(), input: input.clone(), retry })?,
         .Now => return s.start_run("now", .ReadTime)?,
-        .Call { target, input } => s.vm.sys_call(to_core(target), std.bytes.of_str(input))?.result,
+        .Call { target, input, .. } => s.vm.sys_call(to_core(target), std.bytes.of_str(input))?.result,
         .Send { target, input, delay_ms } => {
             let at: Option<restate.Duration> = if delay_ms == 0 { .None } else { .Some(restate.Duration.from_millis(now_ms().saturating_add(delay_ms))) }
             s.vm.sys_send(to_core(target), std.bytes.of_str(input), at)?
@@ -114,6 +114,8 @@ priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restat
         .AwaitPromise { name, .. } => s.vm.sys_get_promise(name)?,
         .PeekPromise { name, .. } => s.vm.sys_peek_promise(name)?,
         .CompletePromise { name, result, .. } => s.vm.sys_complete_promise(name, match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?,
+        // It doesn't compile in a handler with a journal.
+        .Keys { .. } | .Commit => return Issued { slot: NO_RESULT },
         .Complete { id, result } => {
             s.vm.sys_complete_awakeable(id, match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?
             return Issued { slot: NO_RESULT }

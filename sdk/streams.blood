@@ -1,0 +1,172 @@
+/// The endpoint over HTTP/2, for actors: while an attempt goes on, both sides talk. One loop serves all of them.
+namespace durable;
+
+/// An invocation, or anything else that is asked for.
+struct Exchange {
+    priv request: Request,
+    /// Of an actor.
+    priv acting: Option<Acting> = .None,
+    /// Of an actor, nothing more is to be said. Of anything else, it was answered.
+    priv is_over: bool = false,
+}
+
+/// What is to be sent back.
+struct Reply { priv head: Option<Response> = .None, priv body: Vec<u8> = [], priv is_last: bool = false }
+
+/// The next part of a request came.
+fn Exchange.hear(mut exchange: Exchange, said: [u8], is_all: bool) -> Reply needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader } {
+    if exchange.is_over { return Reply {} }
+    if exchange.acting is .Some(now) {
+        let acting: Acting = now.clone()
+        acting.hear(said, is_all)
+        exchange.is_over = acting.vm.should_close_output()
+        exchange.acting = .Some(acting)
+        return Reply { body: restate.Wire.Reader.take(), is_last: exchange.is_over }
+    }
+    exchange.request.body.push_bytes(said)
+    // Restate only stops talking when the invocation is over. But who has a journal can start when all of that is there.
+    if !is_all && !has_journal(exchange.request) { return Reply {} }
+    exchange.is_over = true
+    let response: Response = respond(exchange.request)
+    Reply { body: response.body.clone(), head: .Some(response), is_last: true }
+}
+
+/// Whether the journal is there as far as it goes.
+priv fn has_journal(request: Request) -> bool needs { restate.Wire, restate.Wire.Reader } {
+    let made = try restate.CoreVm.new(.Some(request.content_type.clone()))
+    let .Ok(vm) = made else { return false }
+    let machine: restate.CoreVm = vm
+    let _ = machine.notify_input(request.body.view_of())
+    let is_ready = try machine.is_ready_to_execute()
+    // What it says is for who really runs it.
+    let _said: Vec<u8> = restate.Wire.Reader.take()
+    is_ready is .Ok(true) | .Err(_)
+}
+
+/// Somebody asks for something. An actor is told at once that it's there.
+priv fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
+    let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
+    let is_actor: bool = parts.len() == 3 && parts[0] == "invoke" && served().any({ one => one.kind.is_of_actor() && one.service == parts[1] && one.name == parts[2] })
+    if !is_actor { return (Exchange { request: request.clone() }, Reply {}) }
+    let made = try restate.recovery.RecoveryVm.new(.Some(request.content_type.clone()))
+    match move made {
+        .Err(error) => (Exchange { request: request.clone(), is_over: true }, Reply { head: .Some(Response { status: error.code }), body: std.bytes.of_str(error.message), is_last: true }),
+        .Ok(vm) => {
+            let content_type: str = vm.response_head().headers[0].value.clone()
+            let acting = Acting { vm, target: Target { service: parts[1].clone(), handler: parts[2].clone() } }
+            (Exchange { request: request.clone(), acting: .Some(acting) }, Reply { head: .Some(Response { content_type }) })
+        },
+    }
+}
+
+// --- The network
+
+/// Stands for the port among the connections, which go by their descriptors.
+priv const NEW_PEERS: std.sys.Token = std.sys.Token { raw: 4_294_967_295 }
+
+/// In nanoseconds: until who doesn't take what it is sent is given up, and until there is nothing more to read for now.
+priv const A_WHILE: u64 = 10_000_000_000
+priv const A_MOMENT: u64 = 100_000
+
+/// A connection.
+priv struct Peer { priv fd: i32, priv socket: http.H2Socket, priv exchanges: std.BTreeMap<u32, Exchange> }
+
+/// Serves on HTTP/2, without TLS, as Restate talks to who isn't told otherwise.
+priv fn serve_streams(port: u16) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_octets([0, 0, 0, 0]), port }, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    // It goes on until the process ends, or the port fails.
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), NEW_PEERS, std.sys.Interest.of(.Readable))?
+    let peers: Vec<Peer> = []
+    defer hang_up(move peers)
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        for event in events.clone() {
+            if event.token == NEW_PEERS {
+                // Another is an event of its own.
+                let came = try std.sys.Net.accept_nonblocking(listener)
+                match move came { .Ok(accepted) => welcome(mut poller, mut peers, move accepted), .Err(_) => () }
+                continue
+            }
+            let fd: i32 = event.token.raw.to_i32()
+            let .Some(at) = peers.find_index({ one => one.fd == fd }) else { continue }
+            if peers[at].talk() { continue }
+            let _gone = try std.sys.Poll.deregister(mut poller, fd)
+            let gone = try peers.swap_remove(at)
+            match move gone { .Ok(peer) => hang_up([peer]), .Err(_) => () }
+        }
+    }
+}
+
+priv fn hang_up(move peers: Vec<Peer>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for peer in move peers { let Peer { socket, .. } = move peer; socket.close() }
+}
+
+/// Takes the connection in. One that doesn't work is dropped: Restate makes another.
+priv fn welcome(mut poller: std.sys.Poller, mut peers: Vec<Peer>, move accepted: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    let fd: i32 = std.os.into_raw(move accepted)
+    let made = try http.H2Socket.accept(std.os.from_raw(fd), http.H2Config { max_streams: 1_000, max_send_body: MAX_JOURNAL, max_send_buffered: MAX_JOURNAL, max_resets: 1_000_000, ..http.H2Config.streaming() })
+    let .Ok(socket) = move made else { return }
+    let _watched = try std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: fd.to_u64() }, std.sys.Interest.of(.Readable))
+    peers.push(Peer { fd, socket, exchanges: std.BTreeMap.new() })
+}
+
+/// Goes on with all that the connection has to say. `false` when it is over.
+priv fn Peer.talk(mut peer: Peer) -> bool needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let sent = try peer.socket.flush(std.sys.Clock.now() + A_WHILE)
+        if sent is .Err(_) { return false }
+        let came: Option<http.H2Poll> = try peer.socket.poll_stream(std.sys.Clock.now() + A_MOMENT)
+        let .Some(polled) = move came else { return false }
+        match move polled {
+            .Eof => return false,
+            .Timeout => return true,
+            .Progress => (),
+            .Event(event) => { let answered = try peer.answer(move event); if answered is .Err(_) { return false } },
+        }
+    }
+}
+
+priv fn Peer.answer(mut peer: Peer, move event: http.H2StreamEvent) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader } fails { http.H2Error } {
+    match move event {
+        .Headers { stream, headers, end_stream } => {
+            let (exchange, reply): (Exchange, Reply) = open_exchange(Request { path: header(headers, ":path"), content_type: header(headers, "content-type") })
+            peer.reply(stream, reply)?
+            peer.goes_on(stream, exchange, [], end_stream)?
+        },
+        .Data { stream, bytes, end_stream } => {
+            peer.socket.release_stream_capacity(stream, bytes.len())?
+            if peer.exchanges.remove(stream) is .Some(exchange) { peer.goes_on(stream, exchange, bytes.view_of(), end_stream)? }
+        },
+        .Trailers { stream, .. } => if peer.exchanges.remove(stream) is .Some(exchange) { peer.goes_on(stream, exchange, [], true)? },
+        // Restate has lost interest.
+        .Reset { stream, .. } => { let _ = peer.exchanges.remove(stream) },
+        .Informational { .. } | .GoAway { .. } => (),
+    }
+}
+
+priv fn Peer.goes_on(mut peer: Peer, stream: u32, exchange: Exchange, said: [u8], is_all: bool) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader } fails { http.H2Error } {
+    let next: Exchange = exchange.clone()
+    peer.reply(stream, next.hear(said, is_all))?
+    if !is_all && !next.is_over { peer.exchanges.insert(stream, next) }
+}
+
+priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error } {
+    if !peer.socket.has_stream(stream) { return }
+    if reply.head is .Some(head) {
+        peer.socket.send_headers(stream, [
+            http.H2Field { name: std.bytes.of_str(":status"), value: std.bytes.of_str("${head.status}") },
+            http.H2Field { name: std.bytes.of_str("content-type"), value: std.bytes.of_str(head.content_type) },
+            http.H2Field { name: std.bytes.of_str("x-restate-server"), value: std.bytes.of_str(SERVER) },
+        ], false)?
+    }
+    if !reply.body.is_empty() || reply.is_last { peer.socket.send_data(stream, reply.body.view_of(), reply.is_last)? }
+}
+
+priv fn header(headers: Vec<http.H2Field>, name: str) -> str {
+    for one in headers { if std.text.from_utf8_lossy(one.name.view_of()) == name { return std.text.from_utf8_lossy(one.value.view_of()) } }
+    ""
+}

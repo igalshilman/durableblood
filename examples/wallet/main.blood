@@ -1,0 +1,22 @@
+namespace wallet;
+
+/// Serves the actors at port 9080, over HTTP/2. It takes a Restate that knows the explicit recovery protocol.
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { Wallet.Actions, durable.Live, Wallet.Handlers } { durable.serve()? }
+}
+
+/// Gives the number of the parcel. Who asks again for the same gets the same.
+@derive(durable.Act)
+pub fn ship(order: Order, once: str) -> str needs { std.sys.Stdio } fails { durable.Trouble } {
+    if order.item == "piano" { fail .ForGood(durable.Failure { message: "too heavy" }) }
+    std.sys.Stdio.eprintln("ships ${order.item} as $once")
+    "parcel-${order.id}"
+}
+
+@derive(durable.Act)
+pub fn ask_guard(text: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+@derive(durable.ActForever)
+pub fn post(text: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("writes $text") }
+
+pub bundle Wallet.Actions = { durable.Nobody.Acts, ship.Acts, ask_guard.Acts, post.Acts }

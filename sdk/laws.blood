@@ -69,7 +69,7 @@ pub fn Ending.asked<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In
 pub fn Ending.gave<Out, In, R: std.Json>(ending: Ending<Out>, action: Action<In, R>) -> Vec<R> {
     let found: Vec<R> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             if !(entry.command is .Run { action: name, .. } && name == action.name) || entry.is_left_out { continue }
             if entry.result is .Some(.Ok(.Some(text))) {
                 let decoded = try std.json.decode<R>(text)
@@ -86,7 +86,7 @@ pub fn Ending.failed<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<I
 priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Action<In, R>, counts: (Entry) -> bool) -> Vec<In> {
     let found: Vec<In> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             let .Run { action: name, input, .. } = entry.command else { continue }
             if name != action.name || entry.is_left_out || !counts(entry) { continue }
             let decoded = try std.json.decode<In>(input)
@@ -101,7 +101,7 @@ priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Actio
 pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
     let found: Vec<T> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             if !(entry.command is .Awakeable { name } && name == awakeable.name) { continue }
             if entry.result is .Some(.Ok(.Some(text))) {
                 let decoded = try std.json.decode<T>(text)
@@ -137,7 +137,7 @@ pub fn Ending.rejected<Out, T>(ending: Ending<Out>, awakeable: Awakeable<T>) -> 
 priv fn Ending.completed<Out>(ending: Ending<Out>, name: str) -> Vec<Result<str, Failure>> {
     let found: Vec<Result<str, Failure>> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             if entry.command is .Complete { id, result } && !entry.is_left_out && is_awakeable_of(name, id) { found.push(result.clone()) }
         }
     }
@@ -154,10 +154,10 @@ pub fn Handler.is<In, R>(handler: Handler<In, R>, target: Target) -> bool {
 pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<In> {
     let found: Vec<In> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             if entry.is_left_out { continue }
             let (target, input): (Target, str) = match entry.command {
-                .Call { target, input } => (target.clone(), input.clone()),
+                .Call { target, input, .. } => (target.clone(), input.clone()),
                 .Send { target, input, .. } => (target.clone(), input.clone()),
                 _ => continue,
             }
@@ -173,7 +173,7 @@ pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler
 pub fn Ending.returned<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<R> {
     let found: Vec<R> = []
     for call in ending.story.calls {
-        for entry in call.entries {
+        for entry in call.steps() {
             if !(entry.command is .Call { target, .. } && handler.is(target)) { continue }
             if entry.result is .Some(.Ok(.Some(text))) {
                 let decoded = try std.json.decode<R>(text)

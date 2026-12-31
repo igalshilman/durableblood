@@ -20,6 +20,7 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | [13. Parts](13_parts.blood) | a handler that resolves an awakeable | long chains: each part alone, and all of it once |
 | [14. Real](14_real.blood) | HTTP | actions, alone |
 | [15. Workflow](15_workflow.blood) | once for each key, and promises | handlers of ours that answer, by `beside` |
+| [16. Actors](16_actors.blood) | commits instead of a journal | crashes |
 
 ## What each kind of test is for
 

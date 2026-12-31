@@ -15,6 +15,7 @@
   a failure that nobody looks at.
 - 🗂 **[Services, objects](template/tutorial/06_state.blood) and [workflows](template/tutorial/15_workflow.blood)**, with state, promises, timers
   and calls: all of them in the model.
+- 💥 **[Actors](template/tutorial/16_actors.blood)** that keep what they commit, without a journal. They crash wherever they wait, in every test.
 - 🧩 **All of it from plain functions.** One `@derive`, and there is nothing to register and no code to generate.
 - 🤖 **Made for coding agents.** One prompt to start, one page to learn, one command that says what is wrong.
 
@@ -37,7 +38,7 @@ make lesson N=1    # the first lesson of the tutorial
 **[The template](template)** is all it takes: a small service that works, with its tests, and in one place
 
 - **[the guide](template/AGENTS.md)**: the steps, the reference, what the compiler's errors mean, and how to run it;
-- **[the tutorial](template/tutorial)**: fifteen lessons, one file each, from hello world to HTTP. Each adds something to the
+- **[the tutorial](template/tutorial)**: sixteen lessons, one file each, from hello world to HTTP. Each adds something to the
   code and a way to test it, and has a mistake to try.
 
 **[Examples](examples)** are complete services, with their tests:
@@ -47,6 +48,7 @@ make lesson N=1    # the first lesson of the tutorial
 - [`escrow`](examples/escrow): money that is held until people decide, with deadlines and refunds
 - [`signup`](examples/signup): a link in a mail, and reminders for days
 - [`lock`](examples/lock): a lock that is given to whoever waits longest
+- [`wallet`](examples/wallet): money and orders as actors, without a journal
 - [`agent`](examples/agent): a model that uses tools, and a person who approves what does harm
 
 For a project that you have already, this is the SDK alone. Blood fetches packages by Git: a commit is a release, and
@@ -102,7 +104,8 @@ template, its tutorial and the examples also run on a real Restate server, and b
 What no test here sees: old journals that are replayed by new code, and invocations that are killed.
 
 **This isn't for production.** Blood is a pre-alpha language without backward compatibility, and its cryptography is
-unaudited. It takes a Restate server that speaks protocol V7 or later, such as 1.8.
+unaudited. It takes a Restate server that speaks protocol V7 or later, such as 1.8. Actors
+take one that knows the explicit recovery protocol, such as the image `restate:1.8.2-actors`.
 
 ## Working on the SDK
 

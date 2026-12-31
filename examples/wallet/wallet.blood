@@ -1,0 +1,95 @@
+/// A wallet for each person, and orders that are paid from it: actors.
+///
+/// They have no journal. An actor remembers what it commits, and when it crashes it runs again from its first line. So the
+/// wallet commits that a payment was made together with the money it took. And an order gives a name to all it asks others
+/// for: when it runs again it asks by the same name, and they do it once.
+namespace wallet;
+
+@derive(durable.Value)
+pub struct Order { pub id: str, pub who: str, pub item: str, pub cents: u64 }
+
+@derive(durable.Value)
+pub struct Payment { pub id: str, pub cents: u64 }
+
+@derive(durable.Value, Copy, std.Variants)
+pub enum Status { Sent, Refused }
+
+pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "money" }
+/// By the id of a payment, what it took: 0 if there was too little.
+pub const PAID: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "paid" }
+pub const STATUS: durable.Cell<Status> = durable.Cell { actor: "Shop", name: "status" }
+
+// --- The wallet of a person
+
+@derive(durable.ActorHandler)
+pub fn Wallet.fill(payment: Payment) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let money: u64 = MONEY.get()? ?? 0
+    if PAID.at(payment.id).get()?.is_some() { return money }
+    durable.Actor.commit([PAID.at(payment.id).set(0), MONEY.set(money + payment.cents)])?
+    money + payment.cents
+}
+
+/// Takes the money, if it is there. Whoever asks again with the same id gets the same answer.
+@derive(durable.ActorHandler)
+pub fn Wallet.pay(payment: Payment) -> bool needs { durable.Actor } fails { durable.Stop } {
+    if PAID.at(payment.id).get()? is .Some(cents) { return cents > 0 }
+    let money: u64 = MONEY.get()? ?? 0
+    let cents: u64 = if money >= payment.cents { payment.cents } else { 0 }
+    durable.Actor.commit([PAID.at(payment.id).set(cents), MONEY.set(money - cents)])?
+    cents > 0
+}
+
+/// Gives back what a payment took, once.
+@derive(durable.ActorHandler)
+pub fn Wallet.give_back(id: str) needs { durable.Actor } fails { durable.Stop } {
+    let cents: u64 = PAID.at(id).get()? ?? 0
+    if cents > 0 { durable.Actor.commit([PAID.at(id).set(0), MONEY.set((MONEY.get()? ?? 0) + cents)])? }
+}
+
+@derive(durable.ActorView)
+pub fn Wallet.money() -> u64 needs { durable.Actor } fails { durable.Stop } { MONEY.get()? ?? 0 }
+
+@derive(durable.ActorView)
+pub fn Wallet.payments() -> Vec<str> needs { durable.Actor } fails { durable.Stop } { PAID.ids()? }
+
+// --- An order, whose id is the key
+
+@derive(durable.ActorHandler)
+pub fn Shop.buy(order: Order) -> Status needs { durable.Actor } fails { durable.Stop } {
+    if STATUS.get()? is .Some(status) { return status }
+    if order.cents >= 100_00 && !Guard.allows.once("ask", order)? { return over(.Refused, [])? }
+    if !Wallet.pay.once("pay", order.who, Payment { id: order.id.clone(), cents: order.cents })? { return over(.Refused, [])? }
+    let sent = try ship.once("ship", order)
+    match sent {
+        .Ok(parcel) => over(.Sent, [Letters.write.message("${order.who}: ${order.item} is on its way as $parcel")])?,
+        .Err(.Failed(_)) => over(.Refused, [Wallet.give_back.message(order.who, order.id)])?,
+        .Err(.Interrupted) => fail .Interrupted,
+    }
+}
+
+priv fn over(status: Status, move others: Vec<durable.Write>) -> Status needs { durable.Actor } fails { durable.Stop } {
+    let writes: Vec<durable.Write> = others
+    writes.push(STATUS.set(status))
+    durable.Actor.commit(move writes)?
+    status
+}
+
+// --- Those with a journal, which an actor calls like any other
+
+pub const ALLOWED: durable.Awakeable<bool> = durable.Awakeable { name: "allowed" }
+
+/// Asks a person.
+@derive(durable.Service)
+pub fn Guard.allows(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
+    let asked: durable.Ticket<bool> = ALLOWED.create()?
+    ask_guard.run("May ${order.who} buy ${order.item}? ${asked.id}")?
+    asked.future.wait()?
+}
+
+@derive(durable.Service)
+pub fn Letters.write(text: str) needs { durable.Journal } fails { durable.Stop } { post.run(text)? }
+
+pub bundle Wallet.Handlers = {
+    durable.Nobody.Serves, Wallet.fill.Serves, Wallet.pay.Serves, Wallet.give_back.Serves, Wallet.money.Serves, Wallet.payments.Serves,
+    Shop.buy.Serves, Guard.allows.Serves, Letters.write.Serves,
+}

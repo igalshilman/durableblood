@@ -11,7 +11,8 @@ pub fn respond(request: Request) -> Response needs { Handlers, Connection, resta
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
     if parts == ["health"] { return Response {} }
     if parts == ["discover"] {
-        return Response { content_type: "application/vnd.restate.endpointmanifest.v1+json", body: std.bytes.of_str(manifest(served())) }
+        let all: Vec<Served> = served()
+        return Response { content_type: "application/vnd.restate.endpointmanifest.${if has_actors(all) { "v6" } else { "v1" }}+json", body: std.bytes.of_str(manifest(all)) }
     }
     if parts.len() != 3 || parts[0] != "invoke" { return not_found(request.path) }
     if !served().any({ one => one.service == parts[1] && one.name == parts[2] }) { return not_found(request.path) }
@@ -67,6 +68,8 @@ priv fn served() -> Vec<Served> needs { Handlers } {
     nobody.served.clone()
 }
 
+fn has_actors(handlers: Vec<Served>) -> bool { handlers.any { one => one.kind.is_of_actor() } }
+
 /// What Restate is told of the handlers when the endpoint is registered.
 priv fn manifest(handlers: Vec<Served>) -> str {
     let services: Vec<str> = []
@@ -78,7 +81,7 @@ priv fn manifest(handlers: Vec<Served>) -> str {
         let is_workflow: bool = false
         for one in handlers {
             if one.service != name { continue }
-            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"" }
+            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"", .Actor => ",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"", .View => ",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"" }
             if one.kind != .Service { is_object = true }
             if one.kind == .Workflow { is_workflow = true }
             of_it.push("{\"name\":${std.json.encode(one.name)}$kind,\"input\":{\"required\":false,\"contentType\":\"application/json\"},\"output\":{\"contentType\":\"application/json\",\"setContentTypeIfEmpty\":false}}")
@@ -86,5 +89,8 @@ priv fn manifest(handlers: Vec<Served>) -> str {
         let ty: str = if is_workflow { "WORKFLOW" } else if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
         services.push("{\"name\":${std.json.encode(name)},\"ty\":\"$ty\",\"handlers\":[${std.text.join(of_it, ",")}]}")
     }
-    "{\"protocolMode\":\"REQUEST_RESPONSE\",\"minProtocolVersion\":${restate.VERSIONS[0].number()},\"maxProtocolVersion\":${restate.VERSIONS[restate.VERSIONS.len() - 1].number()},\"services\":[${std.text.join(services, ",")}]}"
+    // An actor hears of an answer while its attempt goes on, and for that Restate has to be able to go on too.
+    let speaks: str = if has_actors(handlers) { "\"protocolMode\":\"BIDI_STREAM\",\"explicitRecoveryProtocol\":{\"minVersion\":1,\"maxVersion\":1}," } else { "\"protocolMode\":\"REQUEST_RESPONSE\"," }
+    let versions: str = if handlers.all({ one => one.kind.is_of_actor() }) { "" } else { "\"minProtocolVersion\":${restate.VERSIONS[0].number()},\"maxProtocolVersion\":${restate.VERSIONS[restate.VERSIONS.len() - 1].number()}," }
+    "{$speaks$versions\"services\":[${std.text.join(services, ",")}]}"
 }

@@ -1,0 +1,218 @@
+/// Actors: what a crash shows, and what it doesn't.
+namespace durable;
+
+priv const BALANCE: Cell<u64> = Cell { actor: "Purse", name: "balance" }
+priv const SEEN: Cell<bool> = Cell { actor: "Purse", name: "seen" }
+
+@derive(durable.Value)
+priv struct Due { id: str, cents: u64 }
+
+/// Takes an amount out of it, once for each payment.
+@derive(ActorHandler)
+priv fn Purse.pay(due: Due) -> bool needs { Actor } fails { Stop } {
+    if SEEN.at(due.id).get()? is .Some(paid) { return paid }
+    let balance: u64 = BALANCE.get()? ?? 0
+    let is_paid: bool = balance >= due.cents
+    Actor.commit([SEEN.at(due.id).set(is_paid), BALANCE.set(if is_paid { balance - due.cents } else { balance })])?
+    is_paid
+}
+
+/// The same, but it forgets to remember it: when it crashes after the commit it takes it twice.
+@derive(ActorHandler)
+priv fn Purse.grab(cents: u64) needs { Actor } fails { Stop } {
+    let balance: u64 = BALANCE.get()? ?? 0
+    Actor.commit([BALANCE.set(balance - std.num.min<u64>(balance, cents))])?
+}
+
+@derive(ActorView)
+priv fn Purse.payments() -> Vec<str> needs { Actor } fails { Stop } { SEEN.ids()? }
+
+@derive(Act)
+priv fn Shop.wrap(item: str, _once: str) -> u64 { item.len() }
+
+priv const BOXES: Cell<u64> = Cell { actor: "Shop", name: "boxes" }
+
+/// Pays, packs, and tells. All of it happens once, whenever it crashes.
+@derive(ActorHandler)
+priv fn Shop.sell(item: str) -> u64 needs { Actor } fails { Stop } {
+    if !Purse.pay.once("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })? { return 0 }
+    let boxes: u64 = Shop.wrap.once("pack", item)?
+    Actor.commit([BOXES.set(boxes), Town.tell.message(item)])?
+    boxes
+}
+
+/// Another reads the message.
+@derive(Service)
+priv fn Town.tell(_item: str) needs { Journal } fails { Stop } { sleep(1)? }
+
+priv bundle Purses = { Anything, Nobody.Serves, Purse.pay.Serves, Purse.grab.Serves, Purse.payments.Serves, Shop.sell.Serves, Town.tell.Serves }
+priv const RICH: Start = Start { failures: 0 }
+
+test "what is remembered with the commit happens once" {
+    provide { Purses } {
+        let start = Start { state: [BALANCE.of("ann").holding(100)], ..RICH }
+        durable.check(Purse.pay_handler.of("ann"), Due { id: "p1", cents: 30 }, start) { mut stories =>
+            stories.expect_always("it is paid once") { end => end.outcome == .Returned(true) && end.state(BALANCE.of("ann")) == .Some(70) }
+            stories.expect_always("and remembered") { end => end.state(SEEN.at("p1").of("ann")) == .Some(true) }
+            stories.expect_sometimes("it crashes") { end => end.story().contains("crashes") }
+        }
+    }
+}
+
+test "what isn't happens twice when it crashes" {
+    provide { Purses } {
+        let start = Start { state: [BALANCE.of("ann").holding(100)], ..RICH }
+        let stories = explore(Purse.grab_handler.of("ann"), 30, start)
+        stories.expect_sometimes("once") { end => end.state(BALANCE.of("ann")) == .Some(70) }
+        stories.expect_sometimes("twice") { end => end.state(BALANCE.of("ann")) == .Some(40) }
+        let calm = explore(Purse.grab_handler.of("ann"), 30, Start { crashes: 0, ..start })
+        calm.expect_always("once, when nothing crashes") { end => end.state(BALANCE.of("ann")) == .Some(70) }
+    }
+}
+
+test "a view reads what is committed, by id" {
+    provide { Purses } {
+        let start = Start { state: [SEEN.at("b").of("ann").holding(true), SEEN.at("a").of("ann").holding(false), SEEN.at("c").of("bob").holding(true)], ..RICH }
+        let stories = explore(Purse.payments_handler.of("ann"), Nothing {}, start)
+        stories.expect_always("those of the key") { end => end.outcome == .Returned(["a", "b"]) }
+    }
+}
+
+priv const SALE: Start = Start { state: [BALANCE.of("ann").holding(100)], failures: 0 }
+
+test "a call, an action and a message are made again, and happen once" {
+    provide { Purses } {
+        durable.check(Shop.sell_handler.of("ann"), "book", SALE) { mut stories =>
+            stories.expect_always("it is sold") { end => end.outcome == .Returned(end.state(BOXES.of("ann")) ?? 99) }
+            stories.expect_always("it is paid once") { end => end.state(BALANCE.of("ann")) == .Some(70) }
+            stories.expect_always("and it is remembered for this sale") { end => end.state(SEEN.at("inv").of("ann")) == .Some(true) }
+            stories.expect_always("the call is one") { end => end.outcomes(Purse.pay_handler) == [Outcome<bool>.Returned(true)] }
+            stories.expect_always("it is asked for once") { end => end.asked(Shop.wrap_action) == ["book"] }
+            stories.expect_always("somebody is told") { end => end.called(Town.tell_handler).contains("book") }
+            stories.expect_sometimes("it crashes when the action works, and it is performed again") { end => end.performed(Shop.wrap_action) == ["book", "book"] && end.story().contains("Shop.wrap works\n  world: handler crashes") }
+        }
+    }
+}
+
+/// One with a journal calls an actor as anybody.
+@derive(Service)
+priv fn Street.stroll() -> u64 needs { Journal } fails { Stop } { Shop.sell.call("ann", "pen")? + Shop.sell.call("ann", "pen")? }
+
+test "a handler with a journal calls an actor, twice if it says so" {
+    provide { Purses, Street.stroll.Serves } {
+        let stories = explore(Street.stroll_handler, Nothing {}, Start { lost_answers: 0, ..SALE })
+        stories.expect_always("each is another sale") { end => end.state(BALANCE.of("ann")) == .Some(40) && end.asked(Shop.wrap_action).len() == 2 }
+        stories.expect_sometimes("an actor crashes, and the caller doesn't notice") { end => end.performed(Shop.wrap_action).len() == 3 }
+    }
+}
+
+priv const DONE: Cell<u64> = Cell { actor: "Desk", name: "done" }
+
+/// Has a workflow run.
+@derive(ActorHandler)
+priv fn Desk.start() -> bool needs { Actor } fails { Stop } {
+    let came = try Tour.go.once("go", "k")
+    Actor.commit([DONE.set(1)])?
+    came is .Ok(_)
+}
+
+@derive(Workflow)
+priv fn Tour.go() needs { Journal } fails { Stop } { durable.sleep(10)? }
+
+test "a workflow doesn't tell twice what came of it" {
+    provide { Purses, Desk.start.Serves, Tour.go.Serves } {
+        let stories = explore(Desk.start_handler.of("k"), Nothing {}, RICH)
+        stories.expect_sometimes("it runs") { end => end.outcome == .Returned(true) }
+        stories.expect_sometimes("who asks again hears that it ran") { end => end.outcome == .Returned(false) }
+        stories.expect_always("it ran once") { end => end.outcomes(Tour.go_handler.of("k")) == [Outcome<Nothing>.Returned(Nothing {})] }
+    }
+}
+
+// --- What is refused
+
+@derive(ActorView)
+priv fn Purse.peek_and_take() needs { Actor } fails { Stop } { Actor.commit([BALANCE.clear()])? }
+
+@derive(ActorHandler)
+priv fn Shop.twice() needs { Actor } fails { Stop } {
+    let _ = Shop.wrap.once("wrap", "one")?
+    let _ = Shop.wrap.once("wrap", "two")?
+}
+
+/// Calls it by the time, which is another after a crash: then the input isn't the same.
+@derive(ActorHandler)
+priv fn Shop.late() needs { Actor } fails { Stop } {
+    let at: u64 = Actor.now()?
+    let _ = Shop.wrap.once("wrap", "at $at")?
+}
+
+@derive(ActorHandler)
+priv fn Shop.reads() needs { Actor } fails { Stop } { let _ = BALANCE.get()? }
+
+@derive(Shared)
+priv fn Shop.mixed() needs { Journal } fails { Stop } { sleep(1)? }
+
+test "what an actor can't do is a mistake, and says so" {
+    provide { Purses, Purse.peek_and_take.Serves, Shop.twice.Serves, Shop.late.Serves, Shop.reads.Serves } {
+        let view: str = explore(Purse.peek_and_take_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? ""
+        assert view.contains("a view only reads")
+        let twice: str = explore(Shop.twice_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
+        assert twice.contains("did that as `wrap` before")
+        let late: str = explore(Shop.late_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
+        assert late.contains("before it crashed")
+        let reads: str = explore(Shop.reads_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? ""
+        assert reads.contains("Purse")
+    }
+    let mixed: str = provide { Purses, Shop.mixed.Serves } { explore(Shop.sell_handler.of("k"), "a").counterexample({ _ => true }) ?? "" }
+    assert mixed.contains("Shop is an actor")
+}
+
+test "it is told that it was cancelled in every attempt" {
+    provide { Purses } {
+        let stories = explore(Shop.sell_handler.of("ann"), "book", Start { cancellations: 1, ..SALE })
+        stories.expect_sometimes("cancelled") { end => end.outcome == .Failed(CANCELLED) }
+        stories.expect_always("the purse is right, whoever stops") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.state(SEEN.at("inv").of("ann")) == .Some(true)) }
+        stories.expect_always("it is never paid and then not sold") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.outcome is .Returned(_)) }
+        stories.expect_sometimes("it crashes after it was cancelled, and is told again") { end => end.outcome == .Failed(CANCELLED) && end.story().contains("the invocation is cancelled\n  world: handler crashes") }
+    }
+}
+
+/// Reads, waits, and writes what it read and more.
+@derive(ActorHandler)
+priv fn Purse.earn(item: str) needs { Actor } fails { Stop } {
+    let balance: u64 = BALANCE.get()? ?? 0
+    Actor.commit([BALANCE.set(balance + Shop.wrap.once("work", item)?)])?
+}
+
+test "one at a time for each key" {
+    provide { Purses, Purse.earn.Serves } {
+        let start = Start { state: [BALANCE.of("ann").holding(1)], beside: [Purse.earn_handler.of("ann").with("b")], failures: 0, crashes: 0 }
+        let stories = explore(Purse.earn_handler.of("ann"), "a", start)
+        stories.expect_always("nothing gets lost") { end => end.state(BALANCE.of("ann")) == .Some(3) }
+    }
+}
+
+/// Asks the world first, and then the purse.
+@derive(ActorHandler)
+priv fn Shop.wrap_and_sell(item: str) -> bool needs { Actor } fails { Stop } {
+    let _boxes: u64 = Shop.wrap.once("pack", item)?
+    Purse.pay.once("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })?
+}
+
+test "what is cancelled during an action fails in the call after it" {
+    provide { Purses, Shop.wrap_and_sell.Serves } {
+        let stories = explore(Shop.wrap_and_sell_handler.of("ann"), "book", Start { cancellations: 1, ..SALE })
+        stories.expect_sometimes("the call") { end => end.outcome == .Failed(CANCELLED) && end.story().contains("the invocation is cancelled\n  world: Shop.wrap gives 1") }
+        stories.expect_always("paid, or it failed") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.outcome == .Returned(true)) }
+    }
+}
+
+@derive(ActorHandler)
+priv fn Shop.remind(item: str) needs { Actor } fails { Stop } { Actor.commit([Town.tell.message_later(item, 5_000)])? }
+
+test "a message can take its time" {
+    provide { Purses, Shop.remind.Serves } {
+        let stories = explore(Shop.remind_handler.of("ann"), "book", Start { crashes: 0 })
+        stories.expect_always("not at once") { end => end.time() == 5_001 && end.called(Town.tell_handler) == ["book"] }
+    }
+}

@@ -37,5 +37,7 @@ restate:
 	@mkdir -p .restate
 	cd .restate && RESTATE_BIND_IP=127.0.0.1 npx --yes @restatedev/restate-server@1.8.2
 
+# Restate talks to actors while they run: over HTTP/2.
 register:
-	@curl -fsS localhost:9070/deployments --json '{"uri":"http://localhost:$(PORT)","use_http_11":true,"force":true}'
+	@if grep -q '^@derive(durable\.Actor' *.blood; then old=false; else old=true; fi; \
+	curl -fsS localhost:9070/deployments --json '{"uri":"http://localhost:$(PORT)","use_http_11":'$$old',"force":true}'

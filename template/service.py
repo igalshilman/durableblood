@@ -8,8 +8,8 @@
 """
 import glob, os, re, subprocess, sys
 
-DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable|Promise)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
-DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared|Workflow)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
+DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable|Promise|Cell)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
+DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared|Workflow|ActorHandler|ActorView)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
 
 # --- What there is
 
@@ -45,12 +45,12 @@ def lint(homes):
     for home in homes:
         code, name, taken = sources(home), name_of(home), {}
         for const, kind, fields in DECLARED.findall(code):
-            service, called = (re.search(rf'{field}: "(.*?)"', fields) for field in ("service", "name"))
+            service, called = (re.search(rf'\b(?:{field}): "(.*?)"', fields) for field in ("service|actor", "name"))
             known_as = kind, service and service[1], called and called[1]
             if known_as in taken: found.append(f"{of(home)}{taken[known_as]} and {const} go by the same name, {called and called[1]!r}")
             taken[known_as] = const
         for kind, function, _ in DERIVED.findall(code):
-            layer = f"{function}.Acts" if kind.startswith("Act") else f"{function}.Serves"
+            layer = f"{function}.Acts" if kind in ("Act", "ActForever") else f"{function}.Serves"
             if not re.search(rf"(?<![\w.])(?:{name}\.\w+\.)?{re.escape(layer)}\b", code): found.append(f"{of(home)}no bundle has {layer}, so nobody does it")
     return found
 
