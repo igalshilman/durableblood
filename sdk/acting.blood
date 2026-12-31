@@ -145,6 +145,7 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { restate.Wir
             s.waits = .Some(Awaits { result: .Some(made.result), callee: .Some(made.invocation_id) })
         },
         .Now => a.settle(at, .Ok(.Some("${now_ms()}"))),
+        .IsCancelled => a.settle(at, .Ok(.Some("${a.settled.contains(CANCEL)}"))),
         .Run { action, input, retry, once } => {
             let one = Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once), is_of_actor: true }
             if retry is .AtMost(_) && s.is_again { s.waits = .Some(Awaits { result: .Some(s.vm.state_get(.SystemInvocation, failures_of(one))?), to_try: .Some(one) }) }

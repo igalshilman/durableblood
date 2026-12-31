@@ -72,6 +72,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
   tells whether it is there already.
 - **Actions that are started run at the same time**: `start` each, then `wait` for each, or take the `first`. One with `at_most`
   runs alone.
+- **A type that changes** still has to read what is stored of the old one, such as with a new field that has a default. A handler that can't
+  read a result is run again, until a version comes that can.
 - **A deadline doesn't stop a slow action**: the handler goes on, and the action still does what it does. If that is a payment, undo it.
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Serve each version at its own address and register that:
@@ -151,7 +153,19 @@ many as the system lets a process have connections (`ulimit -n`), and more wait 
 runs, and can wait in it. About 250 of those run at once, of all handlers together. `durable.serve(9080, 8)` makes it 8 of each, if
 whoever they ask can't take more.
 
-An action can do several things at the same time, in tasks of its own. With `needs { std.tasks.Tasks }` it has all of `std.tasks`, such as `scope`, `fork` and `race`:
+An action can also ask several servers, one after the other or at the same time, and takes no thread either:
+
+    @derive(durable.Act)
+    pub fn charge(order: Order, once: str) -> str needs { durable.Http } fails { durable.Trouble } {
+        let token: str = durable.ask(durable.post("https://bank/login", "shop", "$once/login"))?
+        durable.ask(durable.post<Order, str>("https://bank/charges", order, once).header("authorization", "Bearer $token")?)?
+    }
+
+`let answer = request.start()` sends one and goes on, and `answer.wait()?` waits for it. `if`, loops and `catch` work as anywhere. The function is
+called again from its first line whenever an answer comes, so it may do nothing but ask, and the compiler refuses the rest. To Restate all of it is one step:
+when a request fails, those before it are sent again. What must not be done again although it has the same key is an action of its own.
+
+Any other action can do several things at the same time, in tasks of its own. With `needs { std.tasks.Tasks }` it has all of `std.tasks`, such as `scope`, `fork` and `race`:
 
     @derive(durable.Act)
     pub fn widest(photos: Vec<str>, _once: str) -> u64 needs { Store, std.tasks.Tasks } fails { durable.Trouble } {
@@ -236,14 +250,14 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 | `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
 | `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
 | `Shop.checkout.once("name", x)?`, `charge.once("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer is, too. In a handler with a journal it is `call` and `run` instead |
-| `durable.Actor.key()`, `.id()`, `.now()?` | the key, the id of the invocation, which is the same when it runs again, and the time, which isn't |
+| `durable.Actor.key()`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
 
 - **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
   id of the request, or with `Actor.id()` for this invocation, written by the same commit.
 - **A message in a commit is sent once for each commit**, a `once` once for each name. There is no other way to send.
 - **To undo something, commit a message**: that isn't cancelled, and outlives the actor's crash.
 - **Cancelled**, the next call or the one it waits for is cancelled too, and says what it did, until one fails with
-  `durable.CANCELLED`. Commits and actions go on.
+  `durable.CANCELLED`. Commits and actions go on. An actor that calls nobody asks, `durable.Actor.is_cancelled()?`, where it can still stop.
 - A handler of an actor that waits holds its key, as an `Exclusive` one. Views go on.
 
 A test has an actor crash once, wherever it waits: `crashes: 1` in `Start`, unless you say `0`. `end.performed(..)` tells what
@@ -258,6 +272,8 @@ the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` cou
 | `durable.request(http.ClientRequest.get(url), once)` | any other request |
 | `.header("authorization", "Bearer $key")?`, `.within(ms)`, `.or(404, value)` | what goes along (then it `fails { durable.Trouble }`), how long the server has, and what a status means |
 | `charge(order, "key").asks`, `.answered(status, body)` | in a test: what is sent (`url`, `body`, `headers`), and what comes of an answer |
+| `durable.ask(request)?`, `request.start()`, `answer.wait()?` | in an action that `needs { durable.Http }`: sends it and waits, or goes on in between. Each `post` needs a key of its own, such as `"$once/login"` |
+| `provide { durable.Http.Answers([(200, "\"token\""), (402, "")]) }` | in a test: what servers say to one request after the other, for calling such a function. `durable.Asked.all()` is what they were asked |
 | `ACTION.perform(input, once)` | in a test: performs one that has a thread. `std.sys.Stdio.Capture` is a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 

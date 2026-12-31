@@ -27,7 +27,7 @@ priv layer Seller.Slow: Seller {
 test "an action has tasks of its own, that wait at the same time" {
     provide { std.sys.Clock.Test, Seller.Slow, std.tasks.PoolTasks, Nobody.Acts, cheapest.Acts } {
         let asked = Try { slot: Slot { raw: 1 }, name: "cheapest", input: "[\"ann\",\"bob\"]", once: "inv_1/1" }
-        assert asked.go() is .Over(.Success(cents)) && std.text.from_utf8_lossy(cents.view_of()) == "5"
+        assert asked.go() is .Some(.Success(cents)) && std.text.from_utf8_lossy(cents.view_of()) == "5"
     }
 }
 
@@ -53,20 +53,18 @@ test "a service that stops waits for the answers it asked for, and asks for no m
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
         let sockets: pulse.Loop = pulse.Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?, [.Term])?
         defer sockets.close()
-        let one: Try = Try { slot: Slot { raw: 1 }, name: "carry", input: "", once: "" }
-        let sent = Sent { asks: http.ClientRequest.get("http://bank"), means: [] }
-        let letter = Letter { peer: 1, stream: 1, one, sent, addresses: [], since: 0 }
+        let letter = Letter { peer: 1, stream: 1, slot: Slot { raw: 1 }, which: 0, asks: http.ClientRequest.get("http://bank"), addresses: [] }
         let desk = Desk { orders: Orders.new(1, 2) }
         for _ in 0..4 { desk.orders.letters.add(letter.clone()) }
         assert desk.orders.letters.next() is .Some(_) && desk.orders.letters.next() is .Some(_) && desk.orders.letters.next() is .None
-        desk.take(letter.over(.Answered(letter.one.clone(), .Success([]))))
+        desk.take(letter.over(.Answered(letter.clone(), .Ok(Says { status: 204, says: "" }))))
         assert desk.orders.letters.next() is .Some(_)
         // Whoever had no connection makes no room for another.
         desk.take(letter.over(.NoRoom(letter.clone())))
         assert desk.orders.letters.next() is .None
         desk.note(.Signal(.Term), [], mut sockets)
         assert desk.goes_on(sockets)
-        desk.take(letter.over(.Again(letter.one.clone())))
+        desk.take(letter.over(.Again(letter.clone())))
         assert desk.orders.letters.next() is .None && !desk.goes_on(sockets)
     }
 }

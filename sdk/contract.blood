@@ -12,7 +12,7 @@ namespace durable;
     derive_act,
     attrs: ActAttrs,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.once", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait Act {}
 
@@ -23,7 +23,7 @@ pub struct ActAttrs { pub at_most: i64 = 0 }
 @deriver(
     derive_act_forever,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.once", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait ActForever {}
 
@@ -140,7 +140,7 @@ pub fn returned<Out: std.Json>(mut call: Serving, value: Out) { call.output = .S
 // --- The derivers
 
 /// What the function is, as a contract means it.
-priv struct Meant { priv name: str, priv owner: str, priv input: std.meta.Ty, priv output: std.meta.Ty, priv returns: std.meta.Ty, priv takes: bool, priv gives: bool, priv can_fail: bool, priv is_request: bool, priv needs: Vec<std.meta.Def>, priv on_last: Vec<std.meta.AttrArg> }
+priv struct Meant { priv name: str, priv owner: str, priv input: std.meta.Ty, priv output: std.meta.Ty, priv returns: std.meta.Ty, priv takes: bool, priv gives: bool, priv can_fail: bool, priv is_request: bool, priv is_asking: bool, priv needs: Vec<std.meta.Def>, priv on_last: Vec<std.meta.AttrArg> }
 
 priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
 
@@ -164,7 +164,7 @@ priv fn meant(s: std.meta.Schema, mut b: std.meta.Builder, fault: str, has_key: 
     let owner: str = if parts.len() < 2 { "" } else { parts[parts.len() - 2].clone() }
     Meant {
         name: info.name.clone(), owner: if owner.is_empty() || std.text.is_ascii_lower(std.bytes.of_str(owner)[0]) { "" } else { owner },
-        input: if inputs == 1 { sig.params[0].ty } else { nothing }, output: if gives { returns } else { nothing }, returns, is_request: asked.is_some(), takes: inputs == 1, gives, can_fail: !sig.fails.is_empty(), needs: sig.needs.clone(), on_last: if params == 0 { [] } else { sig.params[params - 1].attrs.clone() },
+        input: if inputs == 1 { sig.params[0].ty } else { nothing }, output: if gives { returns } else { nothing }, returns, is_request: asked.is_some(), is_asking: sig.needs.any({ one => std.meta.def_info(s, one).path == "durable.Http" }), takes: inputs == 1, gives, can_fail: !sig.fails.is_empty(), needs: sig.needs.clone(), on_last: if params == 0 { [] } else { sig.params[params - 1].attrs.clone() },
     }
 }
 
@@ -180,10 +180,18 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     let b = std.meta.builder(s)
     let it: Meant = meant(s, mut b, "durable.Trouble", true)?
     if it.needs.any({ one => std.meta.def_info(s, one).path == "std.sys.Env" }) { fail refuse("", "it reads the environment by `durable.Settings.get(..)`, and `needs { durable.Settings }`: `std.sys.Env` isn't for several at once") }
+    if it.is_asking {
+        if it.is_request { fail refuse("", "it asks servers itself, so it returns what comes of that, and no request") }
+        if !it.can_fail { fail refuse("", "a server may be away: it `fails { durable.Trouble }`") }
+        for one in it.needs {
+            let path: str = std.meta.def_info(s, one).path
+            if path != "durable.Http" && path != "durable.Settings" { fail refuse("", "it is called again whenever an answer comes, so it may do nothing but ask: what touches $path is another action") }
+        }
+    }
     let most: i64 = if is_forever { -1 } else { std.meta.attr_int(it.on_last, "at_most", 0)? }
     let name: str = it.name.clone()
     let full: str = if it.owner.is_empty() { name } else { "${it.owner}.$name" }
-    let (input, output): (std.meta.Ty, std.meta.Ty) = (it.input, it.output)
+    let (input, output, returns): (std.meta.Ty, std.meta.Ty, std.meta.Ty) = (it.input, it.output, it.returns)
     let nothing = std.meta.declared_use(s, "durable.Nothing")?
     let named = std.meta.declared_use(s, "durable.action_named")?
     let asked = std.meta.declared_use(s, "durable.is_asked")?
@@ -212,11 +220,18 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     let made: std.meta.Expr = if it.can_fail { quote { $done? } } else { done }
     let ask = std.meta.declared_use(s, "durable.asks")?
     let is_answered = std.meta.declared_use(s, "durable.is_answered")?
-    let tell: std.meta.Expr = if it.is_request { quote { { if !$is_answered::<$output>(mut $call)? { $ask::<$output>(mut $call, $made) } } } } else if it.gives { quote { $gave::<$output>(mut $call, $made) } } else { quote { { $made; $gave::<$output>(mut $call, $nothing {}) } } }
+    let finished = std.meta.declared_use(s, "durable.finished")?
+    let stopped = std.meta.declared_use(s, "durable.stopped")?
+    let answers_of = std.meta.declared_use(s, "durable.answers_of")?
+    let answered = std.meta.declared_use(s, "durable.Http.Replayed")?
+    let tell: std.meta.Expr = if it.is_asking {
+        let told: std.meta.Expr = if it.gives { quote { $finished::<$output>(mut $call, $made catch { why => $stopped::<$output>(mut $call, why)? })? } } else { quote { { $made catch { why => $stopped::<$returns>(mut $call, why)? }; $finished::<$output>(mut $call, $nothing {})? } } }
+        quote { { provide { $answered($answers_of($call)) } { $told } } }
+    } else if it.is_request { quote { { if !$is_answered::<$output>(mut $call)? { $ask::<$output>(mut $call, $made) } } } } else if it.gives { quote { $gave::<$output>(mut $call, $made) } } else { quote { { $made; $gave::<$output>(mut $call, $nothing {}) } } }
     let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: actions, type_args: [], has_member: true, member: "perform", args: [std.meta.inout_arg(call)] })
     let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $asked(mut $call, $full) { $tell } }, quote { $next? }])
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, actions)]
-    for one in it.needs { needs.push(std.meta.named_ty(mut b, one)) }
+    for one in it.needs { if std.meta.def_info(s, one).path != "durable.Http" { needs.push(std.meta.named_ty(mut b, one)) } }
     let to_do_once = std.meta.declared_use(s, "durable.Action.once")?
     let actor: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Actor")?)
     let named_params: Vec<std.meta.ParamSig> = [read("id", std.meta.push_ty(mut b, .Str))]
@@ -291,7 +306,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: handlers, type_args: [], has_member: true, member: "serve", args: [std.meta.inout_arg(call)] })
     let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $called(mut $call, $owner, $name, $kind) { $tell } }, quote { $next? }])
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, handlers)]
-    for one in it.needs { needs.push(std.meta.named_ty(mut b, one)) }
+    for one in it.needs { if std.meta.def_info(s, one).path != "durable.Http" { needs.push(std.meta.named_ty(mut b, one)) } }
     let made_of_it: Vec<std.meta.Item> = [
         std.meta.Item.Const { name: "${name}_handler", ty: handler_ty, value: handler },
         std.meta.Item.Fn { name: "$name.call", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { answer } else { quote { $nothing_of($answer) } } },

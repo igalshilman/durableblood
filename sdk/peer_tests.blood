@@ -2,12 +2,14 @@
 namespace durable;
 
 priv const PARCEL: Handler<Nothing, str> = Handler { service: "Post", name: "parcel" }
+priv const PARCEL_OR_NOT: Handler<Nothing, str> = Handler { service: "Post", name: "parcel_or_not" }
 priv const LETTER: Handler<u64, str> = Handler { service: "Post", name: "letter" }
 priv const WEIGH_LETTER: Handler<str, u64> = Handler { service: "Post", name: "weigh" }
 priv const CARRY: Action<Nothing, str> = Action { name: "carry" }
 
 priv layer PostOffice.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
+        call.on(PARCEL_OR_NOT) { _ => let _ = try CARRY.run(Nothing {}); CARRY.run(Nothing {})? }?
         call.on(PARCEL) { _ => CARRY.run(Nothing {})? }?
         call.on(LETTER) { length => "x".repeat(length) }
         call.on(WEIGH_LETTER) { words => words.len() }
@@ -130,11 +132,13 @@ test "who has lost interest gets nothing performed, and the others do" {
     }
 }
 
-/// `carry` begins, and asks a server.
-priv fn Caller.begins(mut c: Caller) needs { Runtime, Actions, http.HostLookup, std.test.Asserts } {
+/// `carry` begins, as another action, or goes on.
+priv fn Caller.begins(mut c: Caller, does: str = "asks_for", input: str = "\"http://bank/pay\"") needs { Runtime, Actions, http.HostLookup, std.test.Asserts } {
     let .Some(Job { peer, stream, work: .Perform(one) }) = c.orders.tries.next() else { assert false; return }
     c.orders.tries.over()
-    c.peer.came((Job { peer, stream, work: .Perform(Try { name: "asks_for", input: "\"http://bank/pay\"", ..one }) }).do(), mut c.orders)
+    c.peer.came((Job { peer, stream, work: .Perform(if one.asked.is_empty() { Try { name: does.clone(), input: input.clone(), ..one } } else { one }) }).do(), mut c.orders)
+    c.steps()
+    c.talks()
 }
 
 /// The next that waits for its turn has it, and comes to this.
@@ -154,10 +158,11 @@ test "a request that never got there, or had no connection, is sent again until 
         assert c.orders.letters.waiting() == 1 && c.orders.tries.waiting() == 0
         c.sends { letter => .NoRoom(letter.clone()) }
         assert c.orders.letters.waiting() == 1 && c.orders.tries.waiting() == 0
-        c.sends { letter => .Again(letter.one.clone()) }
+        c.sends { letter => .Again(letter.clone()) }
+        assert c.orders.letters.waiting() == 1 && c.orders.tries.waiting() == 0
+        c.sends { letter => .Answered(letter.clone(), .Ok(Says { status: 200, says: "\"paid\"" })) }
         assert c.orders.letters.waiting() == 0 && c.orders.tries.waiting() == 1
         c.begins()
-        c.sends { letter => .Answered(letter.one.clone(), .Success(std.bytes.of_str("\"paid\""))) }
         assert c.has_heard(stream, "paid") && c.orders.letters.waiting() + c.orders.tries.waiting() == 0
 
         // And nobody asks for who has lost interest.
@@ -166,6 +171,57 @@ test "a request that never got there, or had no connection, is sent again until 
         c.conn.cancel(other, mut c.output)
         c.talks()
         assert c.orders.letters.waiting() == 0
+    }
+}
+
+test "an action that asks several goes on with each answer" {
+    provide { std.sys.Clock.Test, OnRestate, PostOffice.Handlers, buys.Acts, Nobody.Acts, IsItself } {
+        let c = Caller.new()
+        let stream: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
+        c.begins("buys", "[\"ann\",\"bob\"]")
+        assert c.orders.letters.waiting() == 2 && c.orders.tries.waiting() == 0
+        c.sends { letter => .Answered(letter.clone(), ok("7")) }
+        // The second answer comes while a thread is at it with the first.
+        let .Some(Job { peer, work: .Perform(one), .. }) = c.orders.tries.next() else { assert false; return }
+        c.orders.tries.over()
+        c.sends { letter => .Answered(letter.clone(), ok("5")) }
+        assert c.orders.tries.waiting() == 0
+        // Now the service is stopped. What was begun goes on.
+        c.orders.tries.close()
+        c.orders.letters.close()
+        c.peer.came((Job { peer, stream, work: .Perform(one) }).do(), mut c.orders)
+        for says in ["\"token\"", "\"payment-1\""] {
+            assert c.orders.tries.waiting() == 1
+            c.begins()
+            c.sends { letter => .Answered(letter.clone(), ok(says)) }
+        }
+        c.begins()
+        assert c.has_heard(stream, "payment-1") && c.orders.letters.waiting() + c.orders.tries.waiting() == 0
+    }
+}
+
+/// Fails at the first that is refused.
+@derive(Act)
+priv fn needs_both(once: str) needs { Http } fails { Trouble } {
+    let asked: Vec<Answer<u64>> = [request<u64>(http.ClientRequest.get("http://$shop"), once).start() for shop in ["ann", "bob"]]
+    for one in asked { let _ = one.clone().wait()? }
+}
+
+test "nobody asks for an action that is over, though the handler goes on" {
+    provide { std.sys.Clock.Test, OnRestate, PostOffice.Handlers, needs_both.Acts, Nobody.Acts, IsItself } {
+        for is_under_way in [false, true] {
+            let c = Caller.new()
+            let stream: u32 = c.asks("/invoke/Post/parcel_or_not", journal_with(""))?
+            c.begins("needs_both", "null")
+            let .Some(ann) = c.orders.letters.next() else { assert false; return }
+            let bob: Option<Letter> = if is_under_way { c.orders.letters.next() } else { .None }
+            c.peer.came(ann.over(.Answered(ann.clone(), .Err(.ForGood(Failure { message: "closed" })))), mut c.orders)
+            c.begins()
+            if bob is .Some(letter) { c.peer.came(letter.over(.NoRoom(letter.clone())), mut c.orders) }
+            assert c.orders.letters.waiting() == 0
+            // The handler has yet to get the result stored.
+            assert c.heard.contains(stream) && !c.over.contains(stream)
+        }
     }
 }
 

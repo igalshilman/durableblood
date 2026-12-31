@@ -16,12 +16,12 @@ struct Done { priv peer: u64, priv stream: u32, priv came: Came }
 
 enum Came {
     Performed(Try, restate.RunExitResult)
-    /// Now it's up to a server.
-    Asks(Letter)
-    /// Which answered.
-    Answered(Try, restate.RunExitResult)
+    /// It waits for servers, and these are to be asked as well.
+    Asks(Try, Vec<Letter>)
+    /// One answered, or failed.
+    Answered(Letter, Result<Says, Trouble>)
     /// Or never got it, and is to be asked again.
-    Again(Try)
+    Again(Letter)
     /// Or could not be asked: the system has no connection left.
     NoRoom(Letter)
     WentOn(Exchange, Reply)
@@ -42,16 +42,29 @@ fn Orders.new(most: u64, requests: u64) -> Orders requires most > 0 && requests 
 fn Job.do(move job: Job) -> Done needs { Actions, Runtime, http.HostLookup } {
     let Job { peer, stream, work } = move job
     let came: Came = match move work {
-        .Perform(one) => match one.go() {
-            .Over(result) => .Performed(one, result),
-            .Asks(sent) => match try addresses_of(sent) {
-                .Ok(addresses) => .Asks(Letter { peer, stream, one, sent, addresses, since: std.sys.Clock.now() }),
-                .Err(why) => .Performed(one, one.failed_by(why, std.sys.Clock.now())),
-            },
-        },
+        .Perform(one) => { let tried: Try = one; tried.performed(peer, stream) },
         .GoOn(exchange, happened) => { let (next, reply): (Exchange, Reply) = exchange.go_on(happened); .WentOn(next, reply) },
     }
     Done { peer, stream, came }
+}
+
+/// Performs it, until that is over or it waits for a server.
+fn Try.performed(move one: Try, peer: u64, stream: u32) -> Came needs { Actions, std.sys.Clock, http.HostLookup } {
+    let letters: Vec<Letter> = []
+    loop {
+        let before: u64 = one.asked.len()
+        if one.go() is .Some(result) { return .Performed(one, result) }
+        let is_told: bool = false
+        for which in before..one.asked.len() {
+            let asks: http.ClientRequest = one.asked[which].asks.clone()
+            match try addresses_of(asks) {
+                .Ok(addresses) => letters.push(Letter { peer, stream, slot: one.slot, which, asks, addresses }),
+                // It may know what to do then.
+                .Err(why) => { one.answers[which] = .Some(.Err(why.clone())); is_told = true },
+            }
+        }
+        if !is_told { return .Asks(one, letters) }
+    }
 }
 
 struct Peer {
@@ -71,7 +84,12 @@ priv struct Talk {
     priv exchange: pulse.Strand<Exchange, Happened>,
     /// How many bytes came.
     priv heard: u64 = 0,
+    /// The actions that wait for servers.
+    priv asking: Vec<Waiting> = [],
 }
+
+/// An action, and the answers that it hasn't seen yet.
+priv struct Waiting { priv slot: Slot, priv one: pulse.Strand<Try, (u64, Result<Says, Trouble>)> }
 
 /// Of one request.
 priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
@@ -129,9 +147,17 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
 fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
     let Done { stream, came, .. } = move done
     match move came {
-        .Asks(letter) | .NoRoom(letter) => if peer.talks.contains(stream) { orders.letters.add(letter) },
-        .Again(one) => if peer.talks.contains(stream) { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one) }) },
-        .Performed(one, result) | .Answered(one, result) => {
+        .Asks(one, letters) => {
+            if !peer.talks.contains(stream) { return }
+            let is_first: bool = one.answers.len() == letters.len()
+            for letter in move letters { if is_first { orders.letters.add(letter) } else { orders.letters.add_again(letter) } }
+            let slot: Slot = one.slot
+            peer.ask_on(stream, slot, .Some(one), .None, mut orders)
+        },
+        .Answered(letter, answer) => peer.ask_on(stream, letter.slot, .None, .Some((letter.which, answer)), mut orders),
+        .Again(letter) | .NoRoom(letter) => if peer.is_asking(stream, letter.slot) { orders.letters.add_again(letter) },
+        .Performed(one, result) => {
+            if !one.asked.is_empty() { peer.stop_asking(stream, one, mut orders) }
             peer.at_work = peer.at_work.filter { other => other != stream }
             peer.tell(stream, .Performed(one, result), mut orders)
         },
@@ -165,6 +191,47 @@ priv fn Peer.tell(mut peer: Peer, stream: u32, move happened: Happened, mut orde
     }
     peer.talks.insert(stream, talk)
     peer.go_on(stream, mut orders)
+}
+
+/// An action is `back` and waits, or it `heard` an answer. It goes on when there is one that it hasn't seen.
+priv fn Peer.ask_on(mut peer: Peer, stream: u32, slot: Slot, move back: Option<Try>, move heard: Option<(u64, Result<Says, Trouble>)>, mut orders: Orders) {
+    let .Some(found) = peer.talks.remove(stream) else { return }
+    let talk: Talk = found
+    if talk.ask_on(slot, back, heard) is .Some(one) { orders.tries.add_again(Job { peer: peer.id, stream, work: .Perform(one) }) }
+    peer.talks.insert(stream, talk)
+}
+
+priv fn Talk.ask_on(mut talk: Talk, slot: Slot, move back: Option<Try>, move heard: Option<(u64, Result<Says, Trouble>)>) -> Option<Try> {
+    let at: u64 = talk.asking.find_index({ one => one.slot == slot }) ?? talk.asking.len()
+    if move back is .Some(one) {
+        if at == talk.asking.len() { talk.asking.push(Waiting { slot, one: pulse.Strand.new<Try, (u64, Result<Says, Trouble>)>(one) }) } else { talk.asking[at].one.back(one) }
+    }
+    // It may be over by now.
+    if at == talk.asking.len() { return .None }
+    if move heard is .Some(answer) { talk.asking[at].one.tell(answer) }
+    let .Some((next, (which, first))) = talk.asking[at].one.poll() else { return .None }
+    let one: Try = next
+    one.answers[which] = .Some(first)
+    while talk.asking[at].one.untell() is .Some((which, answer)) { one.answers[which] = .Some(answer) }
+    .Some(one)
+}
+
+/// Whether the action still waits for answers.
+priv fn Peer.is_asking(mut peer: Peer, stream: u32, slot: Slot) -> bool {
+    let .Some(talk) = peer.talks.remove(stream) else { return false }
+    let is_asking: bool = talk.asking.any { other => other.slot == slot }
+    peer.talks.insert(stream, talk)
+    is_asking
+}
+
+/// It is over, whatever it still waits for.
+priv fn Peer.stop_asking(mut peer: Peer, stream: u32, one: Try, mut orders: Orders) {
+    let .Some(found) = peer.talks.remove(stream) else { return }
+    let talk: Talk = found
+    talk.asking = std.mem.take(mut talk.asking).filter { other => other.slot != one.slot }
+    peer.talks.insert(stream, talk)
+    let id: u64 = peer.id
+    if one.answers.any({ answer => answer.is_none() }) { orders.letters.keep { letter => letter.peer != id || letter.stream != stream || letter.slot != one.slot } }
 }
 
 /// Has somebody go on with it, if there is something new and nobody does.

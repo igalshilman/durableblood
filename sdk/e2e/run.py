@@ -45,13 +45,15 @@ class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
     whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund.
     The refunds for `crowd` have an answer when all of them are there: more than there can be threads."""
-    asked, done, lock = collections.Counter(), {}, threading.Lock()
+    asked, done, known, lock = collections.Counter(), {}, set(), threading.Lock()
     crowd = threading.Barrier(CROWD, timeout=20)
 
     def do_POST(self):
         key, what = self.headers["idempotency-key"], json.loads(self.rfile.read(int(self.headers["content-length"])))
         with self.lock:
             self.asked[key] += 1
+            if self.path == "/login": return self.answer(503, "down") if self.asked[key] == 1 else self.answer(200, "let me in")
+            if self.headers["authorization"] == "Bearer let me in": self.known.add(what["id"])
             if self.path == "/charges" and what.get("item") == "nothing": return self.answer(402, "no money")
             if self.asked[key] == 1 and what != "3": return self.answer(503, "down")
             is_lost = key not in self.done and self.path == "/charges" and what["id"] == "lost"
@@ -137,6 +139,7 @@ def shop(process):
     call("Stock/lost/add", 1)
     expect("the answer of the bank gets lost", call("Shop/checkout", order("lost", "lost")), (200, "payment-lost"))
     expect("and it is paid once", (charged("lost"), refunded("lost")), ([1500], []))
+    expect("by who has the token of the bank", "lost" in Bank.known, True)
 
     call("Stock/slow/add", 42)
     began = time.time()

@@ -14,6 +14,9 @@ pub shareable service Journal {
     fn first(slots: Vec<Slot>) -> u64 fails { Stop };
     /// The result in the slot, once `first` told it is there; `.None` for none.
     fn take(slot: Slot) -> Option<str> fails { Stop };
+    /// The result can't be read as the type it was declared with. The next version of the service may know better, so the handler doesn't fail:
+    /// it is run again. But what came from outside, for an awakeable, stays as it is.
+    fn misread(slot: Option<Slot>, why: str) -> Stop;
     /// Whether it looks like the id of an awakeable: Restate can't store the completion of anything else.
     fn is_awakeable(id: str) -> bool;
     /// Who the handler runs for.
@@ -91,6 +94,8 @@ pub enum Command {
     AwaitPromise { service: str, name: str }
     PeekPromise { service: str, name: str }
     CompletePromise { service: str, name: str, result: Result<str, Failure> }
+    /// Of an actor.
+    IsCancelled
     /// The names of what an actor keeps that start with this, without that.
     Keys { service: str, prefix: str }
     /// What an actor did since the last one happens, all of it.
@@ -113,7 +118,7 @@ fn Command.is_again(command: Command, other: Command) -> bool {
 ///
 /// What always works does, so that a handler can undo what it did without looking out for that. And
 /// so does a call: it is cancelled too, and tells what it did all the same. Nobody else would.
-priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .PeekPromise { .. } | .CompletePromise { .. } | .Commit | .Keys { .. } }
+priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .IsCancelled | .PeekPromise { .. } | .CompletePromise { .. } | .Commit | .Keys { .. } }
 
 /// As a story tells it.
 impl std.Show for Command {
@@ -124,6 +129,7 @@ impl std.Show for Command {
             .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
             .Sleep { ms } => "a timer of $ms ms",
             .Now => "read the time",
+            .IsCancelled => "ask whether it is cancelled",
             .Get { key, .. } => "read $key",
             .Set { key, value, .. } => "set $key = $value",
             .Clear { key, .. } => "clear $key",

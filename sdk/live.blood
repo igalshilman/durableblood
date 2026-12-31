@@ -135,7 +135,7 @@ priv fn Session.write(mut s: Session, mut a: Attempt, at: u64) -> restate.Notifi
         .PeekPromise { name, .. } => s.vm.sys_peek_promise(name)?,
         .CompletePromise { name, result, .. } => s.vm.sys_complete_promise(name, value_of(result))?,
         // They don't compile in a handler with a journal.
-        .Keys { .. } | .Commit => NO_RESULT,
+        .Keys { .. } | .IsCancelled | .Commit => NO_RESULT,
     }
 }
 
@@ -178,30 +178,34 @@ struct Try {
     priv is_of_actor: bool = false,
     /// How often it did before, of an actor.
     priv failed: u32 = 0,
+    /// The requests it has made, and what came of each.
+    priv asked: Vec<Sent> = [],
+    priv answers: Vec<Option<Result<Says, Trouble>>> = [],
+    /// When it began.
+    priv since: Option<u64> = .None,
 }
 
-/// What comes of a try, or the request that it is up to.
-enum Tried {
-    Over(restate.RunExitResult)
-    Asks(Sent)
-}
-
-/// Performs it, or goes on with what the server said to its request.
-fn Try.go(one: Try, sent: Option<Sent> = .None) -> Tried needs { Actions, std.sys.Clock } {
-    let started: u64 = std.sys.Clock.now()
-    let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone(), sent: sent.clone() }
+/// Performs it, as far as it gets with the answers it has. `.None` when it waits for one that isn't there: see `asked`.
+fn Try.go(mut one: Try) -> Option<restate.RunExitResult> needs { Actions, std.sys.Clock } {
+    let since: u64 = one.since ?? std.sys.Clock.now()
+    one.since = .Some(since)
+    let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone(), asked: std.mem.take(mut one.asked), answers: std.mem.take(mut one.answers) }
     let tried = try Actions.perform(mut call)
+    one.asked = std.mem.take(mut call.asked)
+    one.answers = std.mem.take(mut call.answers)
+    while one.answers.len() < one.asked.len() { one.answers.push(.None) }
+    if call.is_waiting { return .None }
     match tried {
-        .Err(why) => .Over(one.failed_by(why, started)),
+        .Err(why) => .Some(one.failed_by(why, since)),
         .Ok(_) => match call.output {
-            .Some(.Ok(output)) => .Over(.Success(std.bytes.of_str(output))),
-            .Some(.Err(failure)) => .Over(.TerminalFailure(failure_to_core(failure))),
-            .None => if call.sent is .Some(asked) { .Asks(asked.clone()) } else { .Over(failed_once(started, "nobody performs ${one.name}: the actions here lack ${one.name}.Acts")) },
+            .Some(.Ok(output)) => .Some(.Success(std.bytes.of_str(output))),
+            .Some(.Err(failure)) => .Some(.TerminalFailure(failure_to_core(failure))),
+            .None => .Some(failed_once(since, "nobody performs ${one.name}: the actions here lack ${one.name}.Acts")),
         },
     }
 }
 
-fn Try.failed_by(one: Try, why: Trouble, started: u64) -> restate.RunExitResult needs { std.sys.Clock } {
+priv fn Try.failed_by(one: Try, why: Trouble, started: u64) -> restate.RunExitResult needs { std.sys.Clock } {
     match why {
         .ForGood(failure) => if one.retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
         .Retry(message) => failed_once(started, message),

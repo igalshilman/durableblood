@@ -178,6 +178,25 @@ test "it is told that it was cancelled in every attempt" {
     }
 }
 
+/// Calls nobody, and asks before it can't go back.
+@derive(ActorHandler)
+priv fn Shop.wraps_two(item: str) -> bool needs { Actor } fails { Stop } {
+    let _one: u64 = Shop.wrap.once("one", item)?
+    if Actor.is_cancelled()? { return false }
+    let _two: u64 = Shop.wrap.once("two", item)?
+    true
+}
+
+test "one that calls nobody asks whether it is cancelled, and that doesn't change when it runs again" {
+    provide { Purses, Shop.wraps_two.Serves } {
+        let stories = explore(Shop.wraps_two_handler.of("ann"), "book", Start { cancellations: 1, failures: 0, ..SALE })
+        stories.expect_sometimes("it stops half way") { end => end.outcome == .Returned(false) && end.performed(Shop.wrap_action).len() == 1 }
+        stories.expect_sometimes("it is too late") { end => end.outcome == .Returned(true) && end.was_cancelled() }
+        stories.expect_sometimes("it crashes, and still knows") { end => end.outcome == .Returned(false) && end.story().contains("is cancelled\n  world: handler crashes") }
+        stories.expect_always("nobody is cancelled by nobody") { end => end.outcome == .Returned(true) || end.was_cancelled() }
+    }
+}
+
 /// Reads, waits, and writes what it read and more.
 @derive(ActorHandler)
 priv fn Purse.earn(item: str) needs { Actor } fails { Stop } {

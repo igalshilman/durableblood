@@ -112,7 +112,7 @@ test "every invocation follows the protocol by itself" {
 }
 
 @derive(Eq, Show, std.Json, std.Draw)
-priv enum Answer { No, Maybe(bool), Yes { why: str, on: Option<bool> } }
+priv enum Saying { No, Maybe(bool), Yes { why: str, on: Option<bool> } }
 
 @derive(Eq, Show, std.Json, std.Draw)
 priv struct Paper { pages: Vec<bool> }
@@ -125,8 +125,8 @@ test "small values of a type" {
     let none: Vec<bool> = []
     assert examples<Vec<bool>>() == [none, [false].to_vec(), [true].to_vec()]
     assert examples<Paper>() == [Paper { pages: [] }, Paper { pages: [false] }, Paper { pages: [true] }]
-    let answers: Vec<Answer> = examples<Answer>()
-    for one in [Answer.No, .Maybe(false), .Maybe(true), .Yes { why: "b", on: .None }, .Yes { why: "b", on: .Some(true) }] { assert answers.contains(one) }
+    let answers: Vec<Saying> = examples<Saying>()
+    for one in [Saying.No, .Maybe(false), .Maybe(true), .Yes { why: "b", on: .None }, .Yes { why: "b", on: .Some(true) }] { assert answers.contains(one) }
     assert examples<(bool, bool, bool, bool)>().len() == MOST_EXAMPLES
 }
 
@@ -207,10 +207,9 @@ test "what comes early is there when it is waited for" {
 }
 
 test "an empty body is nothing, and no number" {
-    assert from_json<Nothing>("")? == Nothing {}
-    assert from_json<Option<u64>>("")? == .None
-    let number = try from_json<u64>("")
-    assert number is .Err(_)
+    assert decoded<Nothing>("") == .Ok(Nothing {})
+    assert decoded<Option<u64>>("") == .Ok(.None)
+    assert decoded<u64>("") is .Err(_)
 }
 
 test "an answer for one object is for that one" {

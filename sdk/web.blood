@@ -67,18 +67,23 @@ fn place_of(url: str) -> str {
 /// A server has this long to pick up the phone.
 priv fn within(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: 5_000, headers_ms: ms, total_ms: ms, idle_ms: ms } }
 
-/// A request that the SDK sends, whatever comes of it.
-struct Sent { priv asks: http.ClientRequest, priv means: Vec<Meaning>, priv status: u16 = 0, priv says: str = "" }
+/// A request of an action, whatever comes of it.
+struct Sent { priv asks: http.ClientRequest, priv means: Vec<Meaning> = [] }
+
+/// What a server says, or why there is no answer.
+pub struct Says { priv status: u16, priv says: str }
 
 // The derived code uses these. A function that gives a request is called once, and later its type says how to read the answer.
 
-pub fn asks<Out>(mut call: Performing, request: Request<Out>) { call.sent = .Some(Sent { asks: request.asks.clone(), means: request.means.clone() }) }
+pub fn asks<Out>(mut call: Performing, request: Request<Out>) { call.asked = [Sent { asks: request.asks.clone(), means: request.means.clone() }]; call.is_waiting = true }
 
 /// Whether it has an answer already, and then reads it.
 pub fn is_answered<Out: std.Json>(mut call: Performing) -> bool fails { Trouble } {
-    let .Some(sent) = call.sent else { return false }
-    let request: Request<Out> = Request<Out> { asks: sent.asks.clone(), means: sent.means.clone() }
+    if call.answers.is_empty() { return false }
+    let .Some(answer) = call.answers[0].clone() else { return false }
+    let said: Says = answer?
+    let request: Request<Out> = Request<Out> { asks: call.asked[0].asks.clone(), means: call.asked[0].means.clone() }
     // What the server says besides isn't journaled.
-    call.output = .Some(.Ok(std.json.encode(request.answered(sent.status, sent.says)?)))
+    call.output = .Some(.Ok(std.json.encode(request.answered(said.status, said.says)?)))
     true
 }

@@ -1,0 +1,105 @@
+/// Actions that ask servers, and go on when these answer.
+namespace durable;
+
+priv fn login(once: str) -> Request<str> { post("https://bank/login", "me", once) }
+priv fn price(shop: str, once: str) -> Request<u64> { request(http.ClientRequest.get("https://$shop/price"), once) }
+priv fn charge(cents: u64, token: str, once: str) -> Request<str> fails { Trouble } { post<u64, str>("https://bank/charges", cents, "$once/charge").header("authorization", token)? }
+
+/// Buys where it is cheaper. A shop that is closed has no price.
+@derive(Act)
+fn buys(shops: Vec<str>, once: str) -> str needs { Http } fails { Trouble } {
+    let asked: Vec<Answer<u64>> = shops.map { shop => price(shop, once).start() }
+    let cheapest: u64 = 1_000
+    for one in asked {
+        let cents = try one.clone().wait()
+        if cents is .Ok(cents) && cents < cheapest { cheapest = cents }
+    }
+    let token: str = ask(login(once))?
+    ask(charge(cheapest, token, once)?)?
+}
+
+test "what an action asks, and what it makes of the answers" {
+    provide { Http.Answers([(200, "7"), (200, "5"), (200, "\"token\""), (200, "\"payment-1\"")]) } {
+        assert buys(["ann", "bob"], "key")? == "payment-1"
+        let asked: Vec<http.ClientRequest> = Asked.all()
+        assert asked.map({ one => one.url.clone() }) == ["https://ann/price", "https://bob/price", "https://bank/login", "https://bank/charges"]
+        assert asked[3].body == .Json("5") && asked[3].headers.get("authorization") == .Some("token") && asked[3].headers.get("idempotency-key") == .Some("key/charge")
+    }
+    provide { Http.Answers([(503, ""), (200, "\"token\""), (402, "")]) } { assert (try buys(["ann"], "key")) is .Err(.ForGood(why)) && why.code == 402 }
+    provide { Http.Answers([(200, "5")]) } { assert (try buys(["ann"], "key")) == .Err(.Retry("the test has no answer to request 2, to https://bank/login")) }
+}
+
+/// Performs it, with an answer more each time, and says after which of them it asked how much.
+priv fn goes_through(name: str, input: str, answers: [(u64, Result<Says, Trouble>)]) -> (Vec<u64>, Option<restate.RunExitResult>) needs { Actions, std.sys.Clock } {
+    let one = Try { slot: Slot { raw: 0 }, name: name.clone(), input: input.clone(), once: "key" }
+    let came: Option<restate.RunExitResult> = one.go()
+    let asked: Vec<u64> = [one.asked.len()]
+    for (which, answer) in answers {
+        if came.is_some() { break }
+        one.answers[which] = .Some(answer.clone())
+        came = one.go()
+        asked.push(one.asked.len())
+    }
+    (asked, came)
+}
+
+fn ok(says: str) -> Result<Says, Trouble> { .Ok(Says { status: 200, says: says.clone() }) }
+
+test "it goes on as far as the answers let it, in whatever order they come" {
+    provide { std.sys.Clock.Test, Nobody.Acts, buys.Acts } {
+        let rest: Vec<(u64, Result<Says, Trouble>)> = [(2, ok("\"token\"")), (3, ok("\"payment-1\""))]
+        for first in [[(0u64, ok("7")), (1, ok("5"))], [(1, ok("5")), (0, ok("7"))], [(1, ok("5")), (0, .Err(.Retry("away")))]] {
+            let answers: Vec<(u64, Result<Says, Trouble>)> = [one.clone() for one in first]
+            for one in rest { answers.push(one.clone()) }
+            let (asked, came): (Vec<u64>, Option<restate.RunExitResult>) = goes_through("buys", "[\"ann\",\"bob\"]", answers)
+            assert asked == [2, 2, 3, 4, 4] && came is .Some(.Success(paid)) && std.text.from_utf8_lossy(paid) == "\"payment-1\""
+        }
+        // What it doesn't catch is what comes of it.
+        let (_, refused): (Vec<u64>, Option<restate.RunExitResult>) = goes_through("buys", "[]", [(0, .Err(.Retry("away")))])
+        assert refused is .Some(.RetryableFailure { error, .. }) && error.message == "away"
+    }
+}
+
+@derive(Act)
+fn twice_the_same(once: str) needs { Http } fails { Trouble } { for _ in 0u64..2 { let _ = ask(login(once))? } }
+
+@derive(Act)
+fn looks_away(once: str) needs { Http } fails { Trouble } { let _ = price("ann", once).start(); let _ = ask(login(once))? }
+
+@derive(Act)
+fn never_stops(once: str) needs { Http } fails { Trouble } { loop { let _ = ask(price("ann", once))? } }
+
+/// It believes that no answer is there to come, and is wrong.
+@derive(Act)
+fn takes_a_wait_for_a_no(once: str) -> u64 needs { Http } fails { Trouble } {
+    let cents = try ask(price("ann", once))
+    match cents { .Ok(cents) => cents, .Err(.Retry(_)) => 0, .Err(why) => fail why.clone() }
+}
+
+test "mistakes are told, and a wait isn't taken for an answer" {
+    provide { std.sys.Clock.Test, Nobody.Acts, twice_the_same.Acts, looks_away.Acts, never_stops.Acts, takes_a_wait_for_a_no.Acts } {
+        for (name, says, answers) in [
+            ("twice_the_same", "two requests to https://bank have the same key", [(0u64, ok("\"token\""))]),
+            ("looks_away", "it asks https://ann, and never waits for the answer", [(1, ok("\"token\""))]),
+        ] {
+            let (_, came): (Vec<u64>, Option<restate.RunExitResult>) = goes_through(name, "null", answers)
+            assert came is .Some(.RetryableFailure { error, .. }) && error.message.starts_with(says)
+        }
+        let (_, tired): (Vec<u64>, Option<restate.RunExitResult>) = goes_through("never_stops", "null", [(which, ok("1")) for which in 0u64..MOST_REQUESTS])
+        assert tired is .Some(.RetryableFailure { error, .. }) && error.message.contains("make several actions")
+        let (asked, zero): (Vec<u64>, Option<restate.RunExitResult>) = goes_through("takes_a_wait_for_a_no", "null", [(0, .Err(.Retry("away")))])
+        assert asked == [1, 1] && zero is .Some(.Success(cents)) && std.text.from_utf8_lossy(cents) == "0"
+        let (_, five): (Vec<u64>, Option<restate.RunExitResult>) = goes_through("takes_a_wait_for_a_no", "null", [(0, ok("5"))])
+        assert five is .Some(.Success(cents)) && std.text.from_utf8_lossy(cents) == "5"
+    }
+}
+
+/// Nobody knows where ann is.
+priv layer NobodyKnowsAnn: http.HostLookup { fn resolve(host: str) -> Vec<str> fails { http.FetchError } { if host == "ann" { fail .Insecure { url: host.clone() } }; [host.clone()] } }
+
+test "who can't be found is one that doesn't answer, and the action may know what to do" {
+    provide { std.sys.Clock.Test, Nobody.Acts, buys.Acts, NobodyKnowsAnn } {
+        let one = Try { slot: Slot { raw: 0 }, name: "buys", input: "[\"ann\",\"bob\"]", once: "key" }
+        assert one.performed(1, 1) is .Asks(waits, letters) && letters.len() == 1 && letters[0].which == 1 && waits.answers[0] is .Some(.Err(.Retry(_)))
+    }
+}

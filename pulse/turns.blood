@@ -3,6 +3,8 @@ namespace pulse;
 
 pub struct Turns<J> {
     priv waiting: std.VecDeque<J>,
+    /// These had a turn before.
+    priv begun: std.VecDeque<J>,
     /// How many may ever go on at once, and how many may now.
     priv most: u64,
     priv room: u64,
@@ -10,14 +12,17 @@ pub struct Turns<J> {
     priv is_closed: bool = false,
 }
 
-pub fn Turns.new<J>(most: u64) -> Turns<J> requires most > 0 { Turns { waiting: std.VecDeque.new(), most, room: most } }
+pub fn Turns.new<J>(most: u64) -> Turns<J> requires most > 0 { Turns { waiting: std.VecDeque.new(), begun: std.VecDeque.new(), most, room: most } }
 
 pub fn Turns.add<J>(mut t: Turns<J>, move job: J) { t.waiting.push_back(job) }
 
+/// It had its turn and wasn't done, so it is ahead of those that weren't begun, and has another one after `close` too.
+pub fn Turns.add_again<J>(mut t: Turns<J>, move job: J) { t.begun.push_back(job) }
+
 /// Whoever came first, if one more may go on. Say when it is `over`.
 pub fn Turns.next<J>(mut t: Turns<J>) -> Option<J> {
-    if t.is_closed || t.going_on >= t.room { return .None }
-    let next: Option<J> = t.waiting.pop_front()
+    if t.going_on >= t.room { return .None }
+    let next: Option<J> = if !t.begun.is_empty() { t.begun.pop_front() } else if t.is_closed { .None } else { t.waiting.pop_front() }
     if next.is_some() { t.going_on += 1 }
     next
 }
@@ -36,13 +41,14 @@ pub fn Turns.over_for_want_of_room<J>(mut t: Turns<J>) requires t.going_on() > 0
 
 pub fn Turns.going_on<J>(t: Turns<J>) -> u64 { t.going_on }
 
-/// Nobody begins any more.
+/// Nobody begins any more. Who did goes on.
 pub fn Turns.close<J>(mut t: Turns<J>) { t.is_closed = true }
 
 /// Those that `stays` refuses don't wait any more.
 pub fn Turns.keep<J>(mut t: Turns<J>, stays: |J| -> bool) {
+    for _ in 0..t.begun.len() { if t.begun.pop_front() is .Some(job) && stays(job) { t.begun.push_back(job) } }
     for _ in 0..t.waiting.len() { if t.waiting.pop_front() is .Some(job) && stays(job) { t.waiting.push_back(job) } }
 }
 
 /// How many wait for their turn.
-pub fn Turns.waiting<J>(t: Turns<J>) -> u64 { t.waiting.len() }
+pub fn Turns.waiting<J>(t: Turns<J>) -> u64 { t.begun.len() + t.waiting.len() }

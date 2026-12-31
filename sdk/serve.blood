@@ -52,7 +52,11 @@ pub struct Performing {
     priv is_there_twice: bool = false,
     priv output: Option<Result<str, Failure>> = .None,
     /// What it asks a server, and then with the answer.
-    priv sent: Option<Sent> = .None,
+    /// What it asks servers, and what came of each.
+    priv asked: Vec<Sent> = [],
+    priv answers: Vec<Option<Result<Says, Trouble>>> = [],
+    /// For one that isn't there.
+    priv is_waiting: bool = false,
     /// In a test, what it may have been as well.
     priv others: Vec<str> = [],
     priv completed: Vec<Completed> = [],
@@ -81,8 +85,9 @@ priv fn is_performed(name: str, key: str) -> bool needs { Actions } {
 /// Performs an action once, as the SDK would: to test an `Actions` layer by itself.
 pub fn Action.perform<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In, once: str = "once") -> Out needs { Actions } fails { Trouble } {
     let call = Performing { name: action.name.clone(), input: std.json.encode(input), once: once.clone() }
-    Actions.perform(mut call)?
-    if call.sent is .Some(sent) { fail .ForGood(Failure { message: "it asks ${sent.asks.url}: look at the request that `${action.name}(..)` gives, and at what it makes of an answer" }) }
+    let performed = try Actions.perform(mut call)
+    if !call.asked.is_empty() { fail .ForGood(Failure { message: "it asks ${call.asked[0].asks.url}: call `${action.name}(..)` itself, and look at the request that it gives, or with `durable.Http.Answers(..)` at what it asks" }) }
+    performed?
     match call.output {
         .Some(.Ok(text)) => std.json.decode<Out>(text) catch { _ => fail .ForGood(Failure { message: "returns another type than declared: $text" }) },
         .Some(.Err(failure)) => fail .ForGood(failure.clone()),

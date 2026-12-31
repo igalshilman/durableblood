@@ -20,6 +20,15 @@ pub fn fails_otherwise(once: str) fails { durable.Stop } { fail .Interrupted } /
 @derive(durable.Act)
 pub fn reads_the_environment(once: str) -> str needs { std.sys.Env } { std.sys.Env.var("KEY") ?? once } //! it reads the environment by `durable.Settings.get(..)`
 
+@derive(durable.Act)
+pub fn asks_and_prints(once: str) needs { durable.Http, std.sys.Stdio } fails { durable.Trouble } { std.sys.Stdio.eprintln(once) } //! it may do nothing but ask: what touches std.sys.Stdio is another action
+
+@derive(durable.Act)
+pub fn asks_and_gives_a_request(once: str) -> durable.Request<str> needs { durable.Http } fails { durable.Trouble } { durable.post("http://bank", once, once) } //! it asks servers itself, so it returns what comes of that
+
+@derive(durable.Act)
+pub fn asks_and_never_fails(once: str) needs { durable.Http } {} //! it `fails { durable.Trouble }`
+
 @derive(durable.Service)
 pub fn no_service() needs { durable.Journal } {} //! its name has the service: `fn Shop.no_service(..)`
 

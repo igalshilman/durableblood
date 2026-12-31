@@ -1,0 +1,131 @@
+/// An action that asks servers one after the other, or several at the same time, and has no thread while it waits.
+///
+/// It works as a handler does. When an answer isn't there yet the function is left, and called again from its first line when it is. Up to
+/// where it was it asks the same again, and gets the same answers, without anybody being asked twice. For that it may do nothing else to
+/// the world, and `@derive(durable.Act)` refuses it otherwise.
+namespace durable;
+
+/// For actions that ask servers: see `durable.ask`.
+pub shareable service Http {
+    /// Gives back which one it is.
+    fn begin(asks: http.ClientRequest) -> u64;
+    fn answer(which: u64) -> Says fails { Trouble };
+}
+
+/// In a test: what an action asked for. See `durable.Http.Answers`.
+pub shareable service Asked { fn all() -> Vec<http.ClientRequest>; }
+
+/// How far the function came, for whoever called it.
+pub shareable service Asking { fn so_far() -> SoFar; }
+
+/// Asks a server, and waits for the answer:
+///
+///     let token: str = durable.ask(login(once))?
+///     durable.ask(charge(order, token, once))?
+///
+/// For Restate all of it is one step. When the second one fails the first is asked again too, with the same key, so a step that may not
+/// be done twice is an action of its own.
+pub fn ask<Out: std.Json>(move request: Request<Out>) -> Out needs { Http } fails { Trouble } { request.start().wait()? }
+
+/// Asks a server, and goes on. `wait` for the answer.
+pub fn Request.start<Out>(move request: Request<Out>) -> Answer<Out> needs { Http } { Answer { which: Http.begin(request.asks), request } }
+
+/// The answer to a request, once it is there.
+pub struct Answer<Out> { priv which: u64, priv request: Request<Out> }
+
+pub fn Answer.wait<Out: std.Json>(move answer: Answer<Out>) -> Out needs { Http } fails { Trouble } {
+    let said: Says = Http.answer(answer.which)?
+    answer.request.answered(said.status, said.says)?
+}
+
+/// With the answers that are there.
+pub layer Http.Replayed(answers: Vec<Option<Result<Says, Trouble>>>): Http, Asking {
+    let so_far: std.sync.Shared<Mutex<SoFar>> = std.sync.Shared.new_mutex<SoFar>(SoFar {})
+    fn begin(asks: http.ClientRequest) -> u64 { std.sync.Shared.with_mutex<SoFar, u64>(so_far, { mut all: SoFar => all.begin(asks) }) }
+    fn answer(which: u64) -> Says fails { Trouble } {
+        let is_there: bool = which < answers.len() && answers[which].is_some()
+        if !std.sync.Shared.with_mutex<SoFar, bool>(so_far, { mut all: SoFar => all.wait(which, is_there) }) { fail .Retry("waits for an answer") }
+        let .Some(answer) = answers[which].clone() else { fail .Retry("waits for an answer") }
+        answer?
+    }
+    fn so_far() -> SoFar { std.sync.Shared.with_mutex<SoFar, SoFar>(so_far, { mut all: SoFar => all.clone() }) }
+}
+
+/// In a test: servers that aren't there, and what they say, with the status, to one request after the other. `durable.Asked.all()` is what
+/// they were asked.
+///
+///     provide { durable.Http.Answers([(200, "\"token\""), (402, "")]) } { assert (try pay(order, "key")) is .Err(.ForGood(_)) }
+pub layer Http.Answers(answers: Vec<(u16, str)>): Http, Asked {
+    let so_far: std.sync.Shared<Mutex<SoFar>> = std.sync.Shared.new_mutex<SoFar>(SoFar {})
+    fn begin(asks: http.ClientRequest) -> u64 { std.sync.Shared.with_mutex<SoFar, u64>(so_far, { mut all: SoFar => all.begin(asks) }) }
+    fn answer(which: u64) -> Says fails { Trouble } {
+        let all: SoFar = std.sync.Shared.with_mutex<SoFar, SoFar>(so_far, { mut all: SoFar => all.clone() })
+        if all.mistake is .Some(why) { fail .Retry(why.clone()) }
+        if which >= answers.len() { fail .Retry("the test has no answer to request ${which + 1}, to ${all.asked[which].url}") }
+        let (status, says): (u16, str) = answers[which].clone()
+        Says { status, says }
+    }
+    fn all() -> Vec<http.ClientRequest> { std.sync.Shared.with_mutex<SoFar, Vec<http.ClientRequest>>(so_far, { mut all: SoFar => all.asked.clone() }) }
+}
+
+pub struct SoFar {
+    priv asked: Vec<http.ClientRequest> = [],
+    /// Those that it waited for.
+    priv waited: Vec<u64> = [],
+    /// It is at one that has no answer yet: nothing it does from here on counts.
+    priv is_waiting: bool = false,
+    priv mistake: Option<str> = .None,
+}
+
+/// How many requests an action may have. For more, several actions.
+priv const MOST_REQUESTS: u64 = 1_000
+
+priv fn SoFar.begin(mut s: SoFar, asks: http.ClientRequest) -> u64 {
+    if s.is_waiting { return s.asked.len() }
+    let key: Option<str> = asks.headers.get("idempotency-key")
+    // To ask again how things are is fine.
+    if !asks.method.is_idempotent() && s.asked.any({ one => !one.method.is_idempotent() && one.headers.get("idempotency-key") == key && place_of(one.url) == place_of(asks.url) }) {
+        s.mistake = .Some("two requests to ${place_of(asks.url)} have the same key, so the second may be taken for the first: give it one of its own, such as \"$$once/refund\"")
+    }
+    if s.asked.len() == MOST_REQUESTS { s.mistake = .Some("it asks for more than $MOST_REQUESTS things: make several actions of it") }
+    s.asked.push(asks.clone())
+    s.asked.len() - 1
+}
+
+/// Whether it can go on.
+priv fn SoFar.wait(mut s: SoFar, which: u64, is_there: bool) -> bool {
+    if s.is_waiting || s.mistake.is_some() { return false }
+    s.waited.push(which)
+    s.is_waiting = !is_there
+    is_there
+}
+
+// --- What derived code calls
+
+pub fn answers_of(call: Performing) -> Vec<Option<Result<Says, Trouble>>> { call.answers.clone() }
+
+/// It is over with this.
+pub fn finished<Out: std.Json>(mut call: Performing, gave: Out) needs { Asking } fails { Trouble } {
+    let so_far: SoFar = Asking.so_far()
+    if so_far.mistake is .Some(why) { fail .Retry(why.clone()) }
+    for which in 0..so_far.asked.len() {
+        if !so_far.waited.contains(which) { fail .Retry("it asks ${place_of(so_far.asked[which].url)}, and never waits for the answer") }
+    }
+    // It may have looked away from one that isn't there.
+    if so_far.is_waiting { return left(mut call, so_far) }
+    call.output = .Some(.Ok(std.json.encode(gave)))
+}
+
+/// It failed, or it waits, which looks the same from inside.
+pub fn stopped<Out>(mut call: Performing, why: Trouble) -> Out needs { Asking } fails { Trouble } {
+    let so_far: SoFar = Asking.so_far()
+    if so_far.mistake is .Some(mistake) { fail .Retry(mistake.clone()) }
+    if so_far.is_waiting { left(mut call, so_far) }
+    fail why.clone()
+}
+
+/// Keeps how far it came.
+priv fn left(mut call: Performing, so_far: SoFar) {
+    call.is_waiting = true
+    call.asked = so_far.asked.map { asks => Sent { asks: asks.clone() } }
+}

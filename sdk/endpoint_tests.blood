@@ -11,6 +11,7 @@ priv const HURRY: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "
 priv const PAY: Handler<Nothing, str> = Handler { service: "Echo", name: "pay" }
 priv const BREW: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "brew", kind: .Workflow }
 priv const SMELL: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "smell", kind: .Shared }
+priv const HEAR: Handler<Nothing, u64> = Handler { service: "Echo", name: "hear" }
 priv const PAYMENT: Action<Nothing, str> = Action { name: "payment" }
 
 priv layer Echo.Handlers: Handlers needs { Journal } {
@@ -25,6 +26,7 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
         call.on(FORGET) { _ => let _ = PAYMENT.start(Nothing {})?; Nothing {} }?
         call.on(SMELL) { _ => Nothing {} }
         call.on(BREW) { _ => Nothing {} }
+        call.on(HEAR) { _ => HEARD.create()?.future.wait()? }?
         call.on(PAY) { _ => PAYMENT.run(Nothing {})? }?
     }
 }
@@ -183,12 +185,20 @@ test "two handlers at the same time, and each has its own journal" {
     }
 }
 
-test "a result of another type is told as briefly" {
+/// What comes to the first thing that the handler waits for.
+priv fn hears(path: str, move came: Vec<u8>) -> str needs { Runtime } {
+    let v: Visit = Visit.to(path, restate.Version.V9.content_type())
+    v.hear(journal_with(""), false)
+    v.said = []
+    v.hear(came, false)
+    v.text()
+}
+
+test "a result of another type ends the attempt, as the next version may know it, and one from outside fails for good" {
     provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
-        let v: Visit = Visit.to("/invoke/Echo/pay", restate.Version.V9.content_type())
-        v.hear(journal_with(""), false)
-        v.said = []
-        v.hear(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("[${"1,".repeat(100_000)}1]") })) }), false)
-        assert v.text().contains("not the type it was declared with: [1,1,") && v.said.len() < 1_000
+        let paid: str = hears("/invoke/Echo/pay", restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("[${"1,".repeat(100_000)}1]") })) }))
+        assert paid.contains("the handler has a mistake: not the type it was declared with: [1,1,") && paid.len() < 1_000
+        let heard: str = hears("/invoke/Echo/hear", restate.frame(restate.pb.SignalNotificationMessage { signal_id: .Some(.Idx(17)), result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("\"no number\"") })) }))
+        assert heard.contains("not the type it was declared with: \"no number\"") && !heard.contains("mistake")
     }
 }

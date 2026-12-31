@@ -105,7 +105,7 @@ priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
 // --- State
 
 pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Journal } fails { Stop } {
-    if ask(.Get { service: state.service.clone(), key: state.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+    if did(.Get { service: state.service.clone(), key: state.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 pub fn State.set<T: std.Json + std.Draw>(state: State<T>, value: T) needs { Journal } fails { Stop } {
@@ -150,7 +150,7 @@ pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Jou
 
 /// What it was completed with, if it was. One that was rejected fails.
 pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal } fails { Stop } {
-    if ask(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+    if did(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 /// Fails when it is completed already, whatever with: with the code 409.
@@ -170,7 +170,7 @@ priv fn complete_promise(service: str, name: str, move result: Result<str, Failu
 
 pub fn Future.wait<T: std.Json>(move future: Future<T>) -> T needs { Journal } fails { Stop } {
     let _ = Journal.first([future.slot])?
-    from_json<T>(Journal.take(future.slot)? ?? "null")?
+    from_json<T>(Journal.take(future.slot)? ?? "null", .Some(future.slot))?
 }
 
 /// Waits so long at most, and then gives the result up. What it was of may go on, and happen.
@@ -195,7 +195,7 @@ pub fn durable.timer(ms: u64) -> Slot needs { Journal } fails { Stop } { issue(.
 
 /// The time, in milliseconds since the Unix epoch.
 pub fn durable.now() -> u64 needs { Journal } fails { Stop } {
-    from_json<u64>(ask(.Now)? ?? "null")?
+    from_json<u64>(did(.Now)? ?? "null")?
 }
 
 pub fn durable.random() -> u64 needs { Journal } { Journal.random() }
@@ -210,7 +210,7 @@ priv fn issue(command: Command) -> Slot needs { Journal } fails { Stop } { say(c
 priv fn say(command: Command, variants: () -> Vec<str>) -> Slot needs { Journal } fails { Stop } { Journal.issue(command, nothing_to_say, variants)?.slot }
 
 /// Does it, and gives back what comes of it.
-priv fn ask(command: Command) -> Option<str> needs { Journal } fails { Stop } { outcome_at(issue(command)?)? }
+priv fn did(command: Command) -> Option<str> needs { Journal } fails { Stop } { outcome_at(issue(command)?)? }
 
 priv fn outcome_at(slot: Slot) -> Option<str> needs { Journal } fails { Stop } {
     let _ = Journal.first([slot])?
@@ -220,7 +220,12 @@ priv fn outcome_at(slot: Slot) -> Option<str> needs { Journal } fails { Stop } {
 /// Enough to see what it is: a failure is journaled, and given to whoever called.
 fn start_of(text: str) -> str { let bytes: Vec<u8> = std.bytes.of_str(text); std.text.from_utf8_lossy(bytes[..std.num.min(bytes.len(), 200)]) }
 
+priv fn from_json<T: std.Json>(text: str, slot: Option<Slot> = .None) -> T needs { Journal } fails { Stop } {
+    match decoded<T>(text) { .Ok(value) => value, .Err(why) => fail Journal.misread(slot, why) }
+}
+
 /// Who has nothing to say, such as with an empty body, says `null`.
-priv fn from_json<T: std.Json>(text: str) -> T fails { Stop } {
-    std.json.decode<T>(if text.is_empty() { "null" } else { text }) catch { _ => fail .Failed(Failure { message: "not the type it was declared with: ${start_of(text)}" }) }
+fn decoded<T: std.Json>(text: str) -> Result<T, str> {
+    let read = try std.json.decode<T>(if text.is_empty() { "null" } else { text })
+    match move read { .Ok(value) => .Ok(value), .Err(_) => .Err("not the type it was declared with: ${start_of(text)}") }
 }

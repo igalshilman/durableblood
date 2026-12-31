@@ -122,12 +122,18 @@ test "the real shop has all the actions" {
 }
 
 test "the bank gets the right requests, and what it says is understood" {
+    provide { durable.Settings.Of([]), durable.Http.Answers([(200, "\"secret\""), (200, "\"payment\"")]) } {
+        assert charge(book("1", 5), "once")? == "payment"
+        let asked: Vec<http.ClientRequest> = durable.Asked.all()
+        assert asked[0].url.ends_with("/login") && asked[1].url.ends_with("/charges") && asked[1].body == .Json(std.json.encode(book("1", 5)))
+        assert asked[1].headers.get("authorization") == .Some("Bearer secret") && asked[1].headers.get("idempotency-key") == .Some("once")
+    }
+    // Who doesn't pay is refused, and a bank that is down is asked again.
+    provide { durable.Settings.Of([]), durable.Http.Answers([(200, "\"secret\""), (402, "")]) } { assert (try charge(book("1", 5), "once")) is .Err(.ForGood(_)) }
+    provide { durable.Settings.Of([]), durable.Http.Answers([(200, "\"secret\""), (503, "")]) } { assert (try charge(book("1", 5), "once")) is .Err(.Retry(_)) }
     provide { durable.Settings.Of([]) } {
-        let (pays, back) = (charge(book("1", 5), "once"), refund("1", "again"))
-        assert pays.asks.url.ends_with("/charges") && pays.asks.body == .Json(std.json.encode(book("1", 5)))
+        let back = refund("1", "again")
         assert back.asks.url.ends_with("/refunds") && back.asks.body == .Json("\"1\"") && back.asks.headers.get("idempotency-key") == .Some("again")
-        assert (try pays.answered(200, "\"payment\"")) == .Ok("payment") && (try back.answered(200, "null")) is .Ok(_)
-        // Who doesn't pay is refused, and a bank that is down is asked again.
-        assert (try pays.answered(402, "")) is .Err(.ForGood(_)) && (try pays.answered(503, "")) is .Err(.Retry(_))
+        assert (try back.answered(200, "null")) is .Ok(_)
     }
 }

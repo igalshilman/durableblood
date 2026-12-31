@@ -424,8 +424,8 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
                 if story.calls[at].target.kind == .Actor && !slots.is_empty() && story.spent.crashes < bounds.crashes {
                     next.push(Move { story: story.with { s => s.spent.crashes += 1; s.crash(at) }, call: id.clone(), is_cancellation: true })
                 }
-                // Another wait is to be interrupted, or a call to be cancelled.
-                let matters: bool = slots.any { slot => { let command: Command = story.calls[at].entries[slot.index()].command; !is_steady(command) || command is .Call { .. } } }
+                // Another wait is to be interrupted, or a call to be cancelled. And an actor may ask.
+                let matters: bool = story.calls[at].target.kind == .Actor || slots.any { slot => { let command: Command = story.calls[at].entries[slot.index()].command; !is_steady(command) || command is .Call { .. } } }
                 if matters && story.spent.cancellations < bounds.cancellations {
                     next.push(Move { story: story.with { s => s.spent.cancellations += 1; s.cancel(at) }, call: id.clone(), is_cancellation: true })
                 }
@@ -546,6 +546,8 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
         let come: Vec<Story> = []
         match entry.command {
             .Run { .. } => if !is_early { to_perform.push(i) },
+            // That may happen just before the answer.
+            .IsCancelled => come.push(story.with { s => s.settle(at, i, .Ok(.Some("${ran.settled.contains(CANCEL)}")), "") }),
             .Commit => come.push(story.with { s => s.settle(at, i, .Ok(.None), "") }),
             .Call { target, input, .. } => if story.find(ran.callee(i)) is .Some(called) {
                 if story.calls[called].status is .Over(result) { come.push(story.with { s => s.settle(at, i, with_value(result), "") }) }

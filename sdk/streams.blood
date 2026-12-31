@@ -107,7 +107,7 @@ fn Desk.note(mut desk: Desk, event: pulse.Event, keys: Vec<restate.IdentityKey>,
 /// Takes what came of a job.
 fn Desk.take(mut desk: Desk, move one: Done) {
     match one.came {
-        .Performed(_, _) | .Asks(_) => desk.orders.tries.over(),
+        .Performed(_, _) | .Asks(_, _) => desk.orders.tries.over(),
         .Answered(_, _) | .Again(_) => desk.orders.letters.over(),
         .NoRoom(_) => desk.orders.letters.over_for_want_of_room(),
         .WentOn(_, _) => desk.steps -= 1,

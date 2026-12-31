@@ -1,8 +1,8 @@
 /// Sends the requests of actions and waits for the answers. One thread does that for all of them, and never waits for a single one.
 namespace durable;
 
-/// A request, and where it goes.
-struct Letter { priv peer: u64, priv stream: u32, priv one: Try, priv sent: Sent, priv addresses: Vec<str>, priv since: u64 }
+/// A request, of which action, the how manieth, and where it goes.
+struct Letter { priv peer: u64, priv stream: u32, priv slot: Slot, priv which: u64, priv asks: http.ClientRequest, priv addresses: Vec<str> }
 
 /// What it takes to ask a server.
 bundle Web = { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, std.sys.TlsRoots, std.sys.Process }
@@ -48,8 +48,8 @@ fn Courier.release(move c: Courier) needs { std.sys.Net, std.sys.Poll, tls.Tls }
 }
 
 /// Looks up where it goes. That may take a while.
-fn addresses_of(sent: Sent) -> Vec<str> needs { http.HostLookup } fails { Trouble } {
-    let url: http.Url = http.parse_url(sent.asks.url) catch { _ => fail .ForGood(Failure { message: "not a URL: ${place_of(sent.asks.url)}" }) }
+fn addresses_of(asks: http.ClientRequest) -> Vec<str> needs { http.HostLookup } fails { Trouble } {
+    let url: http.Url = http.parse_url(asks.url) catch { _ => fail .ForGood(Failure { message: "not a URL: ${place_of(asks.url)}" }) }
     http.HostLookup.resolve(url.host) catch { _ => fail .Retry("nobody knows where ${url.host} is") }
 }
 
@@ -63,7 +63,7 @@ linear struct Round {
 }
 
 /// Goes round until it is dismissed, and tells what comes of each letter.
-fn Courier.go(c: Courier, tells: |move Done|) needs { Actions, Web } {
+fn Courier.go(c: Courier, tells: |move Done|) needs { Web } {
     let .Some(round) = c.sets_out() else { return }
     loop { match try round.turn(c, .None, tells) {
         .Ok(true) => (),
@@ -82,7 +82,7 @@ fn Courier.sets_out(c: Courier) -> Option<Round> {
 }
 
 /// Sends a letter, or waits until something happens, for so many nanoseconds at most. Not any more once it is dismissed.
-fn Round.turn(mut r: Round, c: Courier, at_most: Option<u64>, tells: |move Done|) -> bool needs { Actions, Web } fails { std.sys.IoError } {
+fn Round.turn(mut r: Round, c: Courier, at_most: Option<u64>, tells: |move Done|) -> bool needs { Web } fails { std.sys.IoError } {
     let next = c.letters.try_recv()
     if next is .Err(.Closed) { return false }
     if move next is .Ok(letter) { r.send(move letter, tells) } else { r.client.poll_once(at_most)? }
@@ -110,13 +110,13 @@ priv fn Round.send(mut r: Round, move letter: Letter, tells: |move Done|) needs 
 }
 
 priv fn Round.open(mut r: Round, letter: Letter) -> http.ReactorTicket needs { Web } fails { Trouble } {
-    let is_secret: bool = std.text.starts_with(std.text.ascii_lower_str(letter.sent.asks.url), "https:")
+    let is_secret: bool = std.text.starts_with(std.text.ascii_lower_str(letter.asks.url), "https:")
     if is_secret && r.certificates is .None {
-        let store: tls.TrustStore = tls.TrustStore.system() catch { _ => fail .Retry("no certificates to know ${letter.sent.asks.url} by") }
+        let store: tls.TrustStore = tls.TrustStore.system() catch { _ => fail .Retry("no certificates to know ${letter.asks.url} by") }
         if std.mem.replace(mut r.certificates, .Some(std.sync.Shared.new<tls.TrustStore>(move store))) is .Some(old) { std.sync.Shared.release(move old) }
     }
     let known: Option<std.sync.Shared<tls.TrustStore>> = match r.certificates { .Some(all) if is_secret => .Some(std.sync.Shared.share<tls.TrustStore>(all)), _ => .None }
-    try { r.client.submit_open(REACH.prepare_request_shared(letter.sent.asks.clone(), move known, letter.addresses)?, std.sys.Clock.now())? } catch { why => fail .Retry(why.describe()) }
+    try { r.client.submit_open(REACH.prepare_request_shared(letter.asks.clone(), move known, letter.addresses)?, std.sys.Clock.now())? } catch { why => fail .Retry(why.describe()) }
 }
 
 priv fn Round.take(mut r: Round, at: u64) -> Option<Trip> { std.mem.replace<Option<Trip>>(mut r.trips[at], .None) }
@@ -127,7 +127,7 @@ priv fn Round.put(mut r: Round, at: u64, move trip: Trip) needs { Web } {
     if std.mem.replace<Option<Trip>>(mut r.trips[at], .Some(move trip)) is .Some(other) { let _ = other.stop(mut r.client) }
 }
 
-priv fn Round.note(mut r: Round, move event: http.ReactorEvent, tells: |move Done|) needs { Actions, Web } {
+priv fn Round.note(mut r: Round, move event: http.ReactorEvent, tells: |move Done|) needs { Web } {
     match move event {
         .Opened { slot, response, .. } => {
             let (status, _, body): (u16, http.ClientHeaders, http.BodyHandle) = response.into_parts()
@@ -141,9 +141,8 @@ priv fn Round.note(mut r: Round, move event: http.ReactorEvent, tells: |move Don
             let is_too_long: bool = trip.says.len() > MAX_ANSWER
             if !chunk.done && !is_too_long { return r.read(slot.to_u64(), move trip, tells) }
             let (letter, status, says): (Letter, u16, std.bytes.Bytes) = trip.stop(mut r.client, !chunk.done)
-            if is_too_long { return tells(letter.fails(.ForGood(Failure { message: "${letter.sent.asks.url} says more than 8 MB" }))) }
-            let sent = Sent { status, says: std.text.from_utf8_lossy(says.view_of()), ..letter.sent.clone() }
-            tells(letter.over(match letter.one.go(.Some(sent)) { .Over(result) => .Answered(letter.one.clone(), result), .Asks(_) => .Again(letter.one.clone()) }))
+            if is_too_long { return tells(letter.fails(.ForGood(Failure { message: "${letter.asks.url} says more than 8 MB" }))) }
+            tells(letter.over(.Answered(letter.clone(), .Ok(Says { status, says: std.text.from_utf8_lossy(says.view_of()) }))))
         },
         .OpenFailed { slot, err, retryable_stale, .. } => {
             let .Some(trip) = r.take(slot.to_u64()) else { return }
@@ -160,9 +159,9 @@ priv fn Round.note(mut r: Round, move event: http.ReactorEvent, tells: |move Don
 }
 
 /// `is_unseen`: the server had hung up already, on a connection from before, and never saw the request.
-fn Letter.unanswered(letter: Letter, why: http.ClientError, is_unseen: bool) -> Done needs { std.sys.Clock } {
+fn Letter.unanswered(letter: Letter, why: http.ClientError, is_unseen: bool) -> Done {
     if is_full(why) { return letter.over(.NoRoom(letter.clone())) }
-    if is_unseen { letter.over(.Again(letter.one.clone())) } else { letter.fails(.Retry(why.describe())) }
+    if is_unseen { letter.over(.Again(letter.clone())) } else { letter.fails(.Retry(why.describe())) }
 }
 
 /// Whether it takes others to be over first. Every system has a limit, of its own and for each process, and says so when it is reached.
@@ -176,7 +175,7 @@ priv fn Round.read(mut r: Round, at: u64, move trip: Trip, tells: |move Done|) n
     let reads: bool = trip.body is .Some(body) && (try r.client.submit_read(body, http.CLIENT_REACTOR_MAX_READ_CHUNK, std.sys.Clock.now())) is .Ok(_)
     if reads { return r.put(at, move trip) }
     let (letter, _, _) = trip.stop(mut r.client)
-    tells(letter.fails(.Retry("${letter.sent.asks.url} hung up")))
+    tells(letter.fails(.Retry("${letter.asks.url} hung up")))
 }
 
 /// Ends it, and gives what came. The connection is used again, unless it `is_cut` off.
@@ -188,12 +187,12 @@ priv fn Trip.stop(move t: Trip, mut client: http.ClientReactorCore, is_cut: bool
 
 fn Letter.over(letter: Letter, move came: Came) -> Done { Done { peer: letter.peer, stream: letter.stream, came } }
 
-priv fn Letter.fails(letter: Letter, why: Trouble) -> Done needs { std.sys.Clock } {
-    let url: str = letter.sent.asks.url
+priv fn Letter.fails(letter: Letter, why: Trouble) -> Done {
+    let url: str = letter.asks.url
     // The client says where it asked, in full.
     let told: Trouble = match why {
         .Retry(message) => .Retry(std.text.replace(message, url, place_of(url))),
         .ForGood(failure) => .ForGood(Failure { message: std.text.replace(failure.message, url, place_of(url)), ..failure.clone() }),
     }
-    letter.over(.Answered(letter.one.clone(), letter.one.failed_by(told, letter.since)))
+    letter.over(.Answered(letter.clone(), .Err(told)))
 }

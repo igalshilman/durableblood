@@ -196,7 +196,7 @@ priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<st
     let call: Call = story.calls[at]
     let me: Target = call.target
     let command: Command = call.entries[i].command
-    if kind == .View && !(command is .Get { .. } | .Keys { .. } | .Now) { return .Some("$me does `$command`, and a view only reads") }
+    if kind == .View && !(command is .Get { .. } | .Keys { .. } | .Now | .IsCancelled) { return .Some("$me does `$command`, and a view only reads") }
     if !command.once().is_empty() {
         if call.entries[..i].any({ entry => entry.command.is_again(command) }) { return .Some("$me does `$command`, and did that as `${command.once()}` before: call it something else, or it gets the result of that") }
         for old in call.past { if old.command.is_again(command) && old.command != command { return .Some("$me does `$command`, and before it crashed `${old.command}`, both as `${command.once()}`: it gets the result of that") } }

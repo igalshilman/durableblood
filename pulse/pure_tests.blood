@@ -43,10 +43,11 @@ test "a strand is told everything once, in order, by one at a time" {
     assert count == 65_536
 }
 
-test "only so many go on at once, and whoever came first is next" {
-    let count: u64 = each_sequence(6, 7) { ops =>
+test "only so many go on at once, whoever came first is next, and who was begun is ahead" {
+    let count: u64 = each_sequence(7, 6) { ops =>
         let turns: Turns<u64> = Turns.new<u64>(2)
         let waiting: Vec<u64> = []
+        let begun: Vec<u64> = []
         let going_on: u64 = 0
         let room: u64 = 2
         let is_closed: bool = false
@@ -54,20 +55,21 @@ test "only so many go on at once, and whoever came first is next" {
             match ops[i] {
                 0 => { turns.add(i); waiting.push(i) },
                 1 => {
-                    let next: Option<u64> = if is_closed || going_on >= room { .None } else { waiting.try_remove(0) }
+                    let next: Option<u64> = if going_on >= room { .None } else if !begun.is_empty() { begun.try_remove(0) } else if is_closed { .None } else { waiting.try_remove(0) }
                     if next.is_some() { going_on += 1 }
                     assert turns.next() == next
                 },
                 2 => if going_on > 0 { turns.over(); going_on -= 1; room = 2 },
                 // One is always tried again, or nobody would find out that there is room.
                 4 => if going_on > 0 { turns.over_for_want_of_room(); going_on -= 1; room = 1 },
-                3 => { turns.keep { one => one % 2 == 0 }; waiting = waiting.filter { one => one % 2 == 0 } },
+                3 => { turns.keep { one => one % 2 == 0 }; waiting = waiting.filter { one => one % 2 == 0 }; begun = begun.filter { one => one % 2 == 0 } },
+                5 => { turns.add_again(i); begun.push(i) },
                 _ => { turns.close(); is_closed = true },
             }
-            assert turns.going_on() == going_on
+            assert turns.going_on() == going_on && turns.waiting() == waiting.len() + begun.len()
         }
     }
-    assert count == 279_936
+    assert count == 117_649
 }
 
 priv fn begins(mut turns: Turns<u64>) -> u64 { let count: u64 = 0; while turns.next().is_some() { count += 1 }; count }

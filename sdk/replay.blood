@@ -126,35 +126,45 @@ pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
     let all: std.sync.Shared<Mutex<Vec<Place>>> = std.sync.Shared.new_mutex<Vec<Place>>([])
     fn enter(move attempt: Attempt) { put_back(all, attempt) }
     fn leave() -> Attempt { lift(all) }
-    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { let a: Attempt = lift(all); let came = try a.issue(command, examples, variants); put_back(all, a); came? }
-    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { let a: Attempt = lift(all); let came = try a.first(slots); put_back(all, a); came? }
-    fn take(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.take(slot); put_back(all, a); came? }
+    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })? }
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop } {
+        // In a replay it is there.
+        if std.sync.Shared.with_mutex<Vec<Place>, Result<Option<u64>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.known(slots) })? is .Some(which) { return which }
+        let a: Attempt = lift(all)
+        let came = try a.first(slots)
+        put_back(all, a)
+        came?
+    }
+    fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Option<str>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.take(slot) })? }
     fn does(commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.does(commands, examples, variants); put_back(all, a); came? }
-    fn is_awakeable(id: str) -> bool { let a: Attempt = lift(all); let is_one: bool = if a.side is .Story { id.starts_with("awakeable ") } else { is_awakeable_id(id) }; put_back(all, a); is_one }
-    fn invocation() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
-    fn running() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
-    fn random() -> u64 { let a: Attempt = lift(all); let drawn: u64 = splitmix(mut a.random); put_back(all, a); drawn }
+    fn misread(slot: Option<Slot>, why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(slot, why) }) }
+    fn cant_read(why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(.None, why) }) }
+    fn is_awakeable(id: str) -> bool { if std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.side is .Story }) { id.starts_with("awakeable ") } else { is_awakeable_id(id) } }
+    fn invocation() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }
+    fn running() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }
+    fn random() -> u64 { std.sync.Shared.with_mutex<Vec<Place>, u64>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); splitmix(mut all[at].attempt.random) }) }
 }
 
-/// Where a thread has its attempt. There are only a few threads that run handlers, and a place stays when it is empty.
-priv struct Place { priv thread: u64, priv attempt: Option<Attempt> = .None }
+/// Where a thread has its attempt. There are only a few threads that run handlers, and a place stays when nobody is there.
+priv struct Place { priv thread: u64, priv attempt: Attempt }
 
-/// Nobody else asks for the one of this thread. So the others aren't held up while it is out.
-priv fn lift(all: std.sync.Shared<Mutex<Vec<Place>>>) -> Attempt {
+/// The place of this thread.
+priv fn mine(mut all: Vec<Place>) -> u64 {
     let me: u64 = this_thread()
-    std.sync.Shared.with_mutex<Vec<Place>, Attempt>(all, { mut all: Vec<Place> =>
-        for i in 0..all.len() { if all[i].thread == me { return std.mem.take(mut all[i].attempt) ?? nobody() } }
-        nobody()
-    })
+    let at: u64 = all.find_index({ place => place.thread == me }) ?? all.len()
+    if at == all.len() { all.push(Place { thread: me, attempt: nobody() }) }
+    at
+}
+
+/// Takes it out, for what may take long, so that the others aren't held up. A replay does without: to take it out and put it back for each
+/// step would be most of the work.
+priv fn lift(all: std.sync.Shared<Mutex<Vec<Place>>>) -> Attempt {
+    std.sync.Shared.with_mutex<Vec<Place>, Attempt>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); std.mem.replace(mut all[at].attempt, nobody()) })
 }
 
 priv fn put_back(all: std.sync.Shared<Mutex<Vec<Place>>>, move attempt: Attempt) {
-    let me: u64 = this_thread()
-    let one: Option<Attempt> = .Some(attempt)
-    std.sync.Shared.with_mutex<Vec<Place>, ()>(all, { mut all: Vec<Place> =>
-        for i in 0..all.len() { if all[i].thread == me { all[i].attempt = std.mem.take(mut one); return } }
-        all.push(Place { thread: me, attempt: std.mem.take(mut one) })
-    })
+    let one: Attempt = attempt
+    std.sync.Shared.with_mutex<Vec<Place>, ()>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); std.mem.swap(mut all[at].attempt, mut one) })
 }
 
 /// As many handlers run at the same time as there are threads, and each has what is its own under this.
@@ -211,8 +221,6 @@ priv fn Attempt.issue(mut a: Attempt, command: Command, examples: () -> Vec<str>
 
 /// Which of them has its result first, for a handler that waits for one.
 priv fn Attempt.first(mut a: Attempt, slots: Vec<Slot>) -> u64 needs { News } fails { Stop } {
-    if !(a.rest is .Runs) { fail .Interrupted }
-    for slot in slots { a.entries[slot.index()].was_waited_for = true }
     loop {
         if a.known(slots)? is .Some(which) { return which }
         a.rest = .Waits(slots.clone())
@@ -224,6 +232,8 @@ priv fn Attempt.first(mut a: Attempt, slots: Vec<Slot>) -> u64 needs { News } fa
 /// Looks at one result after the other until one of the slots has its own: a replay, which has them all from the start,
 /// then sees what the handler saw before.
 priv fn Attempt.known(mut a: Attempt, slots: Vec<Slot>) -> Option<u64> fails { Stop } {
+    if !(a.rest is .Runs) { fail .Interrupted }
+    for slot in slots { a.entries[slot.index()].was_waited_for = true }
     // An actor hears what became of a call, as that is cancelled too.
     let is_steady: bool = a.kind.is_of_actor() || slots.all { slot => is_steady(a.entries[slot.index()].command) }
     loop {
@@ -248,6 +258,12 @@ priv fn Attempt.known(mut a: Attempt, slots: Vec<Slot>) -> Option<u64> fails { S
 fn Attempt.settle(mut a: Attempt, at: u64, move result: Result<Option<str>, Failure>) {
     a.entries[at].result = .Some(result)
     a.settled.push(Slot { raw: at.to_u32() })
+}
+
+priv fn Attempt.misread(mut a: Attempt, slot: Option<Slot>, why: str) -> Stop {
+    if slot is .Some(at) && a.entries[at.index()].command is .Awakeable { .. } { return .Failed(Failure { message: why.clone() }) }
+    a.rest = .Wrong(why.clone())
+    .Interrupted
 }
 
 priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {

@@ -11,6 +11,8 @@ priv enum Deed {
     Tell(u64)
     Ids
     Clock
+    /// Whether it is cancelled.
+    IsOff
     /// Calls, by one of two names.
     Ask(u64)
     Work(u64)
@@ -35,6 +37,7 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Erase => Actor.commit([NOTE_KEPT.clear()])?,
             .Tell(n) => Actor.commit([NOTES.at("$n").set(n), PEER.of("k").message(n), NOTE_KEPT.set(n)])?,
             .Ids => seen.push("${NOTES.ids()?}"),
+            .IsOff => seen.push("${Actor.is_cancelled()?}"),
             .Clock => { let _ = Actor.now()? },
             .Ask(n) => seen.push(heard(try PEER.of("k").once("ask $i", n))?),
             .Work(n) => seen.push(heard(try WORK.once("work $i", n))?),
@@ -62,14 +65,14 @@ priv layer Actor.World: Actions {
 // --- As much of Restate as an actor needs
 
 /// A call, which is there once for each key.
-priv struct Asked { priv id: str = "", priv input: u64, priv is_cancelled: bool = false, priv result: Option<Result<str, Failure>> = .None }
+priv struct AskedOf { priv id: str = "", priv input: u64, priv is_cancelled: bool = false, priv result: Option<Result<str, Failure>> = .None }
 
 priv struct Keeper {
     priv path: str = "/invoke/Actor/acts",
     /// What was committed.
     priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
     priv sent: Vec<str> = [],
-    priv asked: std.BTreeMap<str, Asked> = std.BTreeMap.new(),
+    priv asked: std.BTreeMap<str, AskedOf> = std.BTreeMap.new(),
     priv is_cancelled: bool = false,
     priv attempts: u32 = 0,
     priv output: Option<Result<str, Failure>> = .None,
@@ -166,17 +169,17 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
             assert key.starts_with("inv/")
             let input: Option<u64> = try std.json.decode<u64>(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of()))
             // One that Restate could have made: 33 digits, of which the last is enough here.
-            if !k.asked.contains(key) { k.asked.insert(key.clone(), Asked { id: "inv_1${"0".repeat(32)}${k.asked.len()}", input: input ?? 0 }) }
-            k.answer(call.invocation_id_result_id, .InvocationId((k.asked.get_cloned(key) ?? Asked { input: 0 }).id))
+            if !k.asked.contains(key) { k.asked.insert(key.clone(), AskedOf { id: "inv_1${"0".repeat(32)}${k.asked.len()}", input: input ?? 0 }) }
+            k.answer(call.invocation_id_result_id, .InvocationId((k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id))
             k.awaited = .Some(call.result_id)
             k.waits.push((call.result_id, key))
         },
         .CancelInvocationAction => {
             let id: str = restate.recovery.decode<restate.pb.recovery.CancelInvocationActionMessage>(raw)?.invocation_id.clone()
-            let known: Vec<str> = k.asked.keys_cloned().filter { key => (k.asked.get_cloned(key) ?? Asked { input: 0 }).id == id }
+            let known: Vec<str> = k.asked.keys_cloned().filter { key => (k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id == id }
             assert known.len() == 1
             k.cancels += 1
-            k.asked.insert(known[0].clone(), Asked { is_cancelled: true, ..k.asked.get_cloned(known[0]) ?? Asked { input: 0 } })
+            k.asked.insert(known[0].clone(), AskedOf { is_cancelled: true, ..k.asked.get_cloned(known[0]) ?? AskedOf { input: 0 } })
         },
         .End => {
             k.output = match restate.recovery.decode<restate.pb.recovery.EndMessage>(raw)?.output {
@@ -206,7 +209,7 @@ priv fn Keeper.fail_call(mut k: Keeper, why: Failure) {
 }
 
 /// The calls that were made, by what they are known as.
-priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key) ?? Asked { input: 0 }).input}" for key in k.asked.keys_cloned()] }
+priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key) ?? AskedOf { input: 0 }).input}" for key in k.asked.keys_cloned()] }
 
 /// Has random things happen until the invocation is over.
 priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
@@ -229,9 +232,9 @@ priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runt
         }
         if k.waits.is_empty() { continue }
         let (id, key): (u32, str) = k.waits.try_remove(0) ?? (0, "")
-        let one: Asked = k.asked.get_cloned(key) ?? Asked { input: 0 }
+        let one: AskedOf = k.asked.get_cloned(key) ?? AskedOf { input: 0 }
         let result: Result<str, Failure> = one.result ?? if one.is_cancelled && t.bool() { .Err(CANCELLED.clone()) } else { .Ok("${one.input + 1}") }
-        k.asked.insert(key.clone(), Asked { result: .Some(result.clone()), ..one })
+        k.asked.insert(key.clone(), AskedOf { result: .Some(result.clone()), ..one })
         k.answer(id, match result { .Ok(text) => .Value(restate.pb.recovery.Value { content: std.bytes.of_str(text) }), .Err(why) => .Failure(restate.pb.recovery.Failure { code: why.code.to_u32(), message: why.message.clone() }) })
     }
     k
@@ -240,8 +243,8 @@ priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runt
 priv fn some_deeds(mut t: std.Tape, most: u64) -> Vec<Deed> {
     let deeds: Vec<Deed> = []
     for _ in 0..t.uint_span(1, most) {
-        deeds.push(match t.pick(11) {
-            0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, _ => .Work(t.pick(2)),
+        deeds.push(match t.pick(12) {
+            0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, 10 => .IsOff, _ => .Work(t.pick(2)),
         })
     }
     deeds

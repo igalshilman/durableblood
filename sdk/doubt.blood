@@ -188,7 +188,7 @@ fn Command.as_step(command: Command) -> Option<str> {
         .Complete { .. } => .Some("complete an awakeable"),
         .Sleep { ms } => .Some("a timer of $ms ms"),
         .CompletePromise { name, .. } => .Some("complete the promise $name"),
-        .Now | .Get { .. } | .Awakeable { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .Keys { .. } | .Commit => .None,
+        .Now | .IsCancelled | .Get { .. } | .Awakeable { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .Keys { .. } | .Commit => .None,
     }
 }
 

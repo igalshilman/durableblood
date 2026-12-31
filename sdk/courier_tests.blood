@@ -92,13 +92,15 @@ priv fn exchange(rounds: [[str]], seed: u64 = 0, faults: std.sim.NetFaults = std
     defer round.end()
     std.sim.Env.set_net_faults(faults)
     let came: Vec<str> = []
+    let tries: Vec<Try> = []
     for paths in rounds {
         let first: u64 = came.len()
         for path in paths {
             let one = Try { slot: Slot { raw: 0 }, name: "asks_for", input: std.json.encode("http://127.0.0.1:$port$path"), once: "inv/${came.len()}" }
-            let .Asks(sent) = one.go() else { assert false; continue }
-            courier.send(Letter { peer: 1, stream: came.len().to_u32(), one, sent, addresses: ["127.0.0.1"], since: std.sys.Clock.now() })
+            assert one.go() is .None && one.asked.len() == 1
+            courier.send(Letter { peer: 1, stream: came.len().to_u32(), slot: one.slot, which: 0, asks: one.asked[0].asks.clone(), addresses: ["127.0.0.1"] })
             came.push("")
+            tries.push(one)
         }
         for _ in 0u64..100_000 {
             if came.all({ one => !one.is_empty() }) { break }
@@ -108,12 +110,14 @@ priv fn exchange(rounds: [[str]], seed: u64 = 0, faults: std.sim.NetFaults = std
             assert round.turn(courier, .Some(if server.is_quiet(came.len()) { AN_HOUR } else { 1_000_000 })) { move one => done.push(one) }?
             for one in done {
                 assert one.peer == 1 && came[one.stream.to_u64()].is_empty()
-                came[one.stream.to_u64()] = match one.came {
-                    .Answered(_, .Success(value)) => std.text.from_utf8_lossy(value),
-                    .Answered(_, .TerminalFailure(why)) => "for good: ${why.message}",
-                    .Answered(_, .RetryableFailure { error, .. }) => "again: ${error.message}",
-                    .Again(_) => "again: it never got it",
-                    _ => "something else",
+                let .Answered(_, answer) = one.came else { came[one.stream.to_u64()] = if one.came is .Again(_) { "again: it never got it" } else { "something else" }; continue }
+                let asked: Try = tries[one.stream.to_u64()].clone()
+                asked.answers = [.Some(answer.clone())]
+                came[one.stream.to_u64()] = match asked.go() {
+                    .Some(.Success(value)) => std.text.from_utf8_lossy(value),
+                    .Some(.TerminalFailure(why)) => "for good: ${why.message}",
+                    .Some(.RetryableFailure { error, .. }) => "again: ${error.message}",
+                    .None => "waits",
                 }
             }
         }
@@ -168,11 +172,10 @@ test "whatever breaks, each request comes to one end" {
 
 test "who gets no connection waits for one, and that is no failure" {
     provide { std.sys.Clock.Test } {
-        let one = Try { slot: Slot { raw: 0 }, name: "asks_for", input: "", once: "" }
-        let letter = Letter { peer: 1, stream: 1, one, sent: Sent { asks: http.ClientRequest.get("http://bank/pay?key=secret"), means: [] }, addresses: [], since: 0 }
+        let letter = Letter { peer: 1, stream: 1, slot: Slot { raw: 0 }, which: 0, asks: http.ClientRequest.get("http://bank/pay?key=secret"), addresses: [] }
         let says: fn(i32) -> http.ClientError = { code => http.ClientError.Request { method: .Get, url: "http://bank/pay?key=secret", kind: .Connect { detail: std.text.show(std.sys.io_of(code, "connect")) } } }
         for code in [std.os.EMFILE, std.os.ENFILE, std.os.EADDRNOTAVAIL] { assert letter.unanswered(says(code), false).came is .NoRoom(_) }
-        assert letter.unanswered(says(std.os.ECONNREFUSED), false).came is .Answered(_, .RetryableFailure { error, .. }) && error.message.contains("http://bank: ") && !error.message.contains("secret")
+        assert letter.unanswered(says(std.os.ECONNREFUSED), false).came is .Answered(_, .Err(.Retry(why))) && why.contains("http://bank: ") && !why.contains("secret")
         assert letter.unanswered(says(std.os.ECONNRESET), true).came is .Again(_)
     }
 }

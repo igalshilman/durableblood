@@ -440,7 +440,7 @@ priv fn live_through(mut t: std.Tape, input: str, version: restate.Version) -> O
             // It crashes. What it did is done, and nobody hears of it.
             is_lost = true
             is_behind = true
-            for one in r.visit.going_on { if t.bool() { let _ = one.go() } }
+            for one in r.visit.going_on { if t.bool() { let mine: Try = one.clone(); let _ = mine.go() } }
             r.visit = Visit.over()
             r.proposed = []
             r.retries += 1
@@ -612,7 +612,7 @@ test "whichever is first is told at once, and the handler goes on while the othe
             r.visit.perform(faster)
             r.read()?
             assert r.proposed.len() == 1 && r.visit.going_on.len() == 1 && r.commands.len() == 2
-            r.finish(faster, .Ok(.Some("there")))
+            r.finish(faster, .Ok(.Some("5")))
             r.say()?
             // It wrote, and waits for the other one now.
             assert r.commands.len() == 3 && r.commands[2].ty == .SetStateCommand && !r.visit.is_over

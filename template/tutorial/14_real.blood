@@ -40,10 +40,25 @@ pub fn Checkout.pay(charge: Charge) -> str needs { durable.Journal } fails { dur
     }
 }
 
-pub bundle Checkout.Handlers = { durable.Nobody.Serves, Checkout.pay.Serves }
+/// An action can also make several requests, and does the waiting itself: `durable.ask` sends one and waits for the answer. `start` sends one
+/// and goes on, so that these shops are asked at the same time. While it waits it has no thread. The function is called again from its
+/// first line when an answer comes, so it may do nothing but ask, and the compiler refuses the rest.
+///
+/// To Restate this is one step. If one request fails, all of them are sent again. A payment shouldn't be, so it has an action of its own.
+@derive(durable.Act)
+pub fn find_price(item: str, once: str) -> u64 needs { durable.Http } fails { durable.Trouble } {
+    let here = durable.request<u64>(http.ClientRequest.get("http://localhost:9091/$item"), once).start()
+    let there = durable.request<u64>(http.ClientRequest.get("http://localhost:9092/$item"), once).start()
+    std.num.min(here.wait()?, there.wait()?)
+}
+
+@derive(durable.Service)
+pub fn Checkout.price(item: str) -> u64 needs { durable.Journal } fails { durable.Stop } { find_price.run(item)? }
+
+pub bundle Checkout.Handlers = { durable.Nobody.Serves, Checkout.pay.Serves, Checkout.price.Serves }
 
 /// The list of actions, like the one of handlers. The real program and the tests of the actions use it.
-pub bundle Checkout.Actions = { durable.Nobody.Acts, charge_card.Acts, refund_card.Acts }
+pub bundle Checkout.Actions = { durable.Nobody.Acts, charge_card.Acts, refund_card.Acts, find_price.Acts }
 
 priv fn book() -> Charge { Charge { id: "c1", item: "book", cents: 900 } }
 
@@ -85,6 +100,19 @@ test "a refused charge is final, and a bank that is down is asked again" {
         assert (try asked.answered(402, "")) is .Err(.ForGood(_))
         assert (try asked.answered(503, "")) is .Err(.Retry(_))
     }
+}
+
+test "the lower price is the price" {
+    provide { durable.Anything, Checkout.Handlers } {
+        let stories = durable.explore(Checkout.price_handler, "book", durable.Start {})
+        stories.expect_always("it is what the shops said") { end => end.outcome is .Failed(_) || end.outcome is .Returned(cents) && end.gave(find_price_action) == [cents] }
+    }
+    // `durable.Http.Answers` stands in for the shops: this is what they say, one after the other.
+    provide { durable.Http.Answers([(200, "900"), (200, "850")]) } {
+        assert find_price("book", "key-3")? == 850
+        assert durable.Asked.all().len() == 2
+    }
+    provide { durable.Http.Answers([(200, "900"), (404, "")]) } { assert (try find_price("book", "key-3")) is .Err(.ForGood(_)) }
 }
 
 // Two things are left that these tests can't tell you. Does the bank understand the requests? Try them on its sandbox. Does Restate
