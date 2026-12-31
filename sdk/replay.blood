@@ -205,6 +205,7 @@ priv fn Attempt.issue(mut a: Attempt, command: Command, examples: () -> Vec<str>
     a.at += 1
     a.is_there.push(false)
     if at == a.entries.len() {
+        if command.owner() is .Some(owner) && owner != a.target.service { a.rest = .Wrong("${a.target} does `$command`, and that is of $owner: only its handlers can"); fail .Interrupted }
         let entry = Entry { command: command.clone() }
         if is_story { entry.examples = examples() }
         if a.has_variants { entry.variants = variants() }

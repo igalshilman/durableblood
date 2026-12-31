@@ -62,7 +62,7 @@ CI runs all of it for every push, but for the planted bugs: those once a week.
 `restate/tests/differential_tests.blood` and `restate/recovery/differential_tests.blood` repeat random attempts recorded
 from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
 Rust crate's own tests make of them, for the invocation VM on protocol V7 to V9. `make differential` tries
-new random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
+new random attempts, and the same ones again with steps out of order and bytes changed. `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
 repository if it isn't there.
 
 ## Releasing it

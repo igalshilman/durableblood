@@ -10,12 +10,10 @@ priv fn issue<M: Message + Command>(mut vm: CoreVm, command: M, options: Payload
 /// The same for a command that holds its result: what counts is the one an earlier attempt recorded,
 /// which this gives back if there is.
 priv fn issue_known<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions = PayloadOptions {}) -> Option<M> needs { Wire } fails { Error } {
-    let recorded = try place(mut vm, command, options)
-    settle(mut vm, recorded)?
-}
-
-priv fn place<M: Message + Command>(mut vm: CoreVm, command: M, options: PayloadOptions) -> Option<M> needs { Wire } fails { Error } {
-    if vm.phase() != .Processing { return .Some(repeat(mut vm, command, options)?) }
+    if vm.phase() != .Processing {
+        let recorded = try repeat(mut vm, command, options)
+        return .Some(settle(mut vm, recorded)?)
+    }
     vm.journal.advance(type_of(command), Command.name(command))
     send(vm, command)
     .None

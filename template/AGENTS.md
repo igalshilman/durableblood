@@ -249,12 +249,12 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 | --- | --- |
 | `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
 | `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
-| `Shop.checkout.once("name", x)?`, `charge.once("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer is, too. In a handler with a journal it is `call` and `run` instead |
+| `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. In a handler with a journal it is `call` and `run` instead |
 | `durable.Actor.key()`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
 
 - **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
   id of the request, or with `Actor.id()` for this invocation, written by the same commit.
-- **A message in a commit is sent once for each commit**, a `once` once for each name. There is no other way to send.
+- **A message in a commit is sent once for each commit**, a `call_as` once for each name. There is no other way to send.
 - **To undo something, commit a message**: that isn't cancelled, and outlives the actor's crash.
 - **Cancelled**, the next call or the one it waits for is cancelled too, and says what it did, until one fails with
   `durable.CANCELLED`. Commits and actions go on. An actor that calls nobody asks, `durable.Actor.is_cancelled()?`, where it can still stop.

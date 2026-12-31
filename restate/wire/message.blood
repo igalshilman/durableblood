@@ -2,7 +2,7 @@
 /// frames are cut out of the input, whatever the chunks it arrives in.
 namespace restate;
 
-/// A protobuf message of the protocol.
+/// A protobuf message of the protocol. `generate.sh` writes this for each: `InputCommandMessage` is of the type `MessageType.InputCommand`.
 pub trait Message {
     fn message_type() -> MessageType;
     fn encoded_len(m: Self) -> u64;
@@ -151,7 +151,7 @@ pub fn Decoder.has_partial_frame<T>(decoder: Decoder<T>) -> bool {
 
 /// The next frame, or `.None` until more bytes arrive. An unknown message type fails as soon as
 /// its header is there.
-pub fn Decoder.next<T: MessageRegistry + std.Copy>(mut decoder: Decoder<T>) -> Option<RawMessage<T>> fails { Fault } {
+pub fn Decoder.next<T: Numbered + std.Copy>(mut decoder: Decoder<T>) -> Option<RawMessage<T>> fails { Fault } {
     if decoder.pending is .None {
         if decoder.buffer.len() - decoder.read < 8 { return .None }
         let wire: u64 = std.bytes.load_u64_be(decoder.buffer.view_of(), decoder.read)

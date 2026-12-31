@@ -114,6 +114,15 @@ fn Command.is_again(command: Command, other: Command) -> bool {
     }
 }
 
+/// Whose state or promise it is, if it is about one. Restate knows only the name, and would take that of whoever asks.
+fn Command.owner(command: Command) -> Option<str> {
+    match command {
+        .Get { service, .. } | .Set { service, .. } | .Clear { service, .. } | .Keys { service, .. } | .AwaitPromise { service, .. } | .PeekPromise { service, .. }
+        | .CompletePromise { service, .. } => .Some(service.clone()),
+        _ => .None,
+    }
+}
+
 /// Whether a cancellation waits for its result, and interrupts the wait after it instead.
 ///
 /// What always works does, so that a handler can undo what it did without looking out for that. And

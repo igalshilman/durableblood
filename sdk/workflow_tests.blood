@@ -147,7 +147,7 @@ test "a promise is one of a workflow, and only of that" {
         ]
     }
     assert wrong[0].contains("uses the promise `lost`, and Desk is no workflow")
-    assert wrong[1].contains("uses the promise `verdict`, which is one of Trip: only its handlers can")
+    assert wrong[1].contains("the promise verdict`, and that is of Trip: only its handlers can")
 }
 
 test "the others of a workflow are shared" {

@@ -126,6 +126,8 @@ differential: deps shared-core
 	export CARGO_TARGET_DIR="$$PWD/differential/target"; cd "$$copy/port"; \
 	generate="cargo run --release --locked --manifest-path differential/Cargo.toml"; \
 	$$generate --bin differential -- $(SEED) $(SCRIPTS) > restate/tests/differential.corpus; \
+	python3 differential/mangle.py $(SEED) < restate/tests/differential.corpus > "$$copy/mangled"; \
+	$$generate --bin differential -- replay < "$$copy/mangled" >> restate/tests/differential.corpus; \
 	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > restate/recovery/differential.corpus; \
 	$(BLOOD) test 'restate.answers and writes what the Rust VM does' --timeout 120; \
 	$(BLOOD) test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120

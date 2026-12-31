@@ -1265,8 +1265,40 @@ fn attempt(seed: u64, invocation: Invocation, config: Op) -> (String, Invocation
     (a.log, a.invocation, rng.next())
 }
 
+/// What the VM makes of scripts that somebody else wrote: see `mangle.py`. A script ends where the VM panics.
+fn replay() {
+    let text = std::io::read_to_string(std::io::stdin()).unwrap();
+    let (mut scripts, mut panics) = (0, 0);
+    for script in text.split("\n\n").filter(|s| !s.trim().is_empty()) {
+        let mut steps = script
+            .trim()
+            .lines()
+            .map(|l| l.split(' ').map(String::from).collect::<Op>());
+        let config = steps.next().unwrap();
+        let log = std::cell::RefCell::new(format!("{}\n", config.join(" ")));
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            let mut vm = new_vm(&config);
+            for step in steps {
+                let came = apply(&mut vm, &step)
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r");
+                let written = hex(&vm.take_output());
+                writeln!(log.borrow_mut(), "{}\n= {came}\n> {written}", step.join(" ")).unwrap();
+            }
+        }));
+        scripts += 1;
+        panics += usize::from(ran.is_err());
+        println!("{}", log.borrow());
+    }
+    eprintln!("{scripts} scripts with mistakes in them, {panics} end where the Rust VM panics");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "replay" {
+        std::panic::set_hook(Box::new(|_| {}));
+        return replay();
+    }
     let mut rng = Rng(args[1]
         .parse::<u64>()
         .unwrap()

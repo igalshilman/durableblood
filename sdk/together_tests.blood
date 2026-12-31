@@ -225,10 +225,10 @@ test "what Restate would refuse" {
             ("calls nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
             ("sends nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
             ("gives a service a key", "calls Careless[a]/wait with a key, and it isn't of an object"),
-            ("reads theirs", "Box[a]/wrong uses `held`, which is kept by Careless: only its handlers can"),
+            ("reads theirs", "Box[a]/wrong does `read held`, and that is of Careless: only its handlers can"),
         ] {
             assert (explore(WRONG.of("a"), how).counterexample({ _ => true }) ?? "").ends_with("WRONG: $why")
         }
-        assert (explore(WRONG_SERVICE, Nothing {}).counterexample({ _ => true }) ?? "").contains("kept by Box")
+        assert (explore(WRONG_SERVICE, Nothing {}).counterexample({ _ => true }) ?? "").contains("Careless/wrong does `read held`, and that is of Box: only its handlers can")
     }
 }

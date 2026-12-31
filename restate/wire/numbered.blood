@@ -1,0 +1,61 @@
+/// The ids of an enum's variants, written once at each of them.
+namespace restate;
+
+/// `@derive(Numbered)`: each variant says its id, `@Numbered(id: 0x0400) InputCommand`. One that has a field, `CustomEntry(u16)`, is all
+/// ids with a bit of its own that no other has. The framing is the same in the invocation and in the explicit recovery protocol; their
+/// types are not.
+@deriver(derive_numbered, attrs: NumberedAttrs, uses: [Fault, is_beyond, named_with])
+pub trait Numbered {
+    fn id(it: Self) -> u16;
+    fn name(it: Self) -> str;
+    fn from_id(id: u16) -> Self fails { Fault };
+}
+
+@derive(Copy)
+pub struct NumberedAttrs { pub id: i64 = -1 }
+
+pub fn is_beyond(id: u16, from: u16) -> bool { (id & from) != 0 }
+
+pub fn named_with(name: str, id: u16) -> str { "$name($id)" }
+
+priv fn derive_numbered(s: std.meta.Schema) -> std.meta.DerivePlan {
+    numbered_plan(s) catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn numbered_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b: std.meta.Builder = std.meta.builder(s)
+    let fault = std.meta.declared_use(s, "restate.Fault")?
+    let is_beyond_def = std.meta.declared_use(s, "restate.is_beyond")?
+    let named = std.meta.declared_use(s, "restate.named_with")?
+    let first: std.meta.Expr = std.meta.param(mut b, 0)
+    let ids: Vec<std.meta.MatchArm> = []
+    let names: Vec<std.meta.MatchArm> = []
+    let back: Vec<std.meta.MatchArm> = []
+    let unknown: std.meta.Expr = quote { fail $fault.UnknownMessageType($first) }
+    for variant in s.variants() {
+        let id: i64 = std.meta.attr_int(variant.attrs, "id", -1)?
+        if id < 0 { fail std.meta.Refused { field: variant.name.clone(), reason: "it has no id: `@Numbered(id: 7)`" } }
+        let number: std.meta.Expr = std.meta.uint_lit(mut b, id.to_u64())
+        if variant.fields.is_empty() {
+            let one: std.meta.Pat = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: variant.name.clone(), fields: [] })
+            ids.push(std.meta.arm(mut b, one, number))
+            names.push(std.meta.arm(mut b, one, std.meta.str_lit(mut b, variant.name)))
+            let same: std.meta.Pat = std.meta.push_pat(mut b, .Lit { lit: .U16 { value: id.to_u64().to_u16() } })
+            back.push(std.meta.arm(mut b, same, std.meta.enum_unit(mut b, s.target, variant.name)))
+        } else {
+            let one: std.meta.Pat = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: variant.name.clone(), fields: [std.meta.PatField { name: "0", pat: std.meta.bind_pat(mut b, "other") }] })
+            let other: std.meta.Expr = std.meta.local(mut b, "other")
+            ids.push(std.meta.arm(mut b, one, other))
+            let called: std.meta.Expr = std.meta.str_lit(mut b, variant.name)
+            names.push(std.meta.arm(mut b, one, quote { $named($called, $other) }))
+            let whole: std.meta.Expr = std.meta.positional_variant(mut b, s.target, variant.name, [std.meta.FieldInit { name: "0", value: first }])
+            unknown = quote { if $is_beyond_def($first, $number) { $whole } else { $unknown } }
+        }
+    }
+    back.push(std.meta.arm(mut b, std.meta.wild_pat(mut b), unknown))
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "id", overflow: .Default, body: std.meta.match_expr(mut b, first, ids) },
+        std.meta.ImplFn { name: "name", overflow: .Default, body: std.meta.match_expr(mut b, first, names) },
+        std.meta.ImplFn { name: "from_id", overflow: .Default, body: std.meta.match_expr(mut b, first, back) },
+    ])
+}

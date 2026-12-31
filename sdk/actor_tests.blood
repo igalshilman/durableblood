@@ -35,8 +35,8 @@ priv const BOXES: Cell<u64> = Cell { actor: "Shop", name: "boxes" }
 /// Pays, packs, and tells. All of it happens once, whenever it crashes.
 @derive(ActorHandler)
 priv fn Shop.sell(item: str) -> u64 needs { Actor } fails { Stop } {
-    if !Purse.pay.once("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })? { return 0 }
-    let boxes: u64 = Shop.wrap.once("pack", item)?
+    if !Purse.pay.call_as("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })? { return 0 }
+    let boxes: u64 = Shop.wrap.run_as("pack", item)?
     Actor.commit([BOXES.set(boxes), Town.tell.message(item)])?
     boxes
 }
@@ -112,7 +112,7 @@ priv const DONE: Cell<u64> = Cell { actor: "Desk", name: "done" }
 /// Has a workflow run.
 @derive(ActorHandler)
 priv fn Desk.start() -> bool needs { Actor } fails { Stop } {
-    let came = try Tour.go.once("go", "k")
+    let came = try Tour.go.call_as("go", "k")
     Actor.commit([DONE.set(1)])?
     came is .Ok(_)
 }
@@ -136,15 +136,15 @@ priv fn Purse.peek_and_take() needs { Actor } fails { Stop } { Actor.commit([BAL
 
 @derive(ActorHandler)
 priv fn Shop.twice() needs { Actor } fails { Stop } {
-    let _ = Shop.wrap.once("wrap", "one")?
-    let _ = Shop.wrap.once("wrap", "two")?
+    let _ = Shop.wrap.run_as("wrap", "one")?
+    let _ = Shop.wrap.run_as("wrap", "two")?
 }
 
 /// Calls it by the time, which is another after a crash: then the input isn't the same.
 @derive(ActorHandler)
 priv fn Shop.late() needs { Actor } fails { Stop } {
     let at: u64 = Actor.now()?
-    let _ = Shop.wrap.once("wrap", "at $at")?
+    let _ = Shop.wrap.run_as("wrap", "at $at")?
 }
 
 @derive(ActorHandler)
@@ -181,9 +181,9 @@ test "it is told that it was cancelled in every attempt" {
 /// Calls nobody, and asks before it can't go back.
 @derive(ActorHandler)
 priv fn Shop.wraps_two(item: str) -> bool needs { Actor } fails { Stop } {
-    let _one: u64 = Shop.wrap.once("one", item)?
+    let _one: u64 = Shop.wrap.run_as("one", item)?
     if Actor.is_cancelled()? { return false }
-    let _two: u64 = Shop.wrap.once("two", item)?
+    let _two: u64 = Shop.wrap.run_as("two", item)?
     true
 }
 
@@ -197,11 +197,17 @@ test "one that calls nobody asks whether it is cancelled, and that doesn't chang
     }
 }
 
+test "an id may have a slash in it, and isn't taken for another" {
+    let odd: Cell<bool> = SEEN.at("a/b")
+    assert odd.name != SEEN.at("a").at("b").name && SEEN.at("a%2Fb").name != odd.name
+    assert ids_of([odd.name.clone(), SEEN.at("a").at("b").name.clone(), SEEN.at("50%").name.clone(), "else/x"], "${SEEN.name}/") == "[\"50%\",\"a/b\"]"
+}
+
 /// Reads, waits, and writes what it read and more.
 @derive(ActorHandler)
 priv fn Purse.earn(item: str) needs { Actor } fails { Stop } {
     let balance: u64 = BALANCE.get()? ?? 0
-    Actor.commit([BALANCE.set(balance + Shop.wrap.once("work", item)?)])?
+    Actor.commit([BALANCE.set(balance + Shop.wrap.run_as("work", item)?)])?
 }
 
 test "one at a time for each key" {
@@ -215,8 +221,8 @@ test "one at a time for each key" {
 /// Asks the world first, and then the purse.
 @derive(ActorHandler)
 priv fn Shop.wrap_and_sell(item: str) -> bool needs { Actor } fails { Stop } {
-    let _boxes: u64 = Shop.wrap.once("pack", item)?
-    Purse.pay.once("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })?
+    let _boxes: u64 = Shop.wrap.run_as("pack", item)?
+    Purse.pay.call_as("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })?
 }
 
 test "what is cancelled during an action fails in the call after it" {

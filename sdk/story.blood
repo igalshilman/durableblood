@@ -207,12 +207,10 @@ priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<st
             if target.kind == .Service && !target.key.is_empty() { return .Some("calls $target with a key, and it isn't of an object") }
         },
         .Get { service, key } | .Set { service, key, .. } | .Clear { service, key } | .Keys { service, prefix: key } => {
-            if service != me.service { return .Some("$me uses `$key`, which is kept by $service: only its handlers can") }
             if kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
             if kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
         },
         .AwaitPromise { service, name } | .PeekPromise { service, name } | .CompletePromise { service, name, .. } => {
-            if service != me.service { return .Some("$me uses the promise `$name`, which is one of $service: only its handlers can") }
             if !story.workflows.contains(service) { return .Some("$me uses the promise `$name`, and $service is no workflow: none of its handlers here is a `Workflow`") }
         },
         _ => {},

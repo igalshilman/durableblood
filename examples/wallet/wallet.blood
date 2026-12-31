@@ -59,9 +59,9 @@ pub fn Wallet.payments() -> Vec<str> needs { durable.Actor } fails { durable.Sto
 @derive(durable.ActorHandler)
 pub fn Shop.buy(order: Order) -> Status needs { durable.Actor } fails { durable.Stop } {
     if STATUS.get()? is .Some(status) { return status }
-    if order.cents >= 100_00 && !Guard.allows.once("ask", order)? { return over(.Refused, [])? }
-    if !Wallet.pay.once("pay", order.who, Payment { id: order.id.clone(), cents: order.cents })? { return over(.Refused, [])? }
-    let sent = try ship.once("ship", order)
+    if order.cents >= 100_00 && !Guard.allows.call_as("ask", order)? { return over(.Refused, [])? }
+    if !Wallet.pay.call_as("pay", order.who, Payment { id: order.id.clone(), cents: order.cents })? { return over(.Refused, [])? }
+    let sent = try ship.run_as("ship", order)
     match sent {
         .Ok(parcel) => over(.Sent, [Letters.write.message("${order.who}: ${order.item} is on its way as $parcel")])?,
         // There may be a parcel all the same: it worked, then a crash, and it failed when it was asked again. The parcel is called back only

@@ -14,6 +14,8 @@ SLICES = ["inbox", "log"]
 
 # name, file, the code, what the bug makes of it
 MUTANTS = [
+    ("wire: nobody has a command of their own", "restate/wire/numbered.blood", "{ (id & from) != 0 }", "{ false }"),
+    ("wire: every type that isn't known is somebody's own", "restate/wire/numbered.blood", "{ (id & from) != 0 }", "{ true }"),
     ("version: an old one has everything", "restate/core/version.blood", "if version < since {", "if false {"),
     ("version: the one that has it hasn't", "restate/core/version.blood", "if version < since {", "if version <= since {"),
     ("version: V8 has an affinity", "restate/vm/issue.blood", 'version.must_have("deployment affinity", .V9)', 'version.must_have("deployment affinity", .V8)'),
@@ -123,8 +125,8 @@ MUTANTS = [
      "    if difference.found {",
      "    if false {"),
     ("replay writes the command again", "restate/vm/issue.blood",
-     "    if vm.phase() != .Processing { return .Some(repeat(mut vm, command, options)?) }",
-     "    if vm.phase() != .Processing { if vm.phase() == .Replaying { Wire.send(frame(command).view_of()) }; return .Some(repeat(mut vm, command, options)?) }"),
+     "    if vm.phase() != .Processing {\n        let recorded",
+     "    if vm.phase() != .Processing {\n        if vm.phase() == .Replaying { Wire.send(frame(command).view_of()) }\n        let recorded"),
     ("a stored run is executed again", "restate/inbox/inbox.blood",
      "    let replayed: bool = inbox.results.has_arrived(id)",
      "    let replayed: bool = false"),

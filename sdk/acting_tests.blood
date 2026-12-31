@@ -39,9 +39,9 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Ids => seen.push("${NOTES.ids()?}"),
             .IsOff => seen.push("${Actor.is_cancelled()?}"),
             .Clock => { let _ = Actor.now()? },
-            .Ask(n) => seen.push(heard(try PEER.of("k").once("ask $i", n))?),
-            .Work(n) => seen.push(heard(try WORK.once("work $i", n))?),
-            .Strain => seen.push(heard(try WORK_TWICE.once("strain $i", 1))?),
+            .Ask(n) => seen.push(heard(try PEER.of("k").call_as("ask $i", n))?),
+            .Work(n) => seen.push(heard(try WORK.run_as("work $i", n))?),
+            .Strain => seen.push(heard(try WORK_TWICE.run_as("strain $i", 1))?),
         }
     }
     seen
@@ -354,14 +354,15 @@ test "the id of a call that is over already changes nothing" {
 priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
 priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "stubborn", kind: .Actor }
 priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
+priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
 layer Tired.Handlers: Handlers needs { Actor, Journal } {
     fn serve(mut call: Serving) fails { Stop } {
-        call.on(TIRED) { _ => WORK_TWICE.once("work", 1)? }?
+        call.on(TIRED) { _ => WORK_TWICE.run_as("work", 1)? }?
         // Goes on as if nothing was, when it is to wait.
-        call.on(STUBBORN) { _ => let _ = try NOTE_KEPT.get(); let _ = try Actor.commit([NOTE_KEPT.set(1)]); Nothing {} }
-        call.on(GAZE) { _ => NOTES.ids()? }?
+        call.on(STUBBORN) { _ => let _ = try TIRES.get(); let _ = try Actor.commit([TIRES.set(1)]); Nothing {} }
+        call.on(GAZE) { _ => TIRES.ids()? }?
         call.on(SPEAK) { words => "$words!" }
     }
 }

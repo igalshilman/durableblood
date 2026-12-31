@@ -140,6 +140,17 @@ test "a handler that does another thing when it is called again gets no result o
 }
 
 /// Restate would try forever: it can't store the completion.
+/// Not of the actor that asks.
+priv const ELSEWHERE: State<str> = State { service: "Bank", name: "money" }
+priv const STEAL: Handler<Nothing, str> = Handler { service: "Thief", name: "steal", kind: .Exclusive }
+priv layer Thief.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(STEAL) { _ => ELSEWHERE.get()? ?? "none" }? } }
+
+test "nobody gets at the state of another service by mistake" {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Thief.Handlers } {
+        assert invoke_with("/invoke/Thief/steal", "").contains("does `read money`, and that is of Bank: only its handlers can")
+    }
+}
+
 test "only an id completes an awakeable" {
     provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Notes.Handlers } {
         let bytes: str = "0123456789012345678901234567"

@@ -7,7 +7,8 @@
 /// the meantime. In return, you have to ask yourself at every step: **what if it starts again from here?** This lesson shows three answers:
 ///
 /// - Commit a note that something is done, together with the change itself. At the start, look for that note.
-/// - Ask others with `once("a name", ..)`. When the actor runs again it asks under the same name, and they do it only once.
+/// - Ask others by a name, with `X.call_as("a name", ..)` and `do_it.run_as("a name", ..)`. When the actor runs again it asks by the same
+///   name, and they do it only once.
 /// - Put a message in the commit, with `X.message(..)`. It is sent if the commit happens, and not otherwise.
 ///
 /// An actor `needs { durable.Actor }` where other handlers need the journal. The compiler doesn't let you mix the two in one handler. Actors
@@ -59,7 +60,7 @@ pub fn Jar.empty() -> u64 needs { durable.Actor } fails { durable.Stop } {
     let cents: u64 = CENTS.get()? ?? 0
     if cents == 0 { return 0 }
     // After a crash between these two lines the bank is asked again, with the same key.
-    take_to_bank.once("bank", cents)?
+    take_to_bank.run_as("bank", cents)?
     durable.Actor.commit([CENTS.clear(), note.set(cents)])?
     cents
 }

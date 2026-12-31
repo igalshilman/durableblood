@@ -7,206 +7,58 @@ priv const CUSTOM_IDS_FROM: u16 = 0xFC00
 priv const REQUESTED_ACK_FLAG: u16 = 0x8000
 
 /// A type of message, by the id the header carries.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Numbered)
 pub enum MessageType {
-    Start
-    Suspension
-    Error
-    End
-    CommandAck
-    ProposeRunCompletion
-    AwaitingOn
-    ProposeRunCompletionAck
-    GetStateEphemeralCommand
-    GetStateEphemeralNotification
-    InputCommand
-    OutputCommand
-    GetLazyStateCommand
-    GetLazyStateCompletionNotification
-    SetStateCommand
-    ClearStateCommand
-    ClearAllStateCommand
-    GetLazyStateKeysCommand
-    GetLazyStateKeysCompletionNotification
-    GetEagerStateCommand
-    GetEagerStateKeysCommand
-    GetPromiseCommand
-    GetPromiseCompletionNotification
-    PeekPromiseCommand
-    PeekPromiseCompletionNotification
-    CompletePromiseCommand
-    CompletePromiseCompletionNotification
-    SleepCommand
-    SleepCompletionNotification
-    CallCommand
-    CallInvocationIdCompletionNotification
-    CallCompletionNotification
-    OneWayCallCommand
-    SendSignalCommand
-    RunCommand
-    RunCompletionNotification
-    AttachInvocationCommand
-    AttachInvocationCompletionNotification
-    GetInvocationOutputCommand
-    GetInvocationOutputCompletionNotification
-    CompleteAwakeableCommand
-    SignalNotification
+    @Numbered(id: 0x0000) Start
+    @Numbered(id: 0x0001) Suspension
+    @Numbered(id: 0x0002) Error
+    @Numbered(id: 0x0003) End
+    @Numbered(id: 0x0004) CommandAck
+    @Numbered(id: 0x0005) ProposeRunCompletion
+    @Numbered(id: 0x0006) AwaitingOn
+    @Numbered(id: 0x0007) ProposeRunCompletionAck
+    @Numbered(id: 0x0200) GetStateEphemeralCommand
+    @Numbered(id: 0x0300) GetStateEphemeralNotification
+    @Numbered(id: 0x0400) InputCommand
+    @Numbered(id: 0x0401) OutputCommand
+    @Numbered(id: 0x0402) GetLazyStateCommand
+    @Numbered(id: 0x8002) GetLazyStateCompletionNotification
+    @Numbered(id: 0x0403) SetStateCommand
+    @Numbered(id: 0x0404) ClearStateCommand
+    @Numbered(id: 0x0405) ClearAllStateCommand
+    @Numbered(id: 0x0406) GetLazyStateKeysCommand
+    @Numbered(id: 0x8006) GetLazyStateKeysCompletionNotification
+    @Numbered(id: 0x0407) GetEagerStateCommand
+    @Numbered(id: 0x0408) GetEagerStateKeysCommand
+    @Numbered(id: 0x0409) GetPromiseCommand
+    @Numbered(id: 0x8009) GetPromiseCompletionNotification
+    @Numbered(id: 0x040A) PeekPromiseCommand
+    @Numbered(id: 0x800A) PeekPromiseCompletionNotification
+    @Numbered(id: 0x040B) CompletePromiseCommand
+    @Numbered(id: 0x800B) CompletePromiseCompletionNotification
+    @Numbered(id: 0x040C) SleepCommand
+    @Numbered(id: 0x800C) SleepCompletionNotification
+    @Numbered(id: 0x040D) CallCommand
+    @Numbered(id: 0x800E) CallInvocationIdCompletionNotification
+    @Numbered(id: 0x800D) CallCompletionNotification
+    @Numbered(id: 0x040E) OneWayCallCommand
+    @Numbered(id: 0x0410) SendSignalCommand
+    @Numbered(id: 0x0411) RunCommand
+    @Numbered(id: 0x8011) RunCompletionNotification
+    @Numbered(id: 0x0412) AttachInvocationCommand
+    @Numbered(id: 0x8012) AttachInvocationCompletionNotification
+    @Numbered(id: 0x0413) GetInvocationOutputCommand
+    @Numbered(id: 0x8013) GetInvocationOutputCompletionNotification
+    @Numbered(id: 0x0414) CompleteAwakeableCommand
+    @Numbered(id: 0xFBFF) SignalNotification
     /// A type this version of the protocol doesn't name.
-    CustomEntry(u16)
+    @Numbered(id: 0xFC00) CustomEntry(u16)
 }
 
-pub fn MessageType.id(ty: MessageType) -> u16 {
-    match ty {
-        .Start => 0x0000,
-        .Suspension => 0x0001,
-        .Error => 0x0002,
-        .End => 0x0003,
-        .CommandAck => 0x0004,
-        .ProposeRunCompletion => 0x0005,
-        .AwaitingOn => 0x0006,
-        .ProposeRunCompletionAck => 0x0007,
-        .GetStateEphemeralCommand => 0x0200,
-        .GetStateEphemeralNotification => 0x0300,
-        .InputCommand => 0x0400,
-        .OutputCommand => 0x0401,
-        .GetLazyStateCommand => 0x0402,
-        .GetLazyStateCompletionNotification => 0x8002,
-        .SetStateCommand => 0x0403,
-        .ClearStateCommand => 0x0404,
-        .ClearAllStateCommand => 0x0405,
-        .GetLazyStateKeysCommand => 0x0406,
-        .GetLazyStateKeysCompletionNotification => 0x8006,
-        .GetEagerStateCommand => 0x0407,
-        .GetEagerStateKeysCommand => 0x0408,
-        .GetPromiseCommand => 0x0409,
-        .GetPromiseCompletionNotification => 0x8009,
-        .PeekPromiseCommand => 0x040A,
-        .PeekPromiseCompletionNotification => 0x800A,
-        .CompletePromiseCommand => 0x040B,
-        .CompletePromiseCompletionNotification => 0x800B,
-        .SleepCommand => 0x040C,
-        .SleepCompletionNotification => 0x800C,
-        .CallCommand => 0x040D,
-        .CallInvocationIdCompletionNotification => 0x800E,
-        .CallCompletionNotification => 0x800D,
-        .OneWayCallCommand => 0x040E,
-        .SendSignalCommand => 0x0410,
-        .RunCommand => 0x0411,
-        .RunCompletionNotification => 0x8011,
-        .AttachInvocationCommand => 0x0412,
-        .AttachInvocationCompletionNotification => 0x8012,
-        .GetInvocationOutputCommand => 0x0413,
-        .GetInvocationOutputCompletionNotification => 0x8013,
-        .CompleteAwakeableCommand => 0x0414,
-        .SignalNotification => 0xFBFF,
-        .CustomEntry(id) => id,
-    }
-}
-
-/// How a protocol's message types are read from a header's id. The framing is the same in the
-/// invocation and in the explicit recovery protocol; their types are not.
-pub trait MessageRegistry {
-    fn from_id(id: u16) -> Self fails { Fault };
-}
-
-impl MessageRegistry for MessageType {
-    fn from_id(id: u16) -> Self fails { Fault } {
-        match id {
-            0x0000 => .Start,
-            0x0001 => .Suspension,
-            0x0002 => .Error,
-            0x0003 => .End,
-            0x0004 => .CommandAck,
-            0x0005 => .ProposeRunCompletion,
-            0x0006 => .AwaitingOn,
-            0x0007 => .ProposeRunCompletionAck,
-            0x0200 => .GetStateEphemeralCommand,
-            0x0300 => .GetStateEphemeralNotification,
-            0x0400 => .InputCommand,
-            0x0401 => .OutputCommand,
-            0x0402 => .GetLazyStateCommand,
-            0x8002 => .GetLazyStateCompletionNotification,
-            0x0403 => .SetStateCommand,
-            0x0404 => .ClearStateCommand,
-            0x0405 => .ClearAllStateCommand,
-            0x0406 => .GetLazyStateKeysCommand,
-            0x8006 => .GetLazyStateKeysCompletionNotification,
-            0x0407 => .GetEagerStateCommand,
-            0x0408 => .GetEagerStateKeysCommand,
-            0x0409 => .GetPromiseCommand,
-            0x8009 => .GetPromiseCompletionNotification,
-            0x040A => .PeekPromiseCommand,
-            0x800A => .PeekPromiseCompletionNotification,
-            0x040B => .CompletePromiseCommand,
-            0x800B => .CompletePromiseCompletionNotification,
-            0x040C => .SleepCommand,
-            0x800C => .SleepCompletionNotification,
-            0x040D => .CallCommand,
-            0x800E => .CallInvocationIdCompletionNotification,
-            0x800D => .CallCompletionNotification,
-            0x040E => .OneWayCallCommand,
-            0x0410 => .SendSignalCommand,
-            0x0411 => .RunCommand,
-            0x8011 => .RunCompletionNotification,
-            0x0412 => .AttachInvocationCommand,
-            0x8012 => .AttachInvocationCompletionNotification,
-            0x0413 => .GetInvocationOutputCommand,
-            0x8013 => .GetInvocationOutputCompletionNotification,
-            0x0414 => .CompleteAwakeableCommand,
-            0xFBFF => .SignalNotification,
-            other => if (other & CUSTOM_IDS_FROM) != 0 { .CustomEntry(other) } else { fail Fault.UnknownMessageType(other) },
-        }
-    }
-}
+pub fn MessageType.id(ty: MessageType) -> u16 { Numbered.id(ty) }
 
 /// The type's own name, for error texts.
-pub fn MessageType.label(ty: MessageType) -> str {
-    match ty {
-        .Start => "Start",
-        .Suspension => "Suspension",
-        .Error => "Error",
-        .End => "End",
-        .CommandAck => "CommandAck",
-        .ProposeRunCompletion => "ProposeRunCompletion",
-        .AwaitingOn => "AwaitingOn",
-        .ProposeRunCompletionAck => "ProposeRunCompletionAck",
-        .GetStateEphemeralCommand => "GetStateEphemeralCommand",
-        .GetStateEphemeralNotification => "GetStateEphemeralNotification",
-        .InputCommand => "InputCommand",
-        .OutputCommand => "OutputCommand",
-        .GetLazyStateCommand => "GetLazyStateCommand",
-        .GetLazyStateCompletionNotification => "GetLazyStateCompletionNotification",
-        .SetStateCommand => "SetStateCommand",
-        .ClearStateCommand => "ClearStateCommand",
-        .ClearAllStateCommand => "ClearAllStateCommand",
-        .GetLazyStateKeysCommand => "GetLazyStateKeysCommand",
-        .GetLazyStateKeysCompletionNotification => "GetLazyStateKeysCompletionNotification",
-        .GetEagerStateCommand => "GetEagerStateCommand",
-        .GetEagerStateKeysCommand => "GetEagerStateKeysCommand",
-        .GetPromiseCommand => "GetPromiseCommand",
-        .GetPromiseCompletionNotification => "GetPromiseCompletionNotification",
-        .PeekPromiseCommand => "PeekPromiseCommand",
-        .PeekPromiseCompletionNotification => "PeekPromiseCompletionNotification",
-        .CompletePromiseCommand => "CompletePromiseCommand",
-        .CompletePromiseCompletionNotification => "CompletePromiseCompletionNotification",
-        .SleepCommand => "SleepCommand",
-        .SleepCompletionNotification => "SleepCompletionNotification",
-        .CallCommand => "CallCommand",
-        .CallInvocationIdCompletionNotification => "CallInvocationIdCompletionNotification",
-        .CallCompletionNotification => "CallCompletionNotification",
-        .OneWayCallCommand => "OneWayCallCommand",
-        .SendSignalCommand => "SendSignalCommand",
-        .RunCommand => "RunCommand",
-        .RunCompletionNotification => "RunCompletionNotification",
-        .AttachInvocationCommand => "AttachInvocationCommand",
-        .AttachInvocationCompletionNotification => "AttachInvocationCompletionNotification",
-        .GetInvocationOutputCommand => "GetInvocationOutputCommand",
-        .GetInvocationOutputCompletionNotification => "GetInvocationOutputCompletionNotification",
-        .CompleteAwakeableCommand => "CompleteAwakeableCommand",
-        .SignalNotification => "SignalNotification",
-        .CustomEntry(id) => "CustomEntry($id)",
-    }
-}
+pub fn MessageType.label(ty: MessageType) -> str { Numbered.name(ty) }
 
 /// Whether messages of this type are commands of the journal.
 pub fn MessageType.is_command(ty: MessageType) -> bool {
@@ -243,7 +95,7 @@ pub fn pack_header(type_id: u16, flags: u16, length: u32) -> u64 {
     (type_id.to_u64() << 48) | (flags.to_u64() << 32) | length.to_u64()
 }
 
-pub fn MessageHeader.unpack<T: MessageRegistry>(wire: u64) -> MessageHeader<T> fails { Fault } {
-    let ty: T = MessageRegistry.from_id((wire >> 48).to_u16())?
+pub fn MessageHeader.unpack<T: Numbered>(wire: u64) -> MessageHeader<T> fails { Fault } {
+    let ty: T = Numbered.from_id((wire >> 48).to_u16())?
     MessageHeader { ty, flags: (wire >> 32).to_u16(), length: wire.to_u32() }
 }

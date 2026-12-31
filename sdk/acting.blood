@@ -162,9 +162,14 @@ priv fn failures_of(one: Try) -> str { "failures of ${one.once}" }
 /// The other side knows it by this, whenever it is done again.
 priv fn known_as(a: Attempt, once: str) -> str { "${a.invocation.id}/$once" }
 
-/// Those that start with the prefix, without it, as JSON.
+/// The ids of those that start with the prefix, as JSON. Not of what is kept under one of them: `PAID.at("a").at("b")`.
 fn ids_of(names: Vec<str>, prefix: str) -> str {
-    let ids: Vec<str> = [name[prefix.len()..].clone() for name in names if name.starts_with(prefix)]
+    let ids: Vec<str> = []
+    for name in names {
+        if !name.starts_with(prefix) { continue }
+        let id: str = name[prefix.len()..].clone()
+        if !id.contains("/") { ids.push(with_slash(id)) }
+    }
     ids.sort()
     std.json.encode(ids)
 }
