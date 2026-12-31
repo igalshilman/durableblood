@@ -1,0 +1,111 @@
+/// A connection of Restate, and the requests that go on over it. It is given bytes and gives bytes: nothing here touches the
+/// network, so the tests talk to it as Restate does.
+namespace durable;
+
+/// An action to perform, and who asked for it.
+struct Job { priv peer: u64, priv stream: u32, priv one: Try }
+
+struct Peer {
+    priv id: u64,
+    priv conn: http.H2Conn,
+    /// To send.
+    priv output: std.bytes.Bytes,
+    priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
+}
+
+priv struct Talk { priv exchange: Exchange, priv heard: u64 = 0 }
+
+/// Of one request.
+priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
+/// Of frames that say little, over all the time that a connection is there: Restate asks now and then whether somebody is.
+priv const MANY: u64 = 1_000_000_000
+
+fn Peer.meet(id: u64) -> Peer {
+    let output: std.bytes.Bytes = std.bytes.Bytes.new()
+    // How long an answer may be is for Restate to say, which tells who looks for it.
+    let conn = http.H2Conn.open(.Server, http.H2Config { max_streams: 1_000, max_send_body: 1 << 40, max_send_buffered: 1 << 40, max_resets: MANY, max_idle_frames: MANY, ..http.H2Config.streaming() }, mut output)
+    Peer { id, conn, output }
+}
+
+/// `false` when the connection is over.
+fn Peer.hear(mut peer: Peer, bytes: [u8], keys: Vec<restate.IdentityKey>, mut queue: Vec<Job>) -> bool needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let before: u64 = at
+        let came = try peer.conn.receive_stream(bytes, mut at, mut peer.output)
+        match move came {
+            .Ok(.Some(event)) => peer.note(keys, move event, mut queue),
+            .Ok(.None) => (),
+            // Of one request, which doesn't concern the others.
+            .Err(http.H2Error { stream, .. }) => { if stream == 0 || at == before { return false }; peer.forget(stream, mut queue) },
+        }
+    }
+    true
+}
+
+priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: http.H2StreamEvent, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    match move event {
+        .Headers { stream, headers, end_stream } => {
+            let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
+            let (exchange, head): (Exchange, Reply) = admit(keys, Request { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
+            peer.reply(stream, Talk { exchange }, head, mut queue)
+            if end_stream { peer.go_on(stream, [], true, mut queue) }
+        },
+        .Data { stream, bytes, end_stream } => {
+            let _more = try peer.conn.release_stream_capacity(stream, bytes.len(), mut peer.output)
+            peer.go_on(stream, bytes.view_of(), end_stream, mut queue)
+        },
+        .Trailers { stream, .. } => peer.go_on(stream, [], true, mut queue),
+        // Restate has lost interest.
+        .Reset { stream, .. } => peer.forget(stream, mut queue),
+        .Informational { .. } | .GoAway { .. } => (),
+    }
+}
+
+priv fn Peer.go_on(mut peer: Peer, stream: u32, said: [u8], is_all: bool, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let .Some(Talk { exchange, heard }) = peer.talks.remove(stream) else { return }
+    let all: u64 = heard + said.len()
+    let (next, reply): (Exchange, Reply) = if all > MAX_JOURNAL { exchange.refuse("the journal is longer than 64 MB, which the SDK takes at most") } else { exchange.hear(said, is_all) }
+    peer.reply(stream, Talk { exchange: next, heard: all }, reply, mut queue)
+}
+
+/// An action that it asked for was performed.
+fn Peer.came(mut peer: Peer, job: Job, result: restate.RunExitResult, mut queue: Vec<Job>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
+    let .Some(Talk { exchange, heard }) = peer.talks.remove(job.stream) else { return }
+    let (next, reply): (Exchange, Reply) = exchange.came(job.one, result)
+    peer.reply(job.stream, Talk { exchange: next, heard }, reply, mut queue)
+}
+
+/// Has Restate make another connection for whatever it asks next.
+fn Peer.part(mut peer: Peer) { peer.conn.drain(mut peer.output) }
+
+priv fn Peer.reply(mut peer: Peer, stream: u32, move next: Talk, reply: Reply, mut queue: Vec<Job>) {
+    let said = try peer.say(stream, reply)
+    if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
+    if reply.is_last || said is .Err(_) { return peer.forget(stream, mut queue) }
+    peer.talks.insert(stream, next)
+    for one in reply.tries { queue.push(Job { peer: peer.id, stream, one: one.clone() }) }
+}
+
+priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error } {
+    if reply.head is .Some(head) {
+        peer.conn.send_headers(stream, [
+            http.H2Field { name: std.bytes.of_str(":status"), value: std.bytes.of_str("${head.status}") },
+            http.H2Field { name: std.bytes.of_str("content-type"), value: std.bytes.of_str(head.content_type) },
+            http.H2Field { name: std.bytes.of_str("x-restate-server"), value: std.bytes.of_str(SERVER) },
+        ], false, mut peer.output)?
+    }
+    if !reply.body.is_empty() || reply.is_last { peer.conn.send_data(stream, reply.body.view_of(), reply.is_last, mut peer.output)? }
+}
+
+/// Nobody waits any more for what it asked for and wasn't begun.
+priv fn Peer.forget(mut peer: Peer, stream: u32, mut queue: Vec<Job>) {
+    let _ = peer.talks.remove(stream)
+    let id: u64 = peer.id
+    queue = queue.filter { job => job.peer != id || job.stream != stream }
+}
+
+priv fn header(headers: Vec<http.H2Field>, name: str) -> str {
+    for one in headers { if std.text.from_utf8_lossy(one.name.view_of()) == name { return std.text.from_utf8_lossy(one.value.view_of()) } }
+    ""
+}

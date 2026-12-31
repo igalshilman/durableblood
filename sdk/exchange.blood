@@ -69,6 +69,16 @@ fn Exchange.came(move exchange: Exchange, one: Try, result: restate.RunExitResul
     }
 }
 
+/// For a request that can't go on. Restate shows why.
+fn Exchange.refuse(move exchange: Exchange, why: str) -> (Exchange, Reply) needs { restate.Wire, restate.Wire.Reader } {
+    match move exchange {
+        .Handler(session) => { let next: Session = session; next.vm.notify_error(restate.Error.new(500, why.clone())) },
+        .Actor(acting) => { let next: Acting = acting; next.vm.notify_error(restate.Error.new(500, why.clone())) },
+        .Over => (),
+    }
+    (.Over, Reply { body: restate.Wire.Reader.take(), is_last: true })
+}
+
 priv fn Session.reply(move session: Session) -> (Exchange, Reply) needs { restate.Wire.Reader } {
     let next: Session = session
     let reply = Reply { body: restate.Wire.Reader.take(), tries: next.take_tries(), is_last: next.is_over() }

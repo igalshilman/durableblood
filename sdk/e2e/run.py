@@ -4,7 +4,7 @@
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks, or `actors` for the example with those. That takes a server that knows them. What they write stays in a temporary directory.
 """
-import base64, collections, concurrent.futures, http.server, json, os, random, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, collections, concurrent.futures, http.server, json, os, random, re, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = sys.argv[3]
@@ -112,8 +112,6 @@ def id_in_log(name, pattern): return eventually(f"{pattern} in the log of {name}
 def at_once(*calls):
     with concurrent.futures.ThreadPoolExecutor(len(calls)) as pool: return list(pool.map(lambda c: call(*c), calls))
 
-def workers_of(process): return [int(id) for id in subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True).stdout.split()]
-
 def shop(process):
     def order(id, item="book", cents=1500): return {"id": id, "item": item, "cents": cents}
     expect("an object keeps its state", call("Stock/book/add", 3), (200, 3))
@@ -130,17 +128,26 @@ def shop(process):
     expect("the answer of the bank gets lost", call("Shop/checkout", order("lost", "lost")), (200, "payment-lost"))
     expect("and it is paid once", (charged("lost"), refunded("lost")), ([1500], []))
 
-    call("Stock/slow/add", 41)
+    call("Stock/slow/add", 42)
     began = time.time()
     results = at_once(*(("Shop/checkout", order(f"s{n}", "slow")) for n in range(40)))
     expect("forty are slow, and don't wait for each other", ([status for status, _ in results], time.time() - began < 15), ([200] * 40, True))
     invocation = send("Shop/checkout", order("s40", "slow"))
     eventually("the bank has the money", lambda: charged("s40"))
-    workers = workers_of(process)
-    for worker in workers: os.kill(worker, signal.SIGKILL)
-    expect("the worker crashes, and the order goes through", outcome(invocation), (200, "payment-s40"))
-    expect("with another", (len(workers), len(workers_of(process)), set(workers) & set(workers_of(process))), (1, 1, set()))
-    expect("and it is paid once", charged("s40"), [1500])
+    process.send_signal(signal.SIGTERM)
+    expect("the shop is stopped, and ends well", process.wait(15), 0)
+    process = start_example("shop")
+    expect("the order goes through", outcome(invocation), (200, "payment-s40"))
+    # Once when the bank was down, and once more.
+    expect("the bank wasn't asked again: the shop had finished that first", [count for key, count in Bank.asked.items() if Bank.done.get(key, ("", {}))[1] == order("s40", "slow")], [2])
+
+    invocation = send("Shop/checkout", order("s41", "slow"))
+    eventually("the bank has the money", lambda: charged("s41"))
+    process.kill()
+    process.wait()
+    process = start_example("shop")
+    expect("the shop crashes, and the order goes through", outcome(invocation), (200, "payment-s41"))
+    expect("and it is paid once", charged("s41"), [1500])
 
     ids = [f"slow{n}" for n in range(10)]
     began = time.time()
@@ -324,6 +331,21 @@ def wallet(process):
     expect("many at once", {answer for answer in at_once(*many)}, {(200, "Sent")})
     expect("each pays once", money(), before - 40)
 
+def never_reads(port):
+    """Asks for the manifest again and again, and takes nothing of what it is sent."""
+    def frame(kind, flags, stream, body): return struct.pack(">I", len(body))[1:] + struct.pack(">BBI", kind, flags, stream) + body
+    path = b"\x04" + bytes([len("/discover")]) + b"/discover"
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    s.settimeout(3)
+    s.connect(("127.0.0.1", port))
+    # As much as there is may come, for all it says.
+    s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4, 0, 0, struct.pack(">HI", 4, 2**31 - 1)) + frame(8, 0, 0, struct.pack(">I", 2**31 - 1 - 65535)))
+    # GET and http are in the table of HPACK.
+    try: s.sendall(b"".join(frame(1, 5, 1 + 2 * n, b"\x82\x86" + path + b"\x01\x01x") for n in range(40_000)))
+    except OSError: pass
+    return s
+
 def guarded(name):
     """The rest of the checks shows that the server may ask."""
     def told(port, path="/discover", method="GET"):
@@ -333,6 +355,10 @@ def guarded(name):
     eventually(f"{name} is up", lambda: told(PORTS[name], "/health")[0] == 200)
     expect("a request that isn't signed is refused", (told(PORTS[name]), told(PORTS[name], "/invoke/Transfer/run", "POST")), ((401, "the request isn't signed"),) * 2)
     expect("the template takes any, without a key", told(PORTS["app"])[0], 200)
+    deaf = never_reads(PORTS["app"])
+    began = time.time()
+    expect("one that doesn't take its answers holds up nobody", (told(PORTS["app"], "/health")[0], time.time() - began < 1), (200, True))
+    deaf.close()
     # The key of another server.
     other = start_example(name, "publickeyv1_ChjENKeMvCtRnqG2mrBK1HmPKufgFUc98K8B3ononQvp", PORTS["other"])
     eventually("another is up", lambda: told(PORTS["other"], "/health")[0] == 200)

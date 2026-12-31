@@ -138,6 +138,7 @@ that old code started. Restate avoids that by finishing a run on the version it 
 
 A service talks HTTP/2 with Restate. Handlers don't take up a thread while they wait, so thousands can wait at the same time in one
 process. Up to 64 actions run at once, each result is stored as soon as it's there, and a handler can go on with the first one.
+When you stop a service it finishes the actions that are running. When it crashes it ends, so have whatever runs it start it again.
 An actor performs one action at a time. HTTP/1.1 isn't supported.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then

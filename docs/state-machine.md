@@ -29,7 +29,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 | | |
 |---|---|
-| `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM. For actors: `actor.blood` is what they use, and `acting.blood` runs them on the explicit recovery VM. `exchange.blood` is a request and its response as steps, without a network or threads, and `streams.blood` serves them over HTTP/2 |
+| `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM. For actors: `actor.blood` is what they use, and `acting.blood` runs them on the explicit recovery VM. `exchange.blood` is a request and its response as steps, and `peer.blood` a connection with many of those over HTTP/2, both without a network or threads. `streams.blood` is the event loop, with the sockets and the threads that run actions |
 | `template/` | what somebody clones to begin with: a service, the guide, the tutorial, and `service.py`, which is `make try` |
 | `restate/core/` | the vocabulary: types, errors, retry policies |
 | `restate/wire/` | message types, framing, how replay compares commands, the `Wire` effect |
