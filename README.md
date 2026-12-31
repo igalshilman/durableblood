@@ -1,17 +1,18 @@
 # Restate, in Blood
 
-A small SDK for [Restate](https://restate.dev) in [Blood](https://github.com/anomalyco/blood) 0.0.20, and under it a port
-of the state machine that Restate's SDKs share, [sdk-shared-core](https://github.com/restatedev/sdk-shared-core) (Rust, 9.0.0).
+Write services that survive crashes, lost answers and people who take a week, and **test every way they can go**, in
+memory, before they run.
 
-Work in progress. Blood is a pre-alpha language without backward compatibility, and its cryptography is unaudited: this
-isn't for production.
-
-## Writing a service
-
-A handler decides, an action touches the world, and the compiler keeps them apart. A test says what has to hold, and
-explores every way it can go, in memory: answers that get lost, failures, cancellations, others at the same time.
+This is an SDK for [Restate](https://restate.dev) in [Blood](https://github.com/anomalyco/blood). You write plain functions.
+The compiler keeps decisions apart from what touches the world, and a model checker goes through the rest. It is small
+enough for a coding agent to learn from one page, and strict enough to tell it what it got wrong.
 
 ```blood
+@derive(durable.Act)
+pub fn charge(order: Order, once: str) -> str needs { http.Client } fails { durable.Trouble } {
+    durable.post<Order, str>("https://bank/charges", order, once)?
+}
+
 @derive(durable.Service)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     charge.run(order) catch {
@@ -20,96 +21,100 @@ pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durabl
     }
 }
 
-test "who doesn't get it has the money back" {
+test "whoever doesn't get it has the money back" {
     provide { durable.Anything, Invoice.Handlers } {
-        let stories = durable.explore(Invoice.pay_handler, order, durable.Start { cancellations: 1 })
-        stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.asked(refund_action) == [order.id.clone()] }
+        durable.check(Invoice.pay_handler, order, durable.Start { cancellations: 1 }) { mut stories =>
+            stories.expect_always("paid, or back") { end => end.outcome is .Returned(_) || end.performed(charge_action).is_empty() || end.performed(refund_action).contains(order.id) }
+            stories.expect_always("they pay for this") { end => end.asked(charge_action) == [order.clone()] }
+            stories.expect_always("and have the payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
+        }
     }
 }
 ```
 
-What breaks a law is told as the simplest story that does. `durable.check` turns this around: it leaves out one step after
-the other, says one thing after the other wrong, and the laws have to notice.
+Leave out the refund, as a charge that failed took nothing, and the test tells the simplest story in which it did:
 
-- [`tutorial/`](tutorial): eleven lessons, from hello world to HTTP, and what each kind of test is for. `make lesson N=1`.
-- [`sdk/AGENTS.md`](sdk/AGENTS.md): the steps and the reference, for people and coding agents.
-- [`examples/`](examples): `transfer`, `shop`, `escrow`, `signup`, `lock` and `agent`.
+```
+not always: paid, or back
+  handler: charge({"id":"1","cents":1500})
+  world: charge works, but its answer gets lost, and it is tried again
+  world: charge fails for good
+  => fails: charge failed (500)
+```
 
-`make new NAME=invoice` makes a new one in `examples/`, and `make try NAME=invoice` tells what is wrong with it.
+## Start here
 
-## The state machine
+- **[Tutorial](tutorial)**: eleven lessons, one file each, from hello world to HTTP. Each adds something to the code and
+  a way to test it, and has a mistake to try.
+- **[Examples](examples)**: complete services, with their tests.
+  - [`transfer`](examples/transfer): money moves between accounts, or stays where it was
+  - [`shop`](examples/shop): stock that never goes negative, payments over HTTP, a person who approves
+  - [`escrow`](examples/escrow): money that is held until people decide, with deadlines and refunds
+  - [`signup`](examples/signup): a link in a mail, and reminders for days
+  - [`lock`](examples/lock): a lock that is given to whoever waits longest
+  - [`agent`](examples/agent): a model that uses tools, and a person who approves what does harm
+- **[Guide](sdk/AGENTS.md)**: the steps and the reference on one page, for people and coding agents.
 
-The behavior is Rust's; the design leans on what Blood can prove:
+```
+make toolchain            # Blood 0.0.20, in ~/.blood
+make lesson N=1           # the tests of a lesson
+make new NAME=invoice     # a new service in examples/, that compiles, and whose test asks for a law
+make try NAME=invoice     # what is wrong with it
+```
 
-- **Effects.** Writing to the runtime is `needs { restate.Wire }`. Replaying the journal and reading
-  the input don't declare it, so the compiler proves that they write nothing.
-- **One log.** Replaying isn't a mode but a place in the journal: a command is compared where the journal
-  has one, and written after its end. No phase is stored that could disagree (`CoreVm.phase`), and a command
-  is sent by a function that `requires vm.phase() == .Processing`.
-- **Slices.** What the handler issues (`log/`) and what comes back to it (`inbox/`) are values without
-  effects, that don't know the VM: `make lint` sees to it. An await decides what to do and says so in a
-  value, `Step`. The VM (`vm/`) is the shell around them, and the only place that writes. So most rules are
-  tested on a slice alone, in milliseconds, and the simulation is left with how it all fits together.
-- **Obligations.** An action of the recovery VM that was given its ids is `linear`: code that doesn't
-  write it doesn't compile (`recovery/actions.blood`).
-- **Awaiting.** What a future waits for is worked out by one function without effects, in one pass
-  (`inbox/future.blood`), and compared with what the combinators mean over every small tree and order.
-- **Faults.** Everything a VM can fail with is a closed enum of its own, with codes and texts in one place
-  (`core/error.blood`, `recovery/fault.blood`).
+## What you get
 
-`sdk/conformance_tests.blood` checks that the stories of the SDK's tests are what the real VM does, in both directions.
+**In the code**
 
-## What is where
+- **[Effects](tutorial/02_actions.blood).** What a function touches is in its type. A handler `needs { durable.Journal }` and
+  nothing else, so a clock, a socket or a random number in it doesn't compile. Actions may use the world, and say what of it.
+- **[Failures](tutorial/03_undo.blood) are in the type too.** An answer that can fail and that nobody looks at doesn't compile.
+- **Everything around a function is derived.** `@derive(durable.Service)`, `Exclusive`, `Shared` or `Act` on a function makes
+  the calls, the JSON, the address and what tests need. There is nothing to register and no code to generate.
+- **[Objects](tutorial/06_state.blood)** with state for each key, **[calls](tutorial/07_together.blood)** between handlers,
+  **[people](tutorial/09_people.blood)** who answer in days, timers, and **[cancellation](tutorial/10_cancel.blood)** that can be
+  undone.
 
-| | |
-|---|---|
-| `tutorial/`, `examples/` | services, with their tests |
-| `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `live.blood` what runs them on the VM |
-| `core/` | the vocabulary: types, errors, retry policies |
-| `wire/` | message types, framing, how replay compares commands, the `Wire` effect |
-| `log/` | the journal and the state an attempt knows |
-| `inbox/` | results, futures, runs, the cancellation: what to do until the handler can go on |
-| `vm/` | the invocation VM; `vm/core_vm.blood` is the API |
-| `recovery/` | the explicit recovery VM, for handlers without a journal; `recovery/recovery_vm.blood` is the API |
-| `pb/` | generated from the protocol's schemas by `generate.sh` |
-| `models/` | proofs over everything small: combinators, the lifecycle, framing, state |
-| `sim/` | a simulated Restate that runs the real VM through every crash, hang-up and reordering |
-| `tests/`, `differential/` | what Rust does, recorded, and the recorders |
-| `mutants/` | bugs to plant in the VM and the SDK, each of which a test has to catch |
+**In the tests**
 
-## Checking it
+- **[Model checking](tutorial/02_actions.blood).** A test runs a handler in a model of Restate, through every order of results, with
+  answers that get lost, failures and tries again. There is no server, and time jumps from timer to timer.
+- **[Property-based tests](tutorial/03_undo.blood).** You say what always has to hold, never, or sometimes, instead of listing
+  examples. What comes from outside is made up from its type. All of a few small values are tried, not some at random,
+  so a test that fails does so every time, and with the simplest story.
+- **[Protocols](tutorial/05_protocol.blood).** A state machine says what may happen when, such as to money: no refund before a
+  charge, and no end while nobody knows. Every invocation has to follow it, and all of it has to be used.
 
-    make toolchain    # Blood 0.0.20, in ~/.blood
-    make fast         # type check, lint, and all tests but the simulations: seconds, while you work
-    make verify       # and the simulations, if what they run changed: before every push
-    make hooks        # has git do both by itself, when you commit and when you push
-    make e2e          # the tutorial and the examples, on a real restate-server from npm
-    make all          # also compares with Rust again, and plants bugs that the tests have to catch
+  ```blood
+  durable.protocol<Money>()
+      .on(.Untouched, charge_action.asked().with(order), .Asked)
+      .on(.Asked, charge_action.gave(), .Paid)
+      .on(.Asked, refund_action.asked().with(order.id), .Back)
+      .may_return([.Paid])
+      .may_fail([.Back])
+  ```
 
-CI runs all of it for every push, but for the planted bugs: those once a week.
+- **[Tests of the tests](tutorial/04_doubt.blood).** `durable.check` leaves out each step of the handler and changes each value. When
+  the laws still hold, it tells which one is missing.
+- **[Races](tutorial/07_together.blood).** Others call at the same time, in every order.
+- **[Cancellation at every point](tutorial/10_cancel.blood)**, also of a call that hasn't started yet.
+- **[Worlds](tutorial/08_world.blood)** of your own, when answers have to fit together, and **[servers that aren't there](tutorial/11_real.blood)**
+  for actions that speak HTTP.
 
-`tests/differential_tests.blood` and `recovery/differential_tests.blood` repeat random attempts recorded
-from the Rust VMs, and compare every answer and every byte. They do the same with every call that the
-Rust crate's own tests make of them, for the invocation VM on protocol V7 to V9. `make differential` tries
-new random attempts, `make recorded` records the Rust tests again; both clone sdk-shared-core next to this
-repository if it isn't there.
+[What each kind of test is for](tutorial/README.md#what-each-kind-of-test-is-for), and what it doesn't see.
 
-## Where it differs from Rust
+## Can you trust the model?
 
-Protocol V7 to V9 only: a runtime that speaks an older version is refused with a 415. restate-server 1.8.2
-speaks V7, and V8 with `RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=true`: `make e2e` tries both. Everything
-else is in `differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) before the comparison:
+The SDK runs on [a port of the state machine](docs/state-machine.md) that Restate's other SDKs share. The stories of the
+model are compared with what it does, in both directions, and it is compared with the original in Rust, byte by byte. The
+tutorial and the examples also run on a real Restate server, and bugs that are planted in all of this have to be caught.
 
-1. What the open pull requests fix. A cancellation that waits for a callee's id shows before any other
-   result (#134), and the value of a signal isn't compared when payload checks are off (#136).
-2. What the open issues ask for. `sys_state_get_keys` leaves out cleared keys (#137), `sys_end` with
-   commands left to replay is a journal mismatch (#138), and messages that no runtime should send are
-   refused instead of a panic or a new start; of two completions with one id, the first counts (#139).
-3. The order of things. Of several runs to execute, or ephemeral results that are ready, the first is
-   given, where Rust picks any. What is left of an await keeps its order. An error about reading the
-   state in replay has the command's name, and one about a run without a name shows its place instead.
+What no test here sees: old journals that are replayed by new code, and invocations that are killed.
 
-Three more can't be compared. What an error says about bytes that aren't a message are a library's words. Proposing the result of an unknown run is an error, where Rust panics; and
-`name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
+**This isn't for production.** Blood is a pre-alpha language without backward compatibility, and its cryptography is
+unaudited. It takes a Restate server that speaks protocol V7 or later, such as 1.8.
 
-Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.
+## Working on the SDK
+
+[`AGENTS.md`](AGENTS.md) says how, and [`docs/state-machine.md`](docs/state-machine.md) what is where, how it is checked, and where it
+differs from Rust.
