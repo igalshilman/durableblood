@@ -1,26 +1,28 @@
-/// # 2. Touching the world
+/// # 2. Actions
 ///
-/// A handler can't send a mail: a socket, a clock or a random number in it doesn't compile. It asks for an **action**,
-/// which does one thing to the world. Restate journals the result, so a handler that crashes later goes on from there
-/// and doesn't mail again.
+/// A handler can't send a mail by itself: if it uses a socket, a clock or a random number, it doesn't compile. Instead it runs an
+/// **action**, a function that does one thing to the outside world. Restate saves the result of each action in a journal. If the
+/// handler crashes later, it runs again, takes the saved result from the journal, and doesn't send the mail a second time.
 ///
 /// There is one gap. If the service crashes after the mail is sent and before Restate has the result, the journal is empty and the
-/// action runs again. No system can prevent that. `once` helps: it is the same in each try, so the mail service can ignore a key it
-/// has seen.
+/// action runs again. No system can prevent that. This is what `once` is for: it's a key that stays the same on every try, so the
+/// mail service can ignore a key it has already seen.
 ///
-/// In testing: the model does this to every action. **One test explores each way it can go**, and `expect_sometimes`
-/// asks whether it got where you think it did.
+/// In tests the real action never runs. The model answers in its place, and **one test covers every way the action can go**: it
+/// works, it fails, or the service crashes right after it. `expect_sometimes` checks that a certain story really is among them.
 namespace tutorial.actions;
 
-/// What goes in and out: `durable.Value` makes it JSON, and lets tests compare it and make some up.
+/// Types that go in or out of a handler or an action need `durable.Value`. It converts them to JSON, and lets tests compare them
+/// and make up examples.
 @derive(durable.Value)
 pub struct Mail { pub to: str, pub text: str }
 
-/// To `need` something of the world is only for actions.
+/// `needs { std.sys.Stdio }` says what the action uses. Only actions may use something from the outside world.
 @derive(durable.Act)
 pub fn send_mail(mail: Mail, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] to ${mail.to}: ${mail.text}") }
 
-/// It `needs` the journal, where the results are, and may stop. `?` passes that on.
+/// A handler with steps `needs { durable.Journal }`, where Restate saves them. Each step can also end the handler, for example
+/// when an action fails for good. That's `fails { durable.Stop }`, and `?` passes it on.
 @derive(durable.Service)
 pub fn Welcome.run(address: str) needs { durable.Journal } fails { durable.Stop } {
     send_mail.run(Mail { to: address.clone(), text: "Welcome!" })?
@@ -28,21 +30,33 @@ pub fn Welcome.run(address: str) needs { durable.Journal } fails { durable.Stop 
 
 pub bundle Welcome.Handlers = { durable.Nobody.Serves, Welcome.run.Serves }
 
-test "everyone is welcome" {
-    // The real `send_mail` isn't here: the model answers for it, with whatever may come back.
+test "a new customer gets a welcome mail" {
     provide { durable.Anything, Welcome.Handlers } {
         let stories = durable.explore(Welcome.run_handler, "ann@example.com")
-        // `asked`: what the handler decided to do. `performed`: what the world saw of that.
-        stories.expect_always("one mail, to Ann") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", text: "Welcome!" }] }
-        stories.expect_always("it is there when we say so") { end => end.outcome is .Failed(_) || !end.performed(send_mail_action).is_empty() }
-        // These are the stories in which something goes wrong.
-        stories.expect_sometimes("it is sent twice, after a crash before the result was journaled") { end => end.performed(send_mail_action).len() == 2 }
-        stories.expect_sometimes("it can't be sent") { end => end.outcome is .Failed(_) && end.performed(send_mail_action).is_empty() }
-        stories.expect_sometimes("it is sent, and seems not to be") { end => end.outcome is .Failed(_) && !end.performed(send_mail_action).is_empty() }
+
+        // `end.asked(action)` lists the inputs that the handler ran the action with, once per step.
+        stories.expect_always("the handler asks for one mail, to Ann") { end =>
+            end.asked(send_mail_action) == [Mail { to: "ann@example.com", text: "Welcome!" }]
+        }
+        // `end.performed(action)` lists what really happened outside. After a crash the same mail can be in there twice.
+        stories.expect_always("if the handler succeeds, the mail was sent") { end =>
+            if end.outcome is .Returned(_) { !end.performed(send_mail_action).is_empty() } else { true }
+        }
+
+        // The stories in which something goes wrong. Each of these has to happen at least once.
+        stories.expect_sometimes("a crash comes before the result is journaled, and the mail is sent twice") { end =>
+            end.performed(send_mail_action).len() == 2
+        }
+        stories.expect_sometimes("the mail can't be sent, and the handler fails") { end =>
+            end.outcome is .Failed(_) && end.performed(send_mail_action).is_empty()
+        }
+        stories.expect_sometimes("the mail was sent, but the action reports a failure") { end =>
+            end.outcome is .Failed(_) && !end.performed(send_mail_action).is_empty()
+        }
     }
 }
 
-// `expect_always` finds what is wrong. `expect_sometimes` finds tests that are worth nothing: a law about a story that never
-// happens always holds.
+// Use `expect_always` for what must be true. Use `expect_sometimes` to make sure the test gets to the case you have in mind: a law
+// about something that never happens can't fail, so it proves nothing.
 //
-// Try it: expect always that no more than one is `performed`. The story that breaks it is how a customer gets two.
+// Try it: add a law that `performed` never has more than one mail. It fails, and the story shows how a customer gets two.

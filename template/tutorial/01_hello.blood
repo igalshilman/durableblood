@@ -1,35 +1,37 @@
 /// # 1. Hello, world
 ///
-/// A **handler** is a function that Restate calls. `@derive(durable.Service)` makes everything around it: the address
-/// `Greeter/greet`, reading the input and writing the output. `make lesson N=1` runs the test at the end of this file.
+/// A **handler** is a function that Restate calls. `@derive(durable.Service)` turns an ordinary function into one: it gets the
+/// address `Greeter/greet`, and its input and output are read and written as JSON.
 ///
-/// In testing: **`durable.explore`** runs a handler in a model of Restate, in memory. There is no server, no network and
-/// no clock, so it takes milliseconds.
+/// To test a handler, **`durable.explore`** runs it against a model of Restate that lives in memory. There is no server and
+/// no network, so a test takes milliseconds. Run this one with `make lesson N=1`.
 namespace tutorial.hello;
 
 @derive(durable.Service)
 pub fn Greeter.greet(name: str) -> str { "Hello, $name!" }
 
-/// What a program serves, or a test. `Nobody.Serves` ends the list, and answers for nothing.
+/// The list of handlers that a program or a test serves. Every list starts with `Nobody.Serves`, which answers when none of the
+/// others match.
 pub bundle Greeter.Handlers = { durable.Nobody.Serves, Greeter.greet.Serves }
 
-test "it greets by name" {
-    // `durable.Anything` is the model.
+test "greet says hello by name" {
+    // `durable.Anything` is the model of Restate.
     provide { durable.Anything, Greeter.Handlers } {
-        // `greet_handler` is the handler as a value, for tests. What comes back is a list of stories: all the ways it
-        // can go. This one can go only one way.
+        // `greet_handler` was derived along with the handler, for calling it from tests.
+        // `explore` returns every way the call can go, as a list of stories. This handler has only one.
         let stories = durable.explore(Greeter.greet_handler, "Ann")
-        // A **law** is what has to hold at the end of each.
-        stories.expect_always("it is a greeting") { end => end.outcome == .Returned("Hello, Ann!") }
+
+        // A **law** is something that must be true at the end of every story.
+        stories.expect_always("the greeting has the name in it") { end => end.outcome == .Returned("Hello, Ann!") }
     }
 }
 
-// So far this says no more than any unit test: one input, one output. It also sees that the handler comes to an end,
-// and does the same when it runs again. That is all there is to get wrong here, until it touches the world.
+// So far this checks as much as an ordinary unit test: one input and its output. `explore` also checks that the handler
+// finishes, and that it does the same thing when it runs a second time. The next lesson has more that can go wrong.
 //
-// Try it: greet with "Hi", and read how a law fails: with the story, and how it ended.
+// Try it: change "Hello" to "Hi" and run the lesson again. The failure shows the law that broke and the story that broke it.
 //
-// To see it run, `main.blood` serves all the lessons:
+// To call the handler for real, serve all the lessons with `main.blood` and register them with a Restate server:
 //
 //     blood run tutorial.main &
 //     restate-server & restate deployments register --use-http1.1 http://localhost:9080

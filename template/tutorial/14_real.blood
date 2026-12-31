@@ -1,25 +1,26 @@
-/// # 14. The real thing
+/// # 14. Calling a real service
 ///
-/// So far the actions wrote to the console. This one asks a bank over HTTP. `durable.post` sends `once` along as the
-/// idempotency key, tries again when the bank is down, and gives up when it says no.
+/// So far the actions only printed something. These call a bank over HTTP. `durable.post` sends `once` as the idempotency key. When the
+/// bank is down it reports that, and the action is tried again. When the bank says no, the action fails for good.
 ///
-/// In testing: the model never runs an action, so **an action needs a test of its own**, with a server that isn't there. And
-/// `expect_performed_by_actions` asks whether there is a real one for everything that the handlers want.
+/// The model never runs an action, so **each action needs a test of its own**. `http.Client.Stub` stands in for the bank there: you tell it
+/// what to answer, and it records what it was sent. `expect_performed_by_actions` checks that the handler only uses actions that exist.
 namespace tutorial.real;
 
 @derive(durable.Value)
 pub struct Charge { pub id: str, pub item: str, pub cents: u64 }
 
+/// Addresses come from the environment.
 priv fn bank() -> str needs { std.sys.Env } { std.sys.Env.var("BANK") ?? "http://localhost:9090" }
 
-/// Gives the number of the payment.
+/// Returns the number of the payment.
 @derive(durable.Act)
 pub fn charge_card(charge: Charge, once: str) -> str needs { http.Client, std.sys.Env } fails { durable.Trouble } {
     durable.post<Charge, str>("${bank()}/charges", charge, once)?
 }
 
-/// Whatever the bank says, a 404 too, it is asked again until it says yes. So it has to be fine with a refund for what it never
-/// charged. If yours isn't, catch that here, and return.
+/// An `ActForever` is tried again whatever the bank says, even after a 404. So the bank has to accept a refund for something it never
+/// charged. If yours doesn't, catch that error here and return.
 @derive(durable.ActForever)
 pub fn refund_card(id: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } {
     let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
@@ -37,37 +38,51 @@ pub fn Checkout.pay(charge: Charge) -> str needs { durable.Journal } fails { dur
 }
 
 pub bundle Checkout.Handlers = { durable.Nobody.Serves, Checkout.pay.Serves }
-/// The same for what does the actions.
+
+/// The list of actions, like the one of handlers. The real program and the tests of the actions use it.
 pub bundle Checkout.Actions = { durable.Nobody.Acts, charge_card.Acts, refund_card.Acts }
 
 priv fn book() -> Charge { Charge { id: "c1", item: "book", cents: 900 } }
 
-test "who doesn't get it gets the money back" {
+test "a customer pays, or gets the money back" {
+    // First the handler, with the model.
     let stories = provide { durable.Anything, Checkout.Handlers } {
         let stories = durable.explore(Checkout.pay_handler, book(), durable.Start { cancellations: 1 })
-        stories.expect_always("paid or refunded") { end => end.outcome is .Returned(_) || end.asked(refund_card_action) == ["c1"] }
-        stories.expect_always("for this") { end => end.asked(charge_card_action) == [book()] }
+        stories.expect_always("the card is charged for the book") { end => end.asked(charge_card_action) == [book()] }
+        stories.expect_always("if the handler fails, the money is refunded") { end =>
+            if end.outcome is .Failed(_) { end.asked(refund_card_action) == ["c1"] } else { true }
+        }
         stories
     }
+    // Then a check that every action in those stories is in `Checkout.Actions`.
     provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
-        // Each of the actions in the stories is one of these.
         stories.expect_performed_by_actions()
     }
 }
 
-test "what we ask the bank" {
+test "the bank gets the right requests" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
+        // What the bank answers.
         http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
         http.ClientStubCtrl.on_post("/refunds", 204, "")
+
+        // `perform` runs the real action, with a key of our choice.
         assert (try charge_card_action.perform(book(), "key-1")) == .Ok("payment-7")
         assert (try refund_card_action.perform("c1", "key-2")) is .Ok(_)
+
+        // What the bank was sent.
         let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
-        assert sent.len() == 2 && sent[0].url.ends_with("/charges") && sent[1].url.ends_with("/refunds") && sent[1].body == .Json("\"c1\"")
-        assert sent[0].body == .Json("{\"id\":\"c1\",\"item\":\"book\",\"cents\":900}") && sent[0].headers.get("idempotency-key") == .Some("key-1")
+        assert sent.len() == 2
+        assert sent[0].url.ends_with("/charges")
+        assert sent[0].body == .Json("{\"id\":\"c1\",\"item\":\"book\",\"cents\":900}")
+        assert sent[0].headers.get("idempotency-key") == .Some("key-1")
+        assert sent[1].url.ends_with("/refunds")
+        assert sent[1].body == .Json("\"c1\"")
+        assert sent[1].headers.get("idempotency-key") == .Some("key-2")
     }
 }
 
-test "a no is a no, and silence isn't" {
+test "a refused charge is final, and a bank that is down is asked again" {
     for (status, is_final) in [(402u16, true), (503, false)] {
         provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
             http.ClientStubCtrl.on_post("/charges", status, "")
@@ -77,10 +92,11 @@ test "a no is a no, and silence isn't" {
     }
 }
 
-// What is left is what no test here can know: whether the bank understands this, and whether Restate does what the model
-// says. For the first, call the bank's sandbox. The second isn't yours to test: the SDK runs these lessons on a real
-// server in its own tests.
+// Two things are left that these tests can't tell you. Does the bank understand the requests? Try them on its sandbox. Does Restate
+// behave like the model? The SDK's own tests cover that, by running these lessons on a real server.
 //
-// Try it: charge at "/charge". The first test is fine with that: the model never looks. The others do.
+// Try it: charge at "/charge" instead of "/charges". The first test still passes, since the model never runs the action. The other two
+// fail.
 //
-// You know all of it now. `AGENTS.md` has the steps to a service of your own, and the reference.
+// This is enough to write a service of your own. `AGENTS.md` has the steps and the reference. The last two lessons are about workflows and
+// actors, for when you need them.

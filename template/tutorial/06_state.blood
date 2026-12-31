@@ -1,22 +1,25 @@
 /// # 6. Remembering
 ///
-/// An **object** keeps something for each key: here, the points of each customer. Of its `Exclusive` handlers one runs at a
-/// time for a key, so nothing changes between `get` and `set`. A `Shared` one runs beside them, and only reads.
+/// An **object** stores data under a key. Here the key is a customer, and the data is their points. `Exclusive` handlers of an
+/// object run one at a time for each key, so nobody else can change the points between `get` and `set`. `Shared` handlers can run at
+/// the same time as others, and only read.
 ///
-/// In testing: **a test starts anywhere**. It says what the object holds, instead of calling until it does, so the limits are
-/// one line each. And a law can ask what the object holds in the end, rather than believe what the handler says.
+/// In a test you **set the state directly** with `durable.Start { state: [..] }`, so you don't need calls to get there. That makes
+/// it cheap to test the limits. A law can then look at the state at the end, and not only at what the handler returned.
 namespace tutorial.state;
 
 pub const POINTS: durable.State<u64> = durable.State { service: "Points", name: "points" }
 
+/// Returns the new number of points.
 @derive(durable.Exclusive)
 pub fn Points.add(more: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+    // `get` returns `None` when nothing is stored yet.
     let points: u64 = (POINTS.get()? ?? 0).saturating_add(more)
     POINTS.set(points)?
     points
 }
 
-/// Whether there were enough.
+/// Returns whether there were enough points.
 @derive(durable.Exclusive)
 pub fn Points.spend(cost: u64) -> bool needs { durable.Journal } fails { durable.Stop } {
     let points: u64 = POINTS.get()? ?? 0
@@ -30,35 +33,50 @@ pub fn Points.balance() -> u64 needs { durable.Journal } fails { durable.Stop } 
 
 pub bundle Points.Handlers = { durable.Nobody.Serves, Points.add.Serves, Points.spend.Serves, Points.balance.Serves }
 
-/// Those of Ann.
-priv const HERS: durable.Kept<u64> = POINTS.of("ann")
+/// The points stored under the key "ann".
+priv const ANNS_POINTS: durable.Kept<u64> = POINTS.of("ann")
 
-priv fn with_points(points: u64) -> durable.Start { durable.Start { state: [HERS.holding(points)] } }
+/// Starts a test with this many points for Ann.
+priv fn ann_has(points: u64) -> durable.Start { durable.Start { state: [ANNS_POINTS.holding(points)] } }
 
-test "points are spent once, and never more than there are" {
+test "spending points" {
     provide { durable.Anything, Points.Handlers } {
-        // `check` for what usually happens. An object takes its key first.
-        durable.check(Points.spend_handler.of("ann"), 3, with_points(10)) { mut stories =>
-            stories.expect_always("they are spent") { end => end.state(HERS) == .Some(7) && end.outcome == .Returned(true) }
+        // The usual case, with `check`. `.of("ann")` is the key of the object that is called.
+        durable.check(Points.spend_handler.of("ann"), 3, ann_has(10)) { mut stories =>
+            stories.expect_always("3 of 10 points are spent, and 7 are left") { end =>
+                end.outcome == .Returned(true) && end.state(ANNS_POINTS) == .Some(7)
+            }
         }
-        // `explore` for the limits.
+
+        // The limits, with `explore`: exactly enough, one too few, and none at all.
         for (points, cost, left) in [(3u64, 3u64, 0u64), (2, 3, 2), (0, 0, 0)] {
-            let stories = durable.explore(Points.spend_handler.of("ann"), cost, with_points(points))
-            stories.expect_always("$cost of $points leaves $left") { end => end.state(HERS) == .Some(left) && end.outcome == .Returned(points >= cost) }
+            let stories = durable.explore(Points.spend_handler.of("ann"), cost, ann_has(points))
+            stories.expect_always("spending $cost of $points points leaves $left") { end =>
+                end.outcome == .Returned(points >= cost) && end.state(ANNS_POINTS) == .Some(left)
+            }
         }
     }
 }
 
-test "points add up" {
+test "adding points" {
     provide { durable.Anything, Points.Handlers } {
-        durable.check(Points.add_handler.of("ann"), 2, with_points(1)) { mut stories =>
-            stories.expect_always("1 and 2") { end => end.state(HERS) == .Some(3) && end.outcome == .Returned(3) }
+        durable.check(Points.add_handler.of("ann"), 2, ann_has(1)) { mut stories =>
+            stories.expect_always("1 point and 2 more are 3") { end =>
+                end.outcome == .Returned(3) && end.state(ANNS_POINTS) == .Some(3)
+            }
         }
-        let full = durable.explore(Points.add_handler.of("ann"), 2, with_points(std.u64.MAX))
-        full.expect_always("no more than a number can be") { end => end.state(HERS) == .Some(std.u64.MAX) }
-        let nobody = durable.explore(Points.balance_handler.of("bob"), durable.Nothing {}, with_points(5))
-        nobody.expect_always("Bob has none of hers") { end => end.outcome == .Returned(0) }
+
+        let full = durable.explore(Points.add_handler.of("ann"), 2, ann_has(std.u64.MAX))
+        full.expect_always("adding to the largest number leaves it as it is") { end => end.state(ANNS_POINTS) == .Some(std.u64.MAX) }
     }
 }
 
-// Try it: `points <= cost` instead of `points < cost`. `3 of 3` sees that, and `3 of 10` doesn't.
+test "customers don't share points" {
+    provide { durable.Anything, Points.Handlers } {
+        let stories = durable.explore(Points.balance_handler.of("bob"), durable.Nothing {}, ann_has(5))
+        stories.expect_always("Bob has none, although Ann has 5") { end => end.outcome == .Returned(0) }
+    }
+}
+
+// Try it: write `points <= cost` instead of `points < cost`. The test that spends 3 of 10 points still passes. The one that spends
+// 3 of 3 fails, which is why limits deserve tests of their own.

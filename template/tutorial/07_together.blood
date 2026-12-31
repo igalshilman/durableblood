@@ -1,17 +1,18 @@
-/// # 7. Several at once
+/// # 7. Several callers at once
 ///
-/// A handler calls another one: `Seats.take.call(show, guest)?` waits for the result, and `Seats.take.send(..)?` doesn't.
+/// A handler can call another one. `Seats.take.call(show, guest)?` waits for the result, and `Seats.take.send(show, guest)?` doesn't.
 ///
-/// In testing: `beside` lets **others call at the same time**. The model goes through every order in which their steps can
-/// happen, so nobody has to be lucky to find a race. `expect_at_any_moment` looks while things go on, and not only
-/// at the end.
+/// When two callers use the same object, the result may depend on who gets there first. In a test, `beside` lets **other calls run
+/// at the same time**. The model tries every order in which the steps can happen, so a race can't hide behind lucky timing.
+/// `expect_at_any_moment` checks a rule after every step, where `expect_always` only looks at the end.
 namespace tutorial.together;
 
-/// Who has a seat. The key is the show.
+/// The guests who have a seat. The key is the show.
 pub const GUESTS: durable.State<Vec<str>> = durable.State { service: "Seats", name: "guests" }
 
 pub const SEATS: u64 = 2
 
+/// Takes a seat if there is one, and returns whether there was.
 @derive(durable.Exclusive)
 pub fn Seats.take(guest: str) -> bool needs { durable.Journal } fails { durable.Stop } {
     let guests: Vec<str> = GUESTS.get()? ?? []
@@ -21,11 +22,11 @@ pub fn Seats.take(guest: str) -> bool needs { durable.Journal } fails { durable.
     true
 }
 
-/// Whether there are any left. It only looks.
+/// Returns whether a seat is free, without taking it.
 @derive(durable.Shared)
 pub fn Seats.are_left() -> bool needs { durable.Journal } fails { durable.Stop } { (GUESTS.get()? ?? []).len() < SEATS }
 
-/// For whoever is sure that there are.
+/// Takes a seat without checking. The caller has to know that one is free.
 @derive(durable.Exclusive)
 pub fn Seats.sit(guest: str) needs { durable.Journal } fails { durable.Stop } {
     let guests: Vec<str> = GUESTS.get()? ?? []
@@ -33,14 +34,14 @@ pub fn Seats.sit(guest: str) needs { durable.Journal } fails { durable.Stop } {
     GUESTS.set(guests)?
 }
 
-/// Gives a ticket.
+/// Returns a ticket, or fails when the show is sold out.
 @derive(durable.Service)
 pub fn Cinema.visit(guest: str) -> str needs { durable.Journal } fails { durable.Stop } {
     if !Seats.take.call("tonight", guest)? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
     "a seat for $guest"
 }
 
-/// The same, and wrong: it looks first, and sits down then. Somebody else may do so in between.
+/// The same with a bug: it checks for a seat first and takes it afterwards. In between, somebody else can take the last one.
 @derive(durable.Service)
 pub fn Cinema.rush(guest: str) -> str needs { durable.Journal } fails { durable.Stop } {
     if !Seats.are_left.call("tonight")? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
@@ -52,45 +53,59 @@ pub bundle Cinema.Handlers = { durable.Nobody.Serves, Cinema.visit.Serves, Cinem
 
 priv const TONIGHT: durable.Kept<Vec<str>> = GUESTS.of("tonight")
 
-/// How many have one, however they got it.
+/// How many callers got a ticket. `end.outcomes(handler)` has the result of every call to it.
 priv fn tickets(end: durable.Ending<str>) -> u64 {
     let count: u64 = 0
-    for handler in [Cinema.visit_handler, Cinema.rush_handler] { for outcome in end.outcomes(handler) { if outcome is .Returned(_) { count += 1 } } }
+    for handler in [Cinema.visit_handler, Cinema.rush_handler] {
+        for outcome in end.outcomes(handler) { if outcome is .Returned(_) { count += 1 } }
+    }
     count
 }
 
-/// Two seats, and Zoe has one.
+/// Starts with one of the two seats taken, by Zoe.
 priv fn one_left(beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [TONIGHT.holding(["zoe"])], beside: beside.clone() } }
 
-test "two want the last seat" {
+test "Ann and Bob want the last seat" {
     provide { durable.Anything, Cinema.Handlers } {
+        // Ann calls, and Bob calls at the same time.
         let stories = durable.explore(Cinema.visit_handler, "ann", one_left([Cinema.visit_handler.with("bob")]))
-        stories.expect_always("one of them gets it") { end => tickets(end) == 1 }
-        stories.expect_at_any_moment("never more guests than seats") { now => (now.state(TONIGHT) ?? []).len() <= 2 }
-        stories.expect_sometimes("it is Ann") { end => end.outcome == .Returned("a seat for ann") && end.state(TONIGHT) == .Some(["zoe", "ann"]) }
-        stories.expect_sometimes("it is Bob") { end => end.outcome is .Failed(_) && end.state(TONIGHT) == .Some(["zoe", "bob"]) }
-    }
-}
 
-test "whoever looks first sits on somebody" {
-    provide { durable.Anything, Cinema.Handlers } {
-        let together = durable.explore(Cinema.rush_handler, "ann", one_left([Cinema.rush_handler.with("bob")]))
-        together.expect_sometimes("three in two seats") { end => end.state(TONIGHT) == .Some(["zoe", "bob", "ann"]) }
-        // Alone nothing is wrong with it. So no test without `beside` finds this, however many laws it has.
-        let alone = durable.explore(Cinema.rush_handler, "ann", one_left())
-        alone.expect_always("one more guest") { end => end.state(TONIGHT) == .Some(["zoe", "ann"]) }
-    }
-}
+        stories.expect_always("exactly one of them gets a ticket") { end => tickets(end) == 1 }
+        stories.expect_at_any_moment("there are never more guests than seats") { now => (now.state(TONIGHT) ?? []).len() <= SEATS }
 
-test "whoever comes alone has a seat" {
-    provide { durable.Anything, Cinema.Handlers } {
-        durable.check(Cinema.visit_handler, "ann") { mut stories =>
-            stories.expect_always("a seat, and a ticket for it") { end => end.outcome == .Returned("a seat for ann") && end.state(TONIGHT) == .Some(["ann"]) }
+        // Either of them can win.
+        stories.expect_sometimes("Ann gets the seat") { end =>
+            end.outcome == .Returned("a seat for ann") && end.state(TONIGHT) == .Some(["zoe", "ann"])
+        }
+        stories.expect_sometimes("Bob gets the seat") { end =>
+            end.outcome is .Failed(_) && end.state(TONIGHT) == .Some(["zoe", "bob"])
         }
     }
 }
 
-// So use both: `check` for one that is alone, and `beside` for each object that two may use. That makes many more stories,
-// so keep the input small there: two callers show most of what three do.
+test "checking first and sitting down later overbooks the show" {
+    provide { durable.Anything, Cinema.Handlers } {
+        let together = durable.explore(Cinema.rush_handler, "ann", one_left([Cinema.rush_handler.with("bob")]))
+        together.expect_sometimes("three guests share two seats") { end => end.state(TONIGHT) == .Some(["zoe", "bob", "ann"]) }
+
+        // With a single caller the bug never shows, so a test without `beside` can't find it.
+        let alone = durable.explore(Cinema.rush_handler, "ann", one_left())
+        alone.expect_always("Ann gets the last seat") { end => end.state(TONIGHT) == .Some(["zoe", "ann"]) }
+    }
+}
+
+test "a guest gets a seat in an empty cinema" {
+    provide { durable.Anything, Cinema.Handlers } {
+        durable.check(Cinema.visit_handler, "ann") { mut stories =>
+            stories.expect_always("Ann has a ticket and a seat") { end =>
+                end.outcome == .Returned("a seat for ann") && end.state(TONIGHT) == .Some(["ann"])
+            }
+        }
+    }
+}
+
+// Use both kinds of test: `check` with a single caller for each handler, and `beside` for each object that several callers share.
+// `beside` multiplies the number of stories, so keep its input small. Two callers show most of what three would.
 //
-// Try it: `Cinema.rush` instead of `visit` in the first test. Then read the story, and find the place where Bob comes in.
+// Try it: in the first test, write `Cinema.rush_handler` instead of `Cinema.visit_handler`, both times. Then read the story, and
+// find the step where Bob gets in between.

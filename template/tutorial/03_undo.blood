@@ -1,27 +1,29 @@
 /// # 3. Undoing
 ///
-/// A trip needs a flight and a hotel, or neither. When the hotel fails for good, the flight has to go back.
+/// This handler books a flight and a hotel. If the hotel can't be booked, the flight has to be cancelled, so that the customer
+/// ends up with both or with neither.
 ///
-/// In testing: **a law instead of an example**. It doesn't say what happens when the hotel is full, but what holds after
-/// it, whatever happened. So it also holds for what you didn't think of.
+/// You could test this with an example, such as a hotel that is full. **A law covers more**: it says what must be true at the
+/// end, whatever went wrong on the way. So it also catches the cases that you didn't think of.
 namespace tutorial.undo;
 
 @derive(durable.Value)
 pub struct Trip { pub id: str, pub city: str }
 
-/// `at_most`: after so many tries it has failed. Without, it is tried until it works, or says no with `fail .ForGood(..)`.
-/// A test doesn't look which of these an `Act` can do: in some of its stories each works, and in others it fails for good.
+/// An action is tried again until it works. `at_most: 5` limits the tries: after the fifth, the action has failed.
+/// In tests every `Act` can fail for good, whether or not it has a limit.
 @derive(durable.Act)
 pub fn book_flight(trip: Trip, @durable.Act(at_most: 5) once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] a flight to ${trip.city}") }
 
+/// An action can also say that it's no use trying again, with `fail .ForGood(..)`.
 @derive(durable.Act)
 pub fn book_hotel(trip: Trip, once: str) needs { std.sys.Stdio } fails { durable.Trouble } {
     if trip.city == "Atlantis" { fail .ForGood(durable.Failure { message: "no hotel there", code: 404 }) }
     std.sys.Stdio.eprintln("[$once] a hotel in ${trip.city}")
 }
 
-/// Tried until it works, however long it takes: what undoes something can't be given up.
-/// It has to be fine with a trip that was never booked.
+/// `ActForever` never gives up, however long it takes. Use it for whatever undoes something.
+/// The airline has to accept this for a trip that was never booked: the handler can't always know.
 @derive(durable.ActForever)
 pub fn cancel_flight(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] no flight for $trip") }
 
@@ -32,17 +34,18 @@ pub fn cancel_hotel(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdi
 pub fn Travel.book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
     try_to_book(trip) catch {
         durable.Stop.Failed(why) => {
-            // Both, whichever failed: it may be booked all the same, by a run that crashed before Restate had the result.
+            // Cancel both, whichever one failed. A booking can fail here and still exist: the service may have crashed after
+            // booking, before Restate had the result.
             cancel_hotel.run(trip.id)?
             cancel_flight.run(trip.id)?
             fail .Failed(why.clone())
         },
-        // The other way to stop is that Restate runs it again later. That is nobody's failure.
+        // The other kind of `Stop` only means that Restate will continue this handler later. Nothing failed, so pass it on.
         _ => ?,
     }
 }
 
-/// An ordinary function can be part of a handler.
+/// Steps can go in an ordinary function too. It needs no `@derive`.
 priv fn try_to_book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
     book_flight.run(trip)?
     book_hotel.run(trip)?
@@ -50,18 +53,32 @@ priv fn try_to_book(trip: Trip) needs { durable.Journal } fails { durable.Stop }
 
 pub bundle Travel.Handlers = { durable.Nobody.Serves, Travel.book.Serves }
 
-test "a trip has both, or neither" {
+test "the customer has a flight and a hotel, or neither" {
     provide { durable.Anything, Travel.Handlers } {
         let trip = Trip { id: "t1", city: "Rome" }
         let stories = durable.explore(Travel.book_handler, trip)
-        stories.expect_always("whoever has a trip has both") { end =>
-            end.outcome is .Failed(_) || (!end.performed(book_flight_action).is_empty() && !end.performed(book_hotel_action).is_empty()) }
-        stories.expect_always("whoever has none pays for none") { end =>
-            end.outcome is .Returned(_) || ((end.performed(book_flight_action).is_empty() || end.performed(cancel_flight_action).contains("t1"))
-                && (end.performed(book_hotel_action).is_empty() || end.performed(cancel_hotel_action).contains("t1"))) }
-        stories.expect_sometimes("the hotel is booked, and we don't know it") { end => end.outcome is .Failed(_) && !end.performed(book_hotel_action).is_empty() }
+
+        stories.expect_always("if the trip is booked, there is a flight and a hotel") { end =>
+            if end.outcome is .Returned(_) {
+                !end.performed(book_flight_action).is_empty() && !end.performed(book_hotel_action).is_empty()
+            } else { true }
+        }
+        stories.expect_always("if it failed, a flight that was booked is cancelled") { end =>
+            if end.outcome is .Failed(_) && !end.performed(book_flight_action).is_empty() {
+                end.performed(cancel_flight_action).contains("t1")
+            } else { true }
+        }
+        stories.expect_always("if it failed, a hotel that was booked is cancelled") { end =>
+            if end.outcome is .Failed(_) && !end.performed(book_hotel_action).is_empty() {
+                end.performed(cancel_hotel_action).contains("t1")
+            } else { true }
+        }
+        stories.expect_sometimes("the hotel is booked, although the action reports a failure") { end =>
+            end.outcome is .Failed(_) && !end.performed(book_hotel_action).is_empty()
+        }
     }
 }
 
-// Try it: cancel only the flight, as "the hotel failed, so there is none". A test with a hotel that is full would be fine
-// with that. The story that breaks the law has one that is booked, and doesn't say so.
+// Try it: remove `cancel_hotel.run(trip.id)?`, on the grounds that there's nothing to cancel when the hotel failed. A test with a
+// full hotel would still pass. The law fails, with a story in which the hotel was booked, the service crashed, and
+// the second try failed.

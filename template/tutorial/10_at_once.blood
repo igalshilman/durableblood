@@ -1,21 +1,22 @@
-/// # 10. Whoever is first
+/// # 10. Taking the first answer
 ///
-/// A taxi company is asked for a price. When it takes longer than two seconds, so is another one, and whoever answers first
-/// has the ride. `call` waits for the result. `start` doesn't: it gives a **future**, and `durable.first` tells which of
-/// several is there. An awakeable's `future` is one as well.
+/// This handler asks a nearby taxi company for a price. If there's no answer within two seconds it also asks a company further away,
+/// and takes whichever offer comes first.
 ///
-/// Actions have `start` too, but those of one handler are performed one after the other. So what should really go on at the
-/// same time goes in a handler of its own, as here.
+/// `call` waits for a result. `start` doesn't wait: it returns a **future** that you can wait for later. `durable.first` takes several
+/// futures and tells you which one completed first. The `future` of an awakeable works there too.
 ///
-/// In testing: **every order in which answers can come**, and a clock that goes on while they are on their way. You say
-/// what holds in all of them, and with `expect_sometimes` that each really happens.
+/// Actions also have `start`, but one handler performs its actions one after the other. To really do two things at the same time,
+/// put each in a handler of its own and `start` that, as `Company.offer` shows.
+///
+/// The test covers **every order in which the answers can come**, with time passing while they are on their way.
 namespace tutorial.at_once;
 
 @derive(durable.Value)
 pub struct Offer { pub company: str, pub cents: u64 }
 
-/// How long the first company has for itself.
-pub const PATIENCE: u64 = 2_000
+/// How long to wait for the nearby company before asking the other one.
+pub const TWO_SECONDS: u64 = 2_000
 
 @derive(durable.ActForever)
 pub fn ask_price(company: str, once: str) -> Offer needs { std.sys.Stdio } {
@@ -29,35 +30,46 @@ pub fn Company.offer(company: str) -> Offer needs { durable.Journal } fails { du
 @derive(durable.Service)
 pub fn Taxi.order() -> Offer needs { durable.Journal } fails { durable.Stop } {
     let near: durable.Future<Offer> = Company.offer.start("near")?
-    // `first` tells the place in the list. `slot()` leaves the future as it is, so it can be waited for again.
-    if durable.first([near.slot(), durable.timer(PATIENCE)?])? == 0 { return near.wait()? }
+    // `first` returns the position in the list, so 0 means that `near` has answered. `slot()` refers to a future without using it up,
+    // so `near` can be waited for again below.
+    if durable.first([near.slot(), durable.timer(TWO_SECONDS)?])? == 0 { return near.wait()? }
+
     let far: durable.Future<Offer> = Company.offer.start("far")?
     if durable.first([near.slot(), far.slot()])? == 0 { near.wait()? } else { far.wait()? }
 }
 
 pub bundle Taxi.Handlers = { durable.Nobody.Serves, Taxi.order.Serves, Company.offer.Serves }
 
-/// `durable.Anything` would do, but then both companies give the same offer, and nobody sees who is taken.
+/// Each company has its own price. With `durable.Anything` both could return the same offer, and the test couldn't tell which one
+/// was taken.
 priv layer Companies: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
         call.on(ask_price_action) { company, _ => Offer { company: company.clone(), cents: if company == "near" { 900 } else { 700 } } }
     }
 }
 
-test "whoever answers first has the ride" {
+/// Whether the ride went to this company.
+priv fn went_to(end: durable.Ending<Offer>, company: str) -> bool { end.outcome is .Returned(offer) && offer.company == company }
+
+test "the first offer gets the ride" {
     provide { durable.Journal.Model, Taxi.Handlers, Companies } {
         durable.check(Taxi.order_handler, durable.Nothing {}) { mut stories =>
-            stories.expect_always("the offer of one that was asked") { end =>
-                end.outcome is .Returned(offer) && end.asked(ask_price_action).contains(offer.company) && end.gave(ask_price_action).contains(offer) }
-            stories.expect_always("the other is only asked after two seconds") { end => end.asked(ask_price_action) == ["near"] || (end.asked(ask_price_action) == ["near", "far"] && end.time() >= 2_000) }
-            stories.expect_sometimes("at once") { end => end.time() == 0 }
-            stories.expect_sometimes("the other is faster") { end => end.outcome is .Returned(offer) && offer.company == "far" }
-            stories.expect_sometimes("late, and still the first") { end => end.outcome is .Returned(offer) && offer.company == "near" && end.time() >= 2_000 }
+            stories.expect_always("the handler returns an offer that a company made") { end =>
+                end.outcome is .Returned(offer) && end.gave(ask_price_action).contains(offer)
+            }
+            stories.expect_always("the far company is only asked after two seconds") { end =>
+                let asked: Vec<str> = end.asked(ask_price_action)
+                asked == ["near"] || (asked == ["near", "far"] && end.time() >= TWO_SECONDS)
+            }
+
+            stories.expect_sometimes("the near company answers at once") { end => went_to(end, "near") && end.time() == 0 }
+            stories.expect_sometimes("the near company is late, and still first") { end => went_to(end, "near") && end.time() >= TWO_SECONDS }
+            stories.expect_sometimes("the far company is faster") { end => went_to(end, "far") }
         }
     }
 }
 
-// What is listed first wins when several are there already: so an answer goes before its deadline.
+// If several futures are complete already, `first` picks the one listed first. So put an answer before its timer.
 //
-// Try it: ask both from the start, by moving the line with `far` up to the one with `near`. It is faster, and no offer is wrong.
-// But who asked for one ride has two companies on their way, and there is a law for that.
+// Try it: ask both companies at the start, by moving the line with `far` up to the one with `near`. The handler gets faster, and
+// still returns a valid offer. But now two taxis are on their way for one ride, and the law about the far company fails.

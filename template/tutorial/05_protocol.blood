@@ -1,9 +1,11 @@
 /// # 5. In the right order
 ///
-/// A parcel: reserve the money, hand the parcel over, take the money. When that can't be, the reservation ends.
+/// To ship a parcel, the handler reserves the money, hands the parcel over, and then takes the money. If something fails before
+/// the money is taken, it releases the reservation.
 ///
-/// In testing: a law looks back from the end. **A protocol** says what may happen next, all the way: the states that
-/// something goes through, and what moves it from one to the next. It is for whatever has a life of its own, such as money.
+/// A law looks at how things ended. **A protocol** checks every step on the way. You list the states that something can be in,
+/// and which step leads from one state to the next. A step that the protocol doesn't allow at that point fails the test. That suits
+/// anything where the order matters, such as money.
 namespace tutorial.protocol;
 
 @derive(durable.Act)
@@ -12,7 +14,7 @@ pub fn reserve(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.ep
 @derive(durable.Act)
 pub fn hand_over(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $order is on its way") }
 
-/// Taking what is reserved always works.
+/// Money that is reserved can always be taken, so this one never gives up.
 @derive(durable.ActForever)
 pub fn capture(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] take the money for $order") }
 
@@ -38,36 +40,41 @@ priv fn try_to_ship(order: str) needs { durable.Journal } fails { durable.Stop }
 
 pub bundle Parcel.Handlers = { durable.Nobody.Serves, Parcel.ship.Serves }
 
-/// It starts in the first one.
+/// Where the customer's money can be. A protocol starts in the first state.
 @derive(durable.States, Copy)
-priv enum Money { Theirs, Asked, Reserved, Ours, Back }
+priv enum Money { Untouched, Requested, Reserved, Taken, Released }
 
+/// Each `.on(from, step, to)` allows one step in one state. `asked()` is the moment the handler runs an action, and `gave()` the
+/// moment it gets the result.
 priv fn money(order: str) -> durable.Protocol<Money> {
     durable.protocol<Money>()
-        // When the handler asks for it, with this order. From then on it may be done, whatever we hear of it.
-        .on(.Theirs, reserve_action.asked().with(order), .Asked)
-        // When the answer is there.
-        .on(.Asked, reserve_action.gave(), .Reserved)
+        .on(.Untouched, reserve_action.asked().with(order), .Requested)
+        .on(.Requested, reserve_action.gave(), .Reserved)
+        // The parcel may only leave while the money is reserved.
         .on(.Reserved, hand_over_action.asked().with(order), .Reserved)
-        .on(.Reserved, capture_action.asked().with(order), .Ours)
-        .on(.Asked, release_action.asked().with(order), .Back)
-        .on(.Reserved, release_action.asked().with(order), .Back)
-        // Where the handler may end, and how.
-        .may_return([.Ours])
-        .may_fail([.Back])
+        .on(.Reserved, capture_action.asked().with(order), .Taken)
+        // Releasing is allowed before the reservation is confirmed, too: it may have worked although the action failed.
+        .on(.Requested, release_action.asked().with(order), .Released)
+        .on(.Reserved, release_action.asked().with(order), .Released)
+        // The states in which the handler may end.
+        .may_return([.Taken])
+        .may_fail([.Released])
 }
 
-test "no parcel without money, and no money without a parcel" {
+test "a parcel is only handed over for reserved money" {
     provide { durable.Anything, Parcel.Handlers } {
         durable.check(Parcel.ship_handler, "p1") { mut stories =>
-            // This is all: what a protocol mentions is forbidden wherever it doesn't say so.
+            // For the four actions in the protocol, whatever it doesn't allow is an error.
             stories.expect_follows(Parcel.ship_handler, money("p1"))
-            stories.expect_always("nobody pays for what wasn't handed over") { end => end.performed(capture_action).is_empty() || !end.performed(hand_over_action).is_empty() }
+
+            stories.expect_always("if the money was taken, the parcel was handed over") { end =>
+                if !end.performed(capture_action).is_empty() { !end.performed(hand_over_action).is_empty() } else { true }
+            }
         }
     }
 }
 
-// Try it: take the money before the parcel is handed over. The protocol names the step that comes too early, whatever comes
-// of it. The law would find it as well, but only in the story in which nobody can hand it over.
+// Try it: move `capture` above `hand_over`. The protocol points at the step that comes too early, in every story. The law finds the
+// mistake as well, but only in the story in which the parcel can't be handed over.
 //
-// It also tells of rules that no story uses: a protocol that allows too much is as wrong as one that allows too little.
+// The test also fails if the protocol has a rule that no story uses, so it can't allow more than the handler does.
