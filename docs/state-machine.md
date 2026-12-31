@@ -77,3 +77,6 @@ Three more can't be compared. What an error says about bytes that aren't a messa
 `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
 
 Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.
+
+The state machine is ported from sdk-shared-core, and its schemas and recorded tests come from there: see its license, in
+[`LICENSE-sdk-shared-core`](../LICENSE-sdk-shared-core).
