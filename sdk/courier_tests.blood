@@ -169,10 +169,10 @@ test "whatever breaks, each request comes to one end" {
 test "who gets no connection waits for one, and that is no failure" {
     provide { std.sys.Clock.Test } {
         let one = Try { slot: Slot { raw: 0 }, name: "asks_for", input: "", once: "" }
-        let letter = Letter { peer: 1, stream: 1, one, sent: Sent { asks: http.ClientRequest.get("http://bank"), means: [] }, addresses: [], since: 0 }
-        let says: fn(i32) -> http.ClientError = { code => http.ClientError.Request { method: .Get, url: "http://bank", kind: .Connect { detail: std.text.show(std.sys.io_of(code, "connect")) } } }
+        let letter = Letter { peer: 1, stream: 1, one, sent: Sent { asks: http.ClientRequest.get("http://bank/pay?key=secret"), means: [] }, addresses: [], since: 0 }
+        let says: fn(i32) -> http.ClientError = { code => http.ClientError.Request { method: .Get, url: "http://bank/pay?key=secret", kind: .Connect { detail: std.text.show(std.sys.io_of(code, "connect")) } } }
         for code in [std.os.EMFILE, std.os.ENFILE, std.os.EADDRNOTAVAIL] { assert letter.unanswered(says(code), false).came is .NoRoom(_) }
-        assert letter.unanswered(says(std.os.ECONNREFUSED), false).came is .Answered(_, .RetryableFailure { .. })
+        assert letter.unanswered(says(std.os.ECONNREFUSED), false).came is .Answered(_, .RetryableFailure { error, .. }) && error.message.contains("http://bank: ") && !error.message.contains("secret")
         assert letter.unanswered(says(std.os.ECONNRESET), true).came is .Again(_)
     }
 }

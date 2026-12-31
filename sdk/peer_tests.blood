@@ -208,6 +208,30 @@ test "a journal that is too long is refused, and Restate hears why" {
     }
 }
 
+priv fn Caller.calls_off(mut c: Caller, times: u64) needs { Runtime } fails { http.H2Error } {
+    for _ in 0..times {
+        let one: u32 = c.asks("/invoke/Post/parcel", [])?
+        c.conn.cancel(one, mut c.output)
+        c.talks()
+    }
+}
+
+test "who asks and calls it off, over and over, is hung up on, and who has answers read isn't" {
+    provide { std.sys.Clock.Test, OnRestate, PostOffice.Handlers } {
+        let c = Caller.new()
+        // As many as may go on at once, and it is there again when some were answered.
+        for _ in 0u64..3 {
+            c.calls_off(1_000)?
+            for _ in 0u64..1_000 { let _ = c.asks("/health", [], true)? }
+        }
+        assert c.goes_on
+        c.calls_off(1_999)?
+        assert c.goes_on
+        c.calls_off(1)?
+        assert !c.goes_on
+    }
+}
+
 test "Restate may ask as often as it likes whether somebody is there" {
     provide { std.sys.Clock.Test, OnRestate, PostOffice.Handlers } {
         let c = Caller.new()

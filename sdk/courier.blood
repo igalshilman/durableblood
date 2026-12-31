@@ -49,7 +49,7 @@ fn Courier.release(move c: Courier) needs { std.sys.Net, std.sys.Poll, tls.Tls }
 
 /// Looks up where it goes. That may take a while.
 fn addresses_of(sent: Sent) -> Vec<str> needs { http.HostLookup } fails { Trouble } {
-    let url: http.Url = http.parse_url(sent.asks.url) catch { _ => fail .ForGood(Failure { message: "not a URL: ${sent.asks.url}" }) }
+    let url: http.Url = http.parse_url(sent.asks.url) catch { _ => fail .ForGood(Failure { message: "not a URL: ${place_of(sent.asks.url)}" }) }
     http.HostLookup.resolve(url.host) catch { _ => fail .Retry("nobody knows where ${url.host} is") }
 }
 
@@ -188,4 +188,12 @@ priv fn Trip.stop(move t: Trip, mut client: http.ClientReactorCore, is_cut: bool
 
 fn Letter.over(letter: Letter, move came: Came) -> Done { Done { peer: letter.peer, stream: letter.stream, came } }
 
-priv fn Letter.fails(letter: Letter, why: Trouble) -> Done needs { std.sys.Clock } { letter.over(.Answered(letter.one.clone(), letter.one.failed_by(why, letter.since))) }
+priv fn Letter.fails(letter: Letter, why: Trouble) -> Done needs { std.sys.Clock } {
+    let url: str = letter.sent.asks.url
+    // The client says where it asked, in full.
+    let told: Trouble = match why {
+        .Retry(message) => .Retry(std.text.replace(message, url, place_of(url))),
+        .ForGood(failure) => .ForGood(Failure { message: std.text.replace(failure.message, url, place_of(url)), ..failure.clone() }),
+    }
+    letter.over(.Answered(letter.one.clone(), letter.one.failed_by(told, letter.since)))
+}

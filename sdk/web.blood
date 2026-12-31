@@ -41,9 +41,9 @@ pub fn Request.or<Out: std.Json>(move r: Request<Out>, status: u16, value: Out) 
 /// `durable.Nothing`.
 pub fn Request.answered<Out: std.Json>(r: Request<Out>, status: u16, says: str) -> Out fails { Trouble } {
     if r.means.find({ one => one.status == status }) is .Some(meant) { return std.json.decode<Out>(meant.value) catch { _ => fail .Retry("not itself as JSON: ${meant.value}") } }
-    let url: str = r.asks.url
+    let place: str = place_of(r.asks.url)
     if status < 200 || status >= 300 {
-        let message: str = "$url says $status: ${start_of(says)}"
+        let message: str = "$place says $status: ${start_of(says)}"
         match status {
             // Timeout, already at it, too early, too many.
             408 | 409 | 425 | 429 => fail .Retry(message),
@@ -51,7 +51,17 @@ pub fn Request.answered<Out: std.Json>(r: Request<Out>, status: u16, says: str) 
             _ => fail .Retry(message),
         }
     }
-    std.json.decode<Out>(if says.is_empty() { "null" } else { says }) catch { _ => fail .Retry("$url says $status, and not what it should: ${start_of(says)}") }
+    std.json.decode<Out>(if says.is_empty() { "null" } else { says }) catch { _ => fail .Retry("$place says $status, and not what it should: ${start_of(says)}") }
+}
+
+/// The server alone, for messages, which Restate stores and shows: the rest may have a key in it.
+fn place_of(url: str) -> str {
+    let from: u64 = if std.text.find_sub_in(url, 0, url.len(), "://") is .Some(at) { at + 3 } else { 0 }
+    // At a `/`, `?` or `#`.
+    let to: u64 = std.text.find_byte_from(url, from, { byte => byte == 47 || byte == 63 || byte == 35 }) ?? url.len()
+    // Who asks, and with which password, may come before.
+    let host: u64 = if (try std.text.rfind(url[from..to], "@")) is .Ok(at) { from + at + 1 } else { from }
+    "${url[..from]}${url[host..to]}"
 }
 
 /// A server has this long to pick up the phone.

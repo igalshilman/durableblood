@@ -17,7 +17,7 @@ test "a header that can't be one is a mistake, and nobody hears its value" {
 }
 
 test "who says no means it, and who can't tell is asked again" {
-    let r: Request<str> = post("http://bank", 5u64, "once")
+    let r: Request<str> = post("http://me:pw@bank/pay?key=secret", 5u64, "once")
     assert (try r.answered(201, "\"paid\"")) == .Ok("paid")
     for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .None), (500, .None), (503, .None)] {
         let found = try r.answered(status, "no")

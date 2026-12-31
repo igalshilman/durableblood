@@ -62,6 +62,8 @@ struct Peer {
     priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
     /// The requests of actors with an action that goes on.
     priv at_work: Vec<u32> = [],
+    /// How many more requests it may call off. Each that is answered to the end allows for another.
+    priv patience: u64 = PATIENCE,
 }
 
 /// A request.
@@ -73,6 +75,9 @@ priv struct Talk {
 
 /// Of one request.
 priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
+/// To ask and call it off at once costs who asks nothing, and us the work. Restate does so when it loses interest, and it may then lose
+/// it in everything that goes on.
+priv const PATIENCE: u64 = 2_000
 /// Of frames that say little, over all the time that a connection is there: Restate asks now and then whether somebody is.
 priv const MANY: u64 = 1_000_000_000
 
@@ -93,8 +98,9 @@ fn Peer.hear(mut peer: Peer, bytes: [u8], keys: Vec<restate.IdentityKey>, mut or
             .Ok(.Some(event)) => peer.note(keys, move event, mut orders),
             .Ok(.None) => (),
             // Of one request, which doesn't concern the others.
-            .Err(http.H2Error { stream, .. }) => { if stream == 0 || at == before { return false }; peer.forget(stream, mut orders) },
+            .Err(http.H2Error { stream, .. }) => { if stream == 0 || at == before { return false }; peer.call_off(stream, mut orders) },
         }
+        if peer.patience == 0 { peer.part(); return false }
     }
     true
 }
@@ -114,7 +120,7 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
         },
         .Trailers { stream, .. } => peer.tell(stream, .Heard([], true), mut orders),
         // Restate has lost interest.
-        .Reset { stream, .. } => peer.forget(stream, mut orders),
+        .Reset { stream, .. } => peer.call_off(stream, mut orders),
         .Informational { .. } | .GoAway { .. } => (),
     }
 }
@@ -178,6 +184,7 @@ fn Peer.part(mut peer: Peer) { peer.conn.drain(mut peer.output) }
 priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders) {
     let said = try peer.say(stream, reply)
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
+    if reply.is_last && said is .Ok(_) { peer.patience = std.num.min(peer.patience + 1, PATIENCE) }
     if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
     if reply.tries.any({ one => one.is_of_actor }) { peer.at_work.push(stream) }
     for one in reply.tries { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
@@ -192,6 +199,11 @@ priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error
         ], false, mut peer.output)?
     }
     if !reply.body.is_empty() || reply.is_last { peer.conn.send_data(stream, reply.body.view_of(), reply.is_last, mut peer.output)? }
+}
+
+priv fn Peer.call_off(mut peer: Peer, stream: u32, mut orders: Orders) {
+    peer.patience = peer.patience.saturating_sub(1)
+    peer.forget(stream, mut orders)
 }
 
 /// Nobody waits any more for what it asked for and wasn't begun.
