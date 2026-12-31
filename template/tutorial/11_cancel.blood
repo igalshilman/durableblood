@@ -57,10 +57,11 @@ priv const FREE_IN_ROME: durable.Kept<u64> = FREE.of("rome")
 
 test "the bike is always given back" {
     provide { durable.Anything, Ride.Handlers } {
-        let start = durable.Start { state: [FREE_IN_ROME.holding(1)], cancellations: 1, dropped: 1 }
+        // Two bikes, so that there is still one while this one is away: whoever gives it back must not forget the other.
+        let start = durable.Start { state: [FREE_IN_ROME.holding(2)], cancellations: 1, dropped: 1 }
 
         durable.check(Ride.run_handler, "rome", start) { mut stories =>
-            stories.expect_always("the bike is free again at the end") { end => end.state(FREE_IN_ROME) == .Some(1) }
+            stories.expect_always("the bike is free again at the end") { end => end.state(FREE_IN_ROME) == .Some(2) }
             stories.expect_always("a bike is only unlocked after it was taken from the rack") { end =>
                 if !end.performed(unlock_bike_action).is_empty() { end.returned(Bikes.take_handler) == [true] } else { true }
             }

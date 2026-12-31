@@ -1,6 +1,9 @@
 """Bugs in the SDK: in the model of the tests, and in what runs on Restate."""
 
 MUTANTS = [
+    ("doubt: nobody asks whether a look is needed", "sdk/doubt.blood", '.PeekPromise { .. } | .IsCancelled => .Some("$command"),', ".PeekPromise { .. } | .IsCancelled => .None,"),
+    ("doubt: who doesn't look sees it all the same", "sdk/story.blood", "if command.sees_nothing() is .Some(nothing) {", "if false && command.sees_nothing() is .Some(nothing) {"),
+    ("doubt: a look at nothing is a mistake", "sdk/doubt.blood", "if entry.command.sees_nothing() is .Some(nothing) && entry.result == .Some(.Ok(nothing)) { continue }", ""),
     ("live: a handler gets no headers", "sdk/live.blood", "[(one.key.clone(), one.value.clone()) for one in input.headers]", "[]"),
     ("acting: an actor gets no headers", "sdk/acting.blood", "[(one.key.clone(), one.value.clone()) for one in input.headers]", "[]"),
     ("journal: a header is known only as it was written", "sdk/journal.blood", "if std.text.ascii_lower_str(key) == wanted", "if key == wanted"),

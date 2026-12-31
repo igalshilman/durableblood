@@ -235,6 +235,7 @@ fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled
         entry.is_left_out = true
         if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
         if command is .CompletePromise { .. } | .Sleep { .. } { entry.result = .Some(.Ok(.None)) }
+        if command.sees_nothing() is .Some(nothing) { entry.result = .Some(.Ok(nothing.clone())) }
     } else {
         entry.result = story.at_once(at, i, command)
         // Once an actor is cancelled so is what it calls, until it hears of that. The same when it runs again.
@@ -279,7 +280,7 @@ priv fn Story.at_once(mut story: Story, at: u64, i: u64, command: Command) -> Op
 fn Story.crash(mut story: Story, at: u64) {
     story.now += 1_000
     let call: Call = story.calls[at].clone()
-    story.tell("world: ${call.who} crashes, and runs again")
+    story.tell("world: ${call.who} crashes, and runs again a second later")
     for old in mut call.past { for entry in call.entries { if entry.command.is_again(old.command) { old.tries = entry.tries } } }
     call.past = call.steps().filter { entry => entry.command is .Run { .. } | .Call { .. } | .Send { .. } | .Set { .. } | .Clear { .. } }
     call.settled = if call.settled.contains(CANCEL) { [CANCEL] } else { [] }

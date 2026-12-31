@@ -169,6 +169,8 @@ priv fn Stories.omissions<Out>(stories: Stories<Out>) -> Vec<Omission> {
                     .Run { .. } | .Call { .. } => if entry.result is .Some(.Ok(.Some(text))) { .Some(text.clone()) } else { continue },
                     _ => .None,
                 }
+                // It saw nothing anyway.
+                if entry.command.sees_nothing() is .Some(nothing) && entry.result == .Some(.Ok(nothing)) { continue }
                 let one = Omission { who: call.target.name(), step, answer }
                 if !found.contains(one) { found.push(one) }
             }
@@ -188,7 +190,18 @@ fn Command.as_step(command: Command) -> Option<str> {
         .Complete { .. } => .Some("complete an awakeable"),
         .Sleep { ms } => .Some("a timer of $ms ms"),
         .CompletePromise { name, .. } => .Some("complete the promise $name"),
-        .Now | .IsCancelled | .Get { .. } | .Awakeable { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .Keys { .. } | .Commit => .None,
+        .Get { .. } | .Keys { .. } | .PeekPromise { .. } | .IsCancelled => .Some("$command"),
+        .Now | .Awakeable { .. } | .AwaitPromise { .. } | .Commit => .None,
+    }
+}
+
+/// Of one that looks at something: what it gets when nothing is there. That is what a handler goes on with that doesn't look.
+fn Command.sees_nothing(command: Command) -> Option<Option<str>> {
+    match command {
+        .Get { .. } | .PeekPromise { .. } => .Some(.None),
+        .Keys { .. } => .Some(.Some("[]")),
+        .IsCancelled => .Some(.Some("false")),
+        _ => .None,
     }
 }
 

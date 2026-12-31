@@ -102,7 +102,8 @@ def unreached(home, said):
     derived, performed = DERIVED.findall(sources(home)), code_of(files(home))
     found = [f"{of(home)}no test gets to {function}" for _, function, _ in derived if function not in reached]
     for _, function, signature in derived:
-        if re.search(r"\bdurable\.(Request|Http)\b", signature) and not re.search(rf"(?<![\w.]){re.escape(function)}\(", performed): found.append(f"{of(home)}no test looks at what {function} asks the server: " + ("`durable.Http.Answers(..)`" if "durable.Http" in signature else f"`{function}(..).asks`"))
+        # Its own `fn charge(` doesn't count.
+        if re.search(r"\bdurable\.(Request|Http)\b", signature) and not re.search(rf"(?<![\w.])(?<!fn ){re.escape(function)}\(", performed): found.append(f"{of(home)}no test looks at what {function} asks the server: " + ("`durable.Http.Answers(..)`" if "durable.Http" in signature else f"`{function}(..).asks`"))
     return found
 
 def test(paths):

@@ -131,6 +131,60 @@ test "whoever is sent an id, and isn't run here, completes it" {
     assert retries.contains("retries what is sent to Ringer/ring: only actions are tried again (no rope)")
 }
 
+// --- A handler that doesn't look
+
+priv const WORD: Promise<bool> = Promise { service: "Vote", name: "word" }
+priv const ROLL: State<u64> = State { service: "Vote", name: "roll" }
+
+/// Says yes only if somebody did before the time was over, and somebody can vote.
+@derive(Workflow)
+priv fn Vote.hold() -> bool needs { Journal } fails { Stop } {
+    sleep(10)?
+    (WORD.peek()? ?? false) && (ROLL.get()? ?? 0) > 0
+}
+
+@derive(Shared)
+priv fn Vote.say(word: bool) needs { Journal } fails { Stop } { WORD.resolve(word)? }
+
+priv const NAMES: Cell<u64> = Cell { actor: "Choir", name: "names" }
+
+@derive(ActorHandler)
+priv fn Choir.count() -> u64 needs { Actor } fails { Stop } { if Actor.is_cancelled()? { 0 } else { NAMES.ids()?.len() } }
+
+test "what a handler looks at without need is told" {
+    provide { Anything, Nobody.Serves, Vote.hold.Serves, Vote.say.Serves } {
+        let start = Start { state: [ROLL.of("v").holding(3)], beside: [Vote.say_handler.of("v").with(true)], whatever: ["Vote/say", "Vote/hold", "timer", "word"] }
+        let careless: Vec<str> = missed(Vote.hold_handler.of("v"), Nothing {}, start, { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } })
+        assert careless.contains("no law would notice: Vote/hold leaves out: look at the promise word") && careless.contains("no law would notice: Vote/hold leaves out: read roll")
+        let careful: Vec<str> = missed(Vote.hold_handler.of("v"), Nothing {}, start, { mut stories => stories.expect_sometimes("yes") { end => end.outcome == .Returned(true) } })
+        assert !careful.any { line => line.contains("Vote/hold leaves out: look") || line.contains("leaves out: read roll") }
+        // Nothing was there to see.
+        let nobody: Vec<str> = missed(Vote.hold_handler.of("v"), Nothing {}, Start {}, { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } })
+        assert !nobody.any { line => line.contains("look at") || line.contains("read") }
+    }
+}
+
+test "the same of an actor" {
+    provide { Anything, Nobody.Serves, Choir.count.Serves } {
+        let start = Start { state: [NAMES.at("ann").of("c").holding(1)], cancellations: 1 }
+        let careless: Vec<str> = missed(Choir.count_handler.of("c"), Nothing {}, start, { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } })
+        assert careless.contains("no law would notice: Choir/count leaves out: read the ids of names")
+        assert careless.contains("no law would notice: Choir/count leaves out: ask whether it is cancelled")
+        assert missed(Choir.count_handler.of("c"), Nothing {}, start, { mut stories =>
+            stories.expect_sometimes("sung") { end => end.outcome == .Returned(1) }
+            stories.expect_sometimes("or not") { end => end.outcome == .Returned(0) && end.was_cancelled() }
+        }).is_empty()
+    }
+}
+
+test "an actor that crashes takes a second" {
+    provide { Anything, Nobody.Serves, Choir.count.Serves } {
+        let stories = explore(Choir.count_handler.of("c"), Nothing {})
+        stories.expect_always("as the story says") { end => end.time() == (if end.story().contains("crashes, and runs again a second later") { 1_000 } else { 0 }) }
+        stories.expect_sometimes("it does") { end => end.time() == 1_000 }
+    }
+}
+
 // --- A mistake with stories without an end
 
 priv const TURNS: State<u64> = State { service: "Wheel", name: "turns" }

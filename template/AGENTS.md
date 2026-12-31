@@ -35,6 +35,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
    - the simplest story that breaks a law. Read it as a bug report, and decide which is wrong, the handler or the law.
      Never drop a law to get green;
    - `no law would notice: Shop/checkout leaves out: refund`: say what the refund is for, with a rule or a law;
+   - `no law would notice: Stock/add leaves out: read count`: it goes on as if nothing was there. Often the test starts with one, so that none
+     is left when it comes back: start with two;
    - `no law would notice: Shop/checkout gets it wrong: charge.cents (such as 1501 instead of 1500)`: the same for what
      it says. When that may really be anything, such as the wording of a mail, name it: `whatever: ["send.text"]`;
    - `nobody hears leave when it comes while charge`: somebody answers while the handler does something else, and it never
@@ -60,13 +62,18 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **A call or a `send` that is cancelled before it starts never does**, and after a `send` nobody hears of it. What has to
   happen, such as giving back what was taken, is `Stock.add.until_done("book", 1)?`: it asks again when it was
   cancelled. `dropped: 1` looks for this.
+- **To go on although an action failed, don't go on when it was cancelled**, as nothing says so again:
+  `let told = try notify.run(id)`, and then `if !(told is .Err(.Failed(why)) && why != durable.CANCELLED) { told? }`.
 - **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
 - **Two calls are two invocations**, also with the same input. For once per order, make it a `Workflow` with
-  the order's id as key: the second fails, with the code 409. Where the second has to get the same answer, make it an
+  the order's id as key: the second fails, with the code 409. That holds while Restate remembers the first, a day after it ended unless
+  you set another time: what has to stay used for longer goes in the state of an object. Where the second has to get the same answer, make it an
   `Exclusive` handler of an object, that remembers in its state what it did.
 - **Objects that wait for each other**, or one that waits for itself, wait forever: `.send` instead.
 - **In `first`, list what must win first**: an answer before its deadline. Of those that came before an earlier wait
   was over, it gives the one that is listed first.
+- **A promise that is resolved just before a deadline may arrive just after it**, and whoever resolved it was told that it worked. So look
+  once more when the time is over: `DECISION.peek()?`.
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
@@ -100,7 +107,7 @@ again for each mistake it plants. So:
 - **A law for several tests** is a function: `priv fn expect_fair<Out: std.Json + std.Show>(mut stories: durable.Stories<Out>) needs { std.test.Asserts, std.sys.Stdio }`,
   and `expect_fair(mut stories)` uses it.
 - **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
-- **`check` leaves out steps and changes values. It doesn't leave out an `if`**: for a guard, start a test from the state in which it has to say no.
+- **`check` leaves out steps and looks, and changes values. It doesn't leave out an `if`**: for a guard, start a test from the state in which it has to say no.
 - **A law sees stories that can't be**, as `check` leaves steps out: don't subtract or index in it without looking first.
 
 ## When the compiler says
@@ -164,6 +171,16 @@ An action can also ask several servers, one after the other or at the same time,
 `let answer = request.start()` sends one and goes on, and `answer.wait()?` waits for it. `if`, loops and `catch` work as anywhere. The function is
 called again from its first line whenever an answer comes, so it may do nothing but ask, and the compiler refuses the rest. To Restate all of it is one step:
 when a request fails, those before it are sent again. What must not be done again although it has the same key is an action of its own.
+What an earlier answer says may have changed by then, such as a price, and what is sent after it under the same key with it: a server
+that knows the key has to go by the first.
+
+When only some refusals are for good, look at the code:
+
+    match try durable.ask(transfer) {
+        .Ok(receipt) => .Moved { receipt },
+        .Err(.ForGood(why)) if why.code == 402 || why.code == 410 => .Closed,
+        .Err(_) => fail .Retry("neither yes nor no"),
+    }
 
 Any other action can do several things at the same time, in tasks of its own. With `needs { std.tasks.Tasks }` it has all of `std.tasks`, such as `scope`, `fork` and `race`:
 
@@ -274,7 +291,7 @@ the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` cou
 | `.header("authorization", "Bearer $key")?`, `.within(ms)`, `.or(404, value)` | what goes along (then it `fails { durable.Trouble }`), how long the server has, and what a status means |
 | `charge(order, "key").asks`, `.answered(status, body)` | in a test: what is sent (`url`, `body`, `headers`), and what comes of an answer |
 | `durable.ask(request)?`, `request.start()`, `answer.wait()?` | in an action that `needs { durable.Http }`: sends it and waits, or goes on in between. Each `post` needs a key of its own, such as `"$once/login"` |
-| `provide { durable.Http.Answers([(200, "\"token\""), (402, "")]) }` | in a test: what servers say to one request after the other, for calling such a function. `durable.Asked.all()` is what they were asked |
+| `provide { durable.Http.Answers([(200, "\"token\""), (402, "")]) }` | in a test: what servers say to one request after the other, for calling such a function. `durable.Asked.all()` is what they were asked, each with `url`, `body`, `headers` and `method` |
 | `ACTION.perform(input, once)` | in a test: performs one that has a thread. `std.sys.Stdio.Capture` is a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 
@@ -297,7 +314,7 @@ by an action completes it with any small value, sooner or later: but always in t
 ## What a test explores
 
 `durable.check(HANDLER, input, start) { mut stories => .. }` goes through all stories, and then again with each step left
-out and each value changed, also how long a timer is, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
+out, as if there was nothing whenever a handler looks (`STATE.get`, `CELL.ids`, `PROMISE.peek`), with each value changed, also how long a timer is, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
 
 | `durable.Start` | |
 | --- | --- |
@@ -325,13 +342,13 @@ out and each value changed, also how long a timer is, and once with answers of p
 | `end.outcome` | `.Returned(value)`, `.Failed(failure)`, or `.Running` at a moment before the end; a `match` needs `_ => ..` as well |
 | `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each: for "at most once", and "with this" |
 | `end.performed(ACTION)` | the inputs the world saw: twice when it ran again after a crash, none when it failed before it did anything |
-| `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
+| `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good. One that was cancelled is in neither |
 | `end.answers(AWAKEABLE)` | what people said, and the handler heard |
 | `end.resolved(AWAKEABLE)`, `end.rejected(AWAKEABLE)` | what handlers told whoever waits for it |
 | `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what callers got, and how every invocation ended: only this has those `beside` |
 | `end.state(STATE.of(key))`, `end.promise(PROMISE.of(key))` | what an object holds, and what a promise was resolved with, if it was |
 | `end.was_cancelled()`, `end.story()` | |
-| `end.time()` | milliseconds since the start, which is 0: only timers that are over move the clock |
+| `end.time()` | milliseconds since the start, which is 0. Timers that are over move the clock, and an actor that crashes, by a second |
 
 Prefer evidence (`performed`, `state`) to what the handler says of itself. A law that needs a loop, or `all` with something
 from outside, goes in a function: a closure in a closure can't use what the outer one does.
@@ -340,7 +357,7 @@ A protocol goes through the variants of an enum with `@derive(durable.States, Co
 
 | In a protocol | |
 | --- | --- |
-| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked().with(input)` for one input |
+| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked().with(input)` for one input. `until_done` asks again after it was cancelled: with `dropped: 1` that takes a rule from the state to itself |
 | `.gave()`, `.gave().with(value)`, `.failed()` | what came back, of an action, a call or an awakeable |
 | `durable.passed(ms)` | a timer of that length is over: nobody answered in time |
 | `.may_return([state, ..])`, `.may_fail([state, ..])` | where the handler may end; cancelled is failed |

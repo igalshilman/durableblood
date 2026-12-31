@@ -39,8 +39,8 @@ priv const BOOKS: durable.Kept<u64> = COUNT.of("book")
 
 priv fn book(id: str, cents: u64) -> Order { Order { id: id.clone(), item: "book", cents } }
 
-/// With one book left, and somebody may cancel, also what was only sent.
-priv fn one_book(beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [BOOKS.holding(1)], beside: beside.clone(), cancellations: 1, dropped: 1 } }
+/// With so many books left, and somebody may cancel, also what was only sent.
+priv fn with_books(count: u64, beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [BOOKS.holding(count)], beside: beside.clone(), cancellations: 1, dropped: 1 } }
 
 priv fn sold(end: durable.Ending<str>) -> u64 { end.outcomes(Shop.checkout_handler).filter({ outcome => outcome is .Returned(_) }).len() }
 
@@ -53,9 +53,9 @@ priv fn is_settled(end: durable.Ending<str>) -> bool {
 
 test "money and goods change hands together, or not at all" {
     provide { Test } {
-        durable.check(Shop.checkout_handler, book("1", 1_500), one_book()) { mut stories =>
+        durable.check(Shop.checkout_handler, book("1", 1_500), with_books(2)) { mut stories =>
             stories.expect_follows(Shop.checkout_handler, money(book("1", 1_500)))
-            stories.expect_always("a book is sold, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
+            stories.expect_always("a book is sold, or still there with the other") { end => sold(end) + (end.state(BOOKS) ?? 0) == 2 }
             stories.expect_sometimes("the charge is asked for twice") { end => end.performed(charge_action).len() == 2 }
         }
     }
@@ -63,11 +63,11 @@ test "money and goods change hands together, or not at all" {
 
 test "a large order needs a yes" {
     provide { Test } {
-        durable.check(Shop.checkout_handler, book("1", LARGE), one_book()) { mut stories =>
+        durable.check(Shop.checkout_handler, book("1", LARGE), with_books(2)) { mut stories =>
             stories.expect_follows(Shop.checkout_handler, money(book("1", LARGE)))
             stories.expect_follows(Shop.checkout_handler, approval())
             stories.expect_always("they are told what it is about") { end => end.asked(ask_action).all { question => question.order == book("1", LARGE) } }
-            stories.expect_always("a book is sold, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
+            stories.expect_always("a book is sold, or still there with the other") { end => sold(end) + (end.state(BOOKS) ?? 0) == 2 }
             stories.expect_sometimes("no answer in a day") { end => end.outcome is .Failed(why) && why.code == 403 && end.time() == 86_400_000 }
         }
     }
@@ -75,7 +75,7 @@ test "a large order needs a yes" {
 
 test "two want the last book" {
     provide { Test } {
-        let stories: durable.Stories<str> = durable.explore(Shop.checkout_handler, book("1", 1_500), one_book([Shop.checkout_handler.with(book("2", 1_500))]))
+        let stories: durable.Stories<str> = durable.explore(Shop.checkout_handler, book("1", 1_500), with_books(1, [Shop.checkout_handler.with(book("2", 1_500))]))
         stories.expect_always("it is sold once, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
         stories.expect_always("whoever paid gets it, or the money back") { end => is_settled(end) }
         stories.expect_sometimes("the first gets it") { end => end.outcome is .Returned(_) }
@@ -117,7 +117,7 @@ test "the stock counts right" {
 }
 
 test "the real shop has all the actions" {
-    let stories: durable.Stories<str> = provide { Test } { durable.explore(Shop.checkout_handler, book("1", LARGE), one_book()) }
+    let stories: durable.Stories<str> = provide { Test } { durable.explore(Shop.checkout_handler, book("1", LARGE), with_books(2)) }
     provide { std.sys.Stdio.Capture, durable.Settings.Of([]), Shop.Actions } { stories.expect_performed_by_actions() }
 }
 

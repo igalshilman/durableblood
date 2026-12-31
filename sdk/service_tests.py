@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What `make try` tells of what `blood test` says."""
-import os, sys
+import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "template"))
 sys.dont_write_bytecode = True
 from service import told, unreached
@@ -69,3 +69,18 @@ UNREACHED = [
 ]
 
 if sorted(unreached("examples/shop", SHOP)) != sorted(UNREACHED): sys.exit("template/service.py tells " + "\n".join(unreached("examples/shop", SHOP)))
+
+# A request that a story asks for is still one that no test may have looked at.
+with tempfile.TemporaryDirectory() as home:
+    def write(name, text):
+        with open(os.path.join(home, name), "w") as file: file.write(text)
+    write("package.blood", 'Package { name: "mail" }')
+    write("main.blood", "@derive(durable.Act)\npub fn tell(id: str, once: str) -> durable.Request<durable.Nothing> { durable.post(\"http://mail\", id, once) }\n")
+    said = "mail.it is told (depth 0, Direct) native\n  pass cases=1\ndurable ran: tell\n"
+    os.chdir(home)
+    write("workspace.blood", 'Workspace { members: ["."] }')
+    write("main_tests.blood", 'test "it is told" { }\n')
+    if unreached(".", said) != ["no test looks at what tell asks the server: `tell(..).asks`"]: sys.exit(f"template/service.py tells {unreached('.', said)} of a request")
+    write("main_tests.blood", 'test "it is told" { assert tell("1", "k").asks.url == "http://mail" }\n')
+    if unreached(".", said): sys.exit(f"template/service.py tells {unreached('.', said)} of a request that a test looks at")
+    os.chdir("/")

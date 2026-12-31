@@ -161,8 +161,8 @@ pub fn Ending.promise<Out, T: std.Json>(ending: Ending<Out>, promised: Promised<
 /// Whether somebody cancelled one of the invocations while it waited.
 pub fn Ending.was_cancelled<Out>(ending: Ending<Out>) -> bool { ending.story.spent.cancellations > 0 }
 
-/// How long after the start it is, in milliseconds. The clock starts at 0, and only goes on when a timer is over: but
-/// that can be while anything else is under way, such as an action.
+/// How long after the start it is, in milliseconds. The clock starts at 0, and goes on when a timer is over: but that can be while
+/// anything else is under way, such as an action. And by a second when an actor crashes.
 pub fn Ending.time<Out>(ending: Ending<Out>) -> u64 { ending.story.now }
 
 /// The story, line by line.
