@@ -1,0 +1,170 @@
+/// The sockets, for one thread that never waits for any single one of them.
+namespace pulse;
+
+/// These stand for something else than a connection, which goes by its number.
+priv const NEW_LINES: std.sys.Token = std.sys.Token { raw: 4_294_967_295 }
+priv const SIGNAL: std.sys.Token = std.sys.Token { raw: 4_294_967_294 }
+priv const WOKEN: std.sys.Token = std.sys.Token { raw: 4_294_967_293 }
+
+/// How much is read before others have their turn.
+priv const A_PART: u64 = 256 * 1024
+/// Who leaves this much of what it was sent isn't listened to until it takes some.
+priv const ENOUGH: u64 = 1024 * 1024
+
+pub enum Event {
+    /// There is a connection with this number.
+    Met(u64)
+    /// It said this.
+    Heard(u64, std.bytes.Bytes)
+    /// It has room for more of what it is sent.
+    HasRoom(u64)
+    /// It is over, and its number means nothing any more.
+    Gone(u64)
+    /// The process got a signal.
+    Signal(std.sys.Signal)
+}
+
+/// A connection.
+priv linear struct Line {
+    priv id: u64,
+    priv fd: std.os.Fd,
+    /// How much of its output is.
+    priv sent: u64 = 0,
+    priv awaits: std.sys.Interest = std.sys.Interest.of(.Readable),
+}
+
+pub linear struct Loop {
+    priv poller: std.sys.Poller,
+    /// `.None` when nobody new is let in.
+    priv listener: Option<std.os.Fd>,
+    priv signals: std.sys.SignalWatcher,
+    priv lines: Vec<Line>,
+    /// How many connections there ever were.
+    priv met: u64,
+    /// What is read comes here first, and is then copied: room for `A_PART`, each time, is slower than all the rest.
+    priv said: std.bytes.Bytes,
+}
+
+pub bundle Sockets = { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+
+/// Open it before there is any other thread: one that doesn't know of the signals would have them end the process at once.
+pub fn Loop.open(move listener: std.os.Fd, signals: Vec<std.sys.Signal>) -> Loop needs { Sockets } fails { std.sys.IoError } {
+    errdefer std.sys.Net.close_quiet(move listener)
+    let watcher: std.sys.SignalWatcher = std.sys.Signals.open(signals)?
+    errdefer forget(move watcher)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), NEW_LINES, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(watcher) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, SIGNAL, std.sys.Interest.of(.Readable))? }
+    Loop { poller, listener: .Some(move listener), signals: move watcher, lines: [], met: 0, said: std.bytes.Bytes.with_capacity(A_PART) }
+}
+
+/// Has it stop waiting, from any thread.
+pub fn Loop.waker(mut l: Loop) -> std.sys.Waker fails { std.sys.IoError } { l.poller.waker(WOKEN)? }
+
+/// Waits until something happens, or for the time `until`, and says what did. Nothing at all means that somebody woke it, or that it is time.
+pub fn Loop.wait(mut l: Loop, until: Option<u64> = .None) -> Vec<Event> needs { Sockets } fails { std.sys.IoError } {
+    let told: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut l.poller, mut told, if until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None })?
+    let events: Vec<Event> = []
+    for one in told {
+        if one.token == WOKEN || one.token == SIGNAL { continue }
+        if one.token == NEW_LINES { l.let_in(mut events) } else { l.listen_to(one.token.raw, mut events) }
+    }
+    if told.any({ one => one.token == SIGNAL }) || std.sys.Signals.poll_fd(l.signals).is_none() {
+        while (std.sys.Signals.try_recv(l.signals) ?? .None) is .Some(signal) { events.push(.Signal(signal)) }
+    }
+    events
+}
+
+/// Lets in all that knock. They come with `TCP_NODELAY` set, so that small messages aren't kept back until the last one is acknowledged.
+priv fn Loop.let_in(mut l: Loop, mut events: Vec<Event>) needs { Sockets } {
+    loop {
+        let came = if l.listener is .Some(listener) { try std.sys.Net.accept_nonblocking(listener) } else { return }
+        match move came {
+            .Ok(fd) => {
+                l.met += 1
+                let added = try std.sys.Poll.register_fd(mut l.poller, fd.borrow(), std.sys.Token { raw: l.met }, std.sys.Interest.of(.Readable))
+                if added is .Ok(_) { l.lines.push(Line { id: l.met, fd: move fd }); events.push(.Met(l.met)) } else { std.sys.Net.close_quiet(move fd) }
+            },
+            .Err(why) => {
+                // With no room for another connection it is asked again and again.
+                if why.kind != .WouldBlock { std.sys.Clock.sleep(std.time.millis(10)) }
+                return
+            },
+        }
+    }
+}
+
+priv fn Loop.listen_to(mut l: Loop, id: u64, mut events: Vec<Event>) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return }
+    if !l.lines[at].awaits.contains(.Readable) { return events.push(.HasRoom(id)) }
+    let said: std.bytes.Bytes = std.mem.replace(mut l.said, std.bytes.Bytes.new())
+    said.clear()
+    let came = try std.sys.Net.recv_upto(l.lines[at].fd, mut said, A_PART)
+    match came {
+        .Ok(count) => if count > 0 { events.push(.Heard(id, copy(said))) } else { l.hang_up(id); events.push(.Gone(id)) },
+        .Err(why) => if why.kind == .WouldBlock { events.push(.HasRoom(id)) } else { l.hang_up(id); events.push(.Gone(id)) },
+    }
+    l.said = said
+}
+
+/// Only as large as what is in it, which a `clone` isn't.
+priv fn copy(bytes: std.bytes.Bytes) -> std.bytes.Bytes {
+    let copied: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    copied.push_bytes(bytes.view_of())
+    copied
+}
+
+/// Sends as much of the `output` as there is room for, and keeps the rest in it: send that when it `HasRoom`. `false` when nobody is there
+/// any more: the number means nothing then.
+pub fn Loop.send(mut l: Loop, id: u64, mut output: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return false }
+    let works: bool = l.lines[at].send(mut l.poller, mut output)
+    if !works { l.hang_up(id) }
+    works
+}
+
+priv fn Line.send(mut line: Line, mut poller: std.sys.Poller, mut output: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } {
+    while line.sent < output.len() {
+        let went = try std.sys.Net.send_from(line.fd, output, line.sent)
+        match went {
+            .Ok(count) => line.sent += count,
+            .Err(why) => { if why.kind == .WouldBlock { break }; return false },
+        }
+    }
+    let left: u64 = output.len() - line.sent
+    if left == 0 && line.sent > 0 { output = std.bytes.Bytes.new(); line.sent = 0 }
+    let awaits = if left == 0 { std.sys.Interest.of(.Readable) } else if left < ENOUGH { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Writable) }
+    if awaits == line.awaits { return true }
+    line.awaits = awaits
+    let changed = try std.sys.Poll.modify(mut poller, line.fd.borrow().raw_fd(), std.sys.Token { raw: line.id }, awaits)
+    changed is .Ok(_)
+}
+
+pub fn Loop.hang_up(mut l: Loop, id: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(at) = l.lines.find_index({ line => line.id == id }) else { return }
+    let _gone = try std.sys.Poll.deregister(mut l.poller, l.lines[at].fd.borrow().raw_fd())
+    match move l.lines.try_remove(at) { .Some(line) => Line.close(move line), .None => () }
+}
+
+priv fn Line.close(move line: Line) needs { std.sys.Net } { let Line { fd, .. } = move line; std.sys.Net.close_quiet(move fd) }
+
+/// Those that are there stay.
+pub fn Loop.let_nobody_in(mut l: Loop) needs { std.sys.Net, std.sys.Poll } {
+    match move std.mem.replace(mut l.listener, .None) {
+        .Some(listener) => { let _gone = try std.sys.Poll.deregister(mut l.poller, listener.borrow().raw_fd()); std.sys.Net.close_quiet(move listener) },
+        .None => (),
+    }
+}
+
+pub fn Loop.close(move l: Loop) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    let Loop { poller, listener, signals, lines, .. } = move l
+    match move listener { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
+    for line in move lines { Line.close(move line) }
+    forget(move signals)
+    let p = poller
+    let _closed = try std.sys.Poll.close(mut p)
+}
+
+priv fn forget(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } { let _closed = try signals.close() }

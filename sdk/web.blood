@@ -4,7 +4,7 @@ namespace durable;
 /// Plain `http://` is fine, and so are addresses in your own network. The real network goes before your `Actions`, that
 /// have `needs { http.Client }`:
 ///
-///     provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { .. }
+///     provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { .. }
 pub const ANY_SERVER: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
 
 /// How long a server has: whoever else wants something waits as well.

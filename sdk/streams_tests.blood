@@ -1,23 +1,5 @@
-/// Which actions are begun when, and what an action may do in its thread. The sockets have their tests with real servers, in `sdk/e2e`.
+/// What an action may do in its thread, and how many there may be. The rest of this has its tests in `pulse`, and with real servers in `sdk/e2e`.
 namespace durable;
-
-priv fn waiting(names: Vec<str>) -> Orders {
-    Orders { tries: [Job { peer: 1, stream: 1, work: .Perform(Try { slot: Slot { raw: 1 }, name: name.clone(), input: "", once: "" }) } for name in names] }
-}
-
-priv fn names_of(jobs: Vec<Job>) -> Vec<str> { [if job.work is .Perform(one) { one.name.clone() } else { "a handler" } for job in jobs] }
-
-test "actions wait for their turn, and the first comes first" {
-    let desk = Desk { most: 2, orders: waiting(["a", "b", "c"]) }
-    assert names_of(desk.next_tries()) == ["a", "b"] && desk.next_tries().is_empty()
-    desk.in_hand -= 1
-    assert names_of(desk.next_tries()) == ["c"] && desk.next_tries().is_empty() && desk.in_hand == 2
-}
-
-test "a service that is to stop begins no action" {
-    let desk = Desk { most: 2, orders: waiting(["a"]), until: .Some(5) }
-    assert desk.next_tries().is_empty() && desk.in_hand == 0
-}
 
 test "actions leave threads for the handlers" {
     assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 250 && most_actions(8, 254, 4) == 8
@@ -46,5 +28,23 @@ test "an action has tasks of its own, that wait at the same time" {
     provide { std.sys.Clock.Test, Seller.Slow, std.tasks.PoolTasks, Nobody.Acts, cheapest.Acts } {
         let asked = Try { slot: Slot { raw: 1 }, name: "cheapest", input: "[\"ann\",\"bob\"]", once: "inv_1/1" }
         assert asked.result() is .Success(cents) && std.text.from_utf8_lossy(cents.view_of()) == "5"
+    }
+}
+
+test "an action that is over makes room for the next, and a service that stops begins none" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
+        let sockets: pulse.Loop = pulse.Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?, [.Term])?
+        defer sockets.close()
+        let one: Try = Try { slot: Slot { raw: 1 }, name: "carry", input: "", once: "" }
+        let desk = Desk { orders: Orders.new(1) }
+        for stream in 1u32..4 { desk.orders.tries.add(Job { peer: 1, stream, work: .Perform(one.clone()) }) }
+        let is_over: Done = Done { peer: 1, stream: 1, came: .Performed(one, .Success([])) }
+        assert desk.orders.tries.next() is .Some(_) && desk.orders.tries.next() is .None
+        desk.take(is_over.clone(), mut sockets)
+        assert desk.orders.tries.next() is .Some(_)
+        desk.note(.Signal(.Term), [], mut sockets)
+        assert desk.goes_on()
+        desk.take(is_over, mut sockets)
+        assert desk.orders.tries.next() is .None && !desk.goes_on()
     }
 }

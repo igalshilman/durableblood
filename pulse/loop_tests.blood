@@ -1,0 +1,104 @@
+/// The loop on a network that isn't there: it cuts what is sent into pieces, comes late, has no room, and breaks. A seed says when.
+namespace pulse;
+
+priv struct Client { priv fd: std.os.Fd, priv says: std.bytes.Bytes, priv said: u64 = 0, priv hears: std.bytes.Bytes, priv is_cut: bool = false }
+
+priv fn Client.goes_on(mut c: Client) needs { std.sys.Net } {
+    if c.is_cut { return }
+    let went = try std.sys.Net.send_from(c.fd, c.says, c.said)
+    match went { .Ok(count) => c.said += count, .Err(why) => { if why.kind != .WouldBlock { c.is_cut = true } } }
+    let came = try std.sys.Net.recv_upto(c.fd, mut c.hears, 1000)
+    match came { .Ok(count) => { if count == 0 { c.is_cut = true } }, .Err(why) => { if why.kind != .WouldBlock { c.is_cut = true } } }
+}
+
+priv fn go_home(move clients: Vec<Client>) needs { std.sys.Net } { for one in move clients { let Client { fd, .. } = move one; std.sys.Net.close_quiet(move fd) } }
+
+/// Four clients say something long, and hear it back. Gives back how many were cut off.
+priv fn echoes(seed: u64, faults: std.sim.NetFaults) -> u64 needs { Sockets, std.sim.TapeCtrl, std.sim.ClockCtrl, std.sim.NetCtrl, std.test.Asserts } fails { std.sys.IoError } {
+    std.sim.Env.seed(seed)
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    let port: u16 = std.sys.Net.local_port(listener) ?? 0
+    let server: Loop = Loop.open(move listener, [.Term])?
+    defer server.close()
+    let clients: Vec<Client> = []
+    defer go_home(move clients)
+    for n in 0u64..4 {
+        let says: std.bytes.Bytes = std.bytes.Bytes.new()
+        says.push_str("$n says ".repeat(2_000))
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        let _set = try std.sys.Net.set_nonblocking(fd, true)
+        clients.push(Client { fd: move fd, says, hears: std.bytes.Bytes.new() })
+    }
+    std.sim.Env.set_net_faults(faults)
+    let outputs: std.BTreeMap<u64, std.bytes.Bytes> = std.BTreeMap.new()
+    let gone: Vec<u64> = []
+    for _ in 0u64..20_000 {
+        for client in mut clients { client.goes_on() }
+        for event in server.wait(.Some(std.sys.Clock.now() + 1_000_000))? {
+            let id: u64 = match event { .Met(id) | .Heard(id, _) | .HasRoom(id) | .Gone(id) => id, .Signal(_) => 0 }
+            assert !gone.contains(id)
+            if event is .Gone(_) { gone.push(id); continue }
+            let output: std.bytes.Bytes = outputs.remove(id) ?? std.bytes.Bytes.new()
+            if event is .Heard(_, said) { output.push_bytes(said.view_of()) }
+            if server.send(id, mut output) { outputs.insert(id, output) } else { gone.push(id) }
+        }
+        if clients.all({ one => one.is_cut || one.hears.len() == one.says.len() }) && gone.len() == clients.count({ one => one.is_cut }) { break }
+    }
+    let cut: u64 = clients.count { one => one.is_cut }
+    assert gone.len() == cut
+    for client in clients { assert client.is_cut || client.hears.view_of() == client.says.view_of() }
+    cut
+}
+
+test "everybody hears all of it, in order, however the network cuts it" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test } {
+        assert echoes(0, std.sim.NetFaults.none())? == 0
+        for seed in 1u64..60 { assert echoes(seed, std.sim.NetFaults { short_io: true, eagain_one_in: 3, max_jitter_ns: 5_000_000 })? == 0 }
+    }
+}
+
+test "who is cut off is gone once, and the others hear everything" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test } {
+        let some: bool = false
+        for seed in 1u64..60 {
+            let cut: u64 = echoes(seed, std.sim.NetFaults { short_io: true, eagain_one_in: 3, reset_one_in: 40 })?
+            if cut > 0 && cut < 4 { some = true }
+            assert std.sim.NetCtrl.open_socket_count() == 0
+        }
+        assert some
+    }
+}
+
+test "a signal is an event, and then nobody new is let in" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let port: u16 = std.sys.Net.local_port(listener) ?? 0
+        let server: Loop = Loop.open(move listener, [.Term])?
+        std.sys.Signals.TestControl.inject(.Term)
+        let events = try server.wait(.Some(std.sys.Clock.now() + 1))
+        server.let_nobody_in()
+        let late = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        let is_let_in: bool = late is .Ok(_)
+        match move late { .Ok(fd) => std.sys.Net.close_quiet(move fd), .Err(_) => () }
+        server.close()
+        let .Ok(happened) = move events else { assert false; return }
+        assert happened.len() == 1 && happened[0] is .Signal(.Term) && !is_let_in
+        assert std.sys.Signals.TestControl.open_count() == 0 && std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+test "what is heard takes no more room than it needs" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let port: u16 = std.sys.Net.local_port(listener) ?? 0
+        let server: Loop = Loop.open(move listener, [])?
+        defer server.close()
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.send(client, [1, 2, 3])?
+        let _met = server.wait()?
+        let events: Vec<Event> = server.wait()?
+        let .Some(.Heard(1, said)) = events.try_remove(0) else { assert false; return }
+        assert said.view_of() == [1, 2, 3] && said.cap() < 100
+    }
+}

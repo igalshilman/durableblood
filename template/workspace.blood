@@ -1,11 +1,10 @@
 Workspace {
     members: [".", "tutorial"]
-    toolchain: "0.0.20"
-    // What the SDK's own dependencies may touch.
+    toolchain: "0.0.28"
+    // What the dependencies of the dependencies may touch.
     grants: [
-        Grant { via: ["durable", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["durable", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["durable", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["durable", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["durable", "pulse"], source: .Git { url: "https://github.com/igalshilman/durableblood.git", path: "pulse" }, caps: [.Clock, .Net, .Process, .Scheduler] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }

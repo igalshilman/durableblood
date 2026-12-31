@@ -1,0 +1,90 @@
+/// Where the work is done, on threads. A crew polls strands: that never waits, so it needs one thread for each core. A job that waits is a
+/// task, with a stack and a thread of its own until it is over, and never takes a thread of the crew.
+///
+/// Blood has whoever has the closure do the forking, so it takes three lines. The tests have them all:
+///
+///     let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move job => .. }; 0u64 } }
+///     let ticket: u64 = pool.begin(mut tasks, move job)
+///     tasks.keep(ticket, fork { pool.task(ticket) { move job => .. } })
+namespace pulse;
+
+/// `J` is what to do, and `D` what came of it.
+pub struct Pool<J, D> {
+    priv steps: std.sync.Channel<J>,
+    priv begun: std.sync.Channel<J>,
+    priv done: std.sync.Channel<(u64, D)>,
+    priv waker: std.sys.Waker,
+}
+
+/// Something done wakes the loop with the `waker`.
+pub fn Pool.open<J: std.Portable, D: std.Portable>(move waker: std.sys.Waker) -> Pool<J, D> {
+    Pool { steps: std.sync.Channel.unbounded<J>(), begun: std.sync.Channel.unbounded<J>(), done: std.sync.Channel.unbounded<(u64, D)>(), waker: move waker }
+}
+
+pub fn Pool.close<J: std.Portable, D: std.Portable>(move p: Pool<J, D>) {
+    let Pool { steps, begun, done, waker } = move p
+    steps.release()
+    begun.release()
+    done.release()
+    waker.release()
+}
+
+/// For the crew.
+pub fn Pool.step<J: std.Portable, D: std.Portable>(p: Pool<J, D>, move job: J) { let _told = p.steps.send(move job) }
+
+/// The crew goes home when it has nothing more to do.
+pub fn Pool.dismiss<J: std.Portable, D: std.Portable>(p: Pool<J, D>) { std.sync.Channel.close(p.steps) }
+
+/// What each thread of the crew does, until it is dismissed.
+pub fn Pool.crew<J: std.Portable + std.Storable, D: std.Portable>(p: Pool<J, D>, does: |move J| -> D) {
+    loop {
+        let next = try p.steps.recv()
+        let .Ok(job) = move next else { return }
+        let _told = p.done.send((0, does(move job)))
+        p.waker.wake()
+    }
+}
+
+/// What a task does.
+pub fn Pool.task<J: std.Portable + std.Storable, D: std.Portable>(p: Pool<J, D>, ticket: u64, does: |move J| -> D) {
+    let next = p.begun.try_recv()
+    let .Ok(job) = move next else { return }
+    let _told = p.done.send((ticket, does(move job)))
+    p.waker.wake()
+}
+
+/// The tasks that go on. Only the loop knows them.
+pub linear struct Tasks { priv going_on: Vec<Task>, priv begun: u64 }
+priv linear struct Task { priv ticket: u64, priv task: std.tasks.Task<(), std.tasks.NoError> }
+
+pub fn Tasks.none() -> Tasks { Tasks { going_on: [], begun: 0 } }
+
+/// A task can't be handed a job as it starts, so each takes one of those begun: there is one for every task.
+pub fn Pool.begin<J: std.Portable, D: std.Portable>(p: Pool<J, D>, mut tasks: Tasks, move job: J) -> u64 {
+    let _told = p.begun.send(move job)
+    tasks.begun += 1
+    tasks.begun
+}
+
+pub fn Tasks.keep(mut t: Tasks, ticket: u64, move task: std.tasks.Task<(), std.tasks.NoError>) { t.going_on.push(Task { ticket, task: move task }) }
+
+/// Something that is done, if there is. Its task has nothing left to do.
+pub fn Pool.done<J: std.Portable, D: std.Portable>(p: Pool<J, D>, mut tasks: Tasks) -> Option<D> needs { std.tasks.Tasks } {
+    let next = p.done.try_recv()
+    let .Ok((ticket, came)) = move next else { return .None }
+    if tasks.going_on.find_index({ one => one.ticket == ticket }) is .Some(at) { wait_for(tasks.going_on.try_remove(at)) }
+    .Some(came)
+}
+
+/// Waits for all.
+pub fn Tasks.join(move t: Tasks) needs { std.tasks.Tasks } {
+    let Tasks { going_on, .. } = move t
+    for one in move going_on { wait_for(.Some(move one)) }
+}
+
+priv fn wait_for(move one: Option<Task>) needs { std.tasks.Tasks } {
+    match move one {
+        .Some(Task { ticket: _, task }) => std.tasks.Task.join_ok(move task),
+        .None => (),
+    }
+}

@@ -2,7 +2,7 @@
 namespace app;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve()? }
+    provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve()? }
 }
 
 /// Where the bank is: from the environment, as is every address and key.

@@ -1,0 +1,124 @@
+/// How fast `pulse` is by itself: `make bench`. Each line is the best of five, as whatever else the machine does only makes it slower.
+namespace pulse_bench;
+
+priv const ROUNDS: u64 = 5
+priv bundle World = { pulse.Sockets, std.sys.Stdio, std.tasks.Tasks }
+
+/// Counts what it was told.
+@derive(Copy) priv struct Counter { priv id: u64, priv count: u64 = 0 }
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks } {
+        std.sys.Stdio.eprintln("${std.tasks.Tasks.width()} cores, up to ${std.tasks.Tasks.carrier_limit()} threads")
+        let polls: u64 = 200_000
+        report("a strand polled by the crew, 10,000 of them", polls, best_of({ => polled(10_000, polls)? })?)
+        report("a job there and back, one at a time", 20_000, best_of({ => polled(1, 20_000)? })?)
+        report("a task begun and over, 200 at once", 20_000, best_of({ => tasks_done(20_000, 200)? })?)
+        for clients in [1u64, 64] { report("an echo over a socket, $clients at once", 50_000, best_of({ => echoed(clients, 50_000)? })?) }
+    }
+}
+
+priv fn best_of(run: || -> u64 fails E) -> u64 fails E {
+    let best: u64 = run()?
+    for _ in 1..ROUNDS { best = std.num.min(best, run()?) }
+    best
+}
+
+priv fn report(what: str, count: u64, took: u64) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("${took / count} ns, ${count * 1_000_000_000 / took} a second: $what") }
+
+/// Each strand is told the next thing when it is back, until there were so many `polls`.
+priv fn polled(strands: u64, polls: u64) -> u64 needs { World } fails { std.sys.IoError } {
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    let pool: pulse.Pool<Counter, Counter> = pulse.Pool.open<Counter, Counter>(poller.waker(std.sys.Token { raw: 0 })?)
+    defer pool.close()
+    let all: Vec<pulse.Strand<Counter, u64>> = [pulse.Strand.new<Counter, u64>(Counter { id }) for id in 0..strands]
+    let began: u64 = std.sys.Clock.now()
+    let over: u64 = 0
+    scope {
+        let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move c => Counter { count: c.count + 1, ..c } }; 0u64 } }
+        let tasks: pulse.Tasks = pulse.Tasks.none()
+        let events: Vec<std.sys.PollEvent> = []
+        let begun: u64 = 0
+        for id in 0..strands { all[id].tell(1); if all[id].poll() is .Some((c, _)) { pool.step(c); begun += 1 } }
+        while over < polls {
+            while pool.done(mut tasks) is .Some(c) {
+                over += 1
+                let id: u64 = c.id
+                all[id].back(c)
+                if begun < polls { all[id].tell(1); if all[id].poll() is .Some((c, _)) { pool.step(c); begun += 1 } }
+            }
+            if over < polls { let _woken = try std.sys.Poll.wait(mut poller, mut events, .None) }
+        }
+        tasks.join()
+        pool.dismiss()
+        std.tasks.Task.join_ok(move crew)
+    }
+    let took: u64 = std.sys.Clock.now() - began
+    std.sys.Poll.close(mut poller)?
+    took
+}
+
+priv fn tasks_done(count: u64, most: u64) -> u64 needs { World } fails { std.sys.IoError } {
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    let pool: pulse.Pool<u64, u64> = pulse.Pool.open<u64, u64>(poller.waker(std.sys.Token { raw: 0 })?)
+    defer pool.close()
+    let turns: pulse.Turns<u64> = pulse.Turns.new<u64>(std.num.max(1, most))
+    for n in 0..count { turns.add(n) }
+    let began: u64 = std.sys.Clock.now()
+    let over: u64 = 0
+    scope {
+        let tasks: pulse.Tasks = pulse.Tasks.none()
+        let events: Vec<std.sys.PollEvent> = []
+        while over < count {
+            while turns.next() is .Some(n) { let ticket: u64 = pool.begin(mut tasks, n); tasks.keep(ticket, fork { pool.task(ticket) { move n => n } }) }
+            let _woken = try std.sys.Poll.wait(mut poller, mut events, .None)
+            while pool.done(mut tasks) is .Some(_) { over += 1; if turns.going_on() > 0 { turns.over() } }
+        }
+        tasks.join()
+    }
+    let took: u64 = std.sys.Clock.now() - began
+    std.sys.Poll.close(mut poller)?
+    took
+}
+
+/// The server is a loop. The clients take turns in one thread of their own: all speak, and then all listen.
+priv fn echoed(clients: u64, count: u64) -> u64 needs { World } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 128 })?
+    let port: u16 = std.sys.Net.local_port(listener) ?? 0
+    let server: pulse.Loop = pulse.Loop.open(move listener, [])?
+    defer server.close()
+    let began: u64 = std.sys.Clock.now()
+    scope {
+        let talk = fork { let _said = try speak(port, clients, count / clients) }
+        let gone: u64 = 0
+        while gone < clients {
+            let waited = try server.wait()
+            let .Ok(events) = move waited else { break }
+            for event in events {
+                match event {
+                    .Heard(id, said) => { let output: std.bytes.Bytes = said.clone(); if !server.send(id, mut output) { gone += 1 } },
+                    .Gone(_) => gone += 1,
+                    _ => (),
+                }
+            }
+        }
+        std.tasks.Task.join_ok(move talk)
+    }
+    std.sys.Clock.now() - began
+}
+
+priv fn speak(port: u16, clients: u64, times: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fds: Vec<std.os.Fd> = []
+    defer go_home(move fds)
+    for _ in 0..clients { fds.push(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?) }
+    let word: [u8; 64] = [7; 64]
+    for _ in 0..times {
+        for at in 0..fds.len() { std.sys.Net.send(fds[at], word)? }
+        for at in 0..fds.len() {
+            let back: std.bytes.Bytes = std.bytes.Bytes.new()
+            while back.len() < 64 { if std.sys.Net.recv(fds[at], mut back)? == 0 { return } }
+        }
+    }
+}
+
+priv fn go_home(move fds: Vec<std.os.Fd>) needs { std.sys.Net } { for fd in move fds { std.sys.Net.close_quiet(move fd) } }

@@ -1,0 +1,83 @@
+/// The pool on real threads.
+namespace pulse;
+
+
+test "each job is done once, by the crew or by a task" {
+    provide { std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let poller: std.sys.Poller = std.sys.Poll.open()?
+        let pool: Pool<u64, u64> = Pool.open<u64, u64>(poller.waker(WOKEN)?)
+        let came: Vec<u64> = []
+        scope {
+            let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move n => n * 3 }; 0u64 } }
+            let tasks: Tasks = Tasks.none()
+            for n in 0u64..500 {
+                if n % 2 == 0 { pool.step(n) } else { let ticket: u64 = pool.begin(mut tasks, n); tasks.keep(ticket, fork { pool.task(ticket) { move n => n * 3 } }) }
+            }
+            let events: Vec<std.sys.PollEvent> = []
+            while came.len() < 500 {
+                while pool.done(mut tasks) is .Some(one) { came.push(one) }
+                if came.len() < 500 { let _woken = try std.sys.Poll.wait(mut poller, mut events, .None) }
+            }
+            assert tasks.going_on.is_empty()
+            tasks.join()
+            pool.dismiss()
+            std.tasks.Task.join_ok(move crew)
+        }
+        came.sort()
+        assert came == [n * 3 for n in 0u64..500]
+        pool.close()
+        std.sys.Poll.close(mut poller)?
+    }
+}
+
+test "whatever is done wakes the loop" {
+    provide { std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let poller: std.sys.Poller = std.sys.Poll.open()?
+        let pool: Pool<u64, u64> = Pool.open<u64, u64>(poller.waker(WOKEN)?)
+        let woken: u64 = 0
+        scope {
+            let crew = fork { let _ = std.tasks.run_workers<u64>(1) { _ => pool.crew { move n => n }; 0u64 } }
+            let tasks: Tasks = Tasks.none()
+            let events: Vec<std.sys.PollEvent> = []
+            // One after the other, so that nothing else wakes it.
+            for n in 0u64..20 {
+                if n % 2 == 0 { pool.step(n) } else { let ticket: u64 = pool.begin(mut tasks, n); tasks.keep(ticket, fork { pool.task(ticket) { move n => n } }) }
+                let _waited = try std.sys.Poll.wait(mut poller, mut events, .Some(1_000_000_000))
+                if events.len() == 1 && pool.done(mut tasks) == .Some(n) { woken += 1 }
+            }
+            tasks.join()
+            pool.dismiss()
+            std.tasks.Task.join_ok(move crew)
+        }
+        pool.close()
+        std.sys.Poll.close(mut poller)?
+        assert woken == 20
+    }
+}
+
+test "tasks that wait for each other leave the crew its threads" {
+    provide { std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let poller: std.sys.Poller = std.sys.Poll.open()?
+        let pool: Pool<u64, u64> = Pool.open<u64, u64>(poller.waker(WOKEN)?)
+        // More than there are cores. They meet when the crew has done something, and not before.
+        let crowd: u64 = 4 * std.tasks.Tasks.width()
+        let all: std.sync.Barrier = std.sync.Barrier.new(crowd + 1)
+        scope {
+            let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move n => let _last: bool = all.wait(); n }; 0u64 } }
+            let tasks: Tasks = Tasks.none()
+            for n in 0..crowd { let ticket: u64 = pool.begin(mut tasks, n); tasks.keep(ticket, fork { pool.task(ticket) { move n => let _last: bool = all.wait(); n } }) }
+            pool.step(crowd)
+            let count: u64 = 0
+            let events: Vec<std.sys.PollEvent> = []
+            while count <= crowd {
+                while pool.done(mut tasks) is .Some(_) { count += 1 }
+                if count <= crowd { let _woken = try std.sys.Poll.wait(mut poller, mut events, .None) }
+            }
+            tasks.join()
+            pool.dismiss()
+            std.tasks.Task.join_ok(move crew)
+        }
+        pool.close()
+        std.sys.Poll.close(mut poller)?
+    }
+}

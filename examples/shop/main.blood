@@ -2,7 +2,7 @@
 namespace shop;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+    provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 }
 
 /// The bank does what it is asked once for each key `once`, and says 402 when somebody can't pay.

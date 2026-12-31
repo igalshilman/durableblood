@@ -136,7 +136,7 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
             let group: restate.pb.recovery.AtomicGroupActionMessage = restate.recovery.decode<restate.pb.recovery.AtomicGroupActionMessage>(raw)?
             for one in group.actions {
                 match one.action {
-                    .Some(.SetState(set)) => k.state.insert(std.text.from_utf8_lossy(set.key.view_of()), (set.value ?? restate.pb.recovery.Value {}).content.clone()),
+                    .Some(.SetState(set)) => { let value: restate.pb.recovery.Value = set.value ?? restate.pb.recovery.Value {}; k.state.insert(std.text.from_utf8_lossy(set.key.view_of()), value.content.view_of().to_vec()) },
                     .Some(.ClearState(clear)) => { let _ = k.state.remove(std.text.from_utf8_lossy(clear.key.view_of())) },
                     .Some(.Call(call)) => k.sent.push(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of())),
                     _ => assert false,

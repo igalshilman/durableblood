@@ -53,7 +53,7 @@ Or do it yourself:
 
 ```
 npx degit igalshilman/durableblood/template my-service && cd my-service
-make setup         # installs the compiler, Blood 0.0.20, and the SDK
+make setup         # installs the compiler, Blood 0.0.28, and the SDK
 make try           # tests everything, without a server
 make lesson N=1    # the first lesson of the tutorial
 ```
@@ -75,7 +75,8 @@ The [examples](examples) are complete services:
 - [`agent`](examples/agent) lets a model use tools, and asks a person before it does anything harmful
 
 To use the SDK in a project you already have, add this dependency. A commit is a release, and `package.lock` pins its contents.
-[`template/workspace.blood`](template/workspace.blood) shows the permissions it needs.
+[`template/workspace.blood`](template/workspace.blood) shows the permissions it needs, and [`template/package.blood`](template/package.blood)
+what to add if your actions talk HTTP.
 
 ```blood
 Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "bb0712700f17f9c583c67c1eff0476d7f2dc3c94", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

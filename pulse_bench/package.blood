@@ -1,0 +1,7 @@
+Package {
+    name: "pulse_bench"
+    entry: "pulse_bench.main"
+    deps: [
+        Dep { name: "pulse", caps: [.Clock, .Net, .Process, .Scheduler] }
+    ]
+}

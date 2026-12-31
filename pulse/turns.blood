@@ -1,0 +1,36 @@
+/// Who may begin, when only so many may go on at once.
+namespace pulse;
+
+pub struct Turns<J> {
+    priv waiting: std.VecDeque<J>,
+    priv most: u64,
+    priv going_on: u64 = 0,
+    priv is_closed: bool = false,
+}
+
+pub fn Turns.new<J>(most: u64) -> Turns<J> requires most > 0 { Turns { waiting: std.VecDeque.new(), most } }
+
+pub fn Turns.add<J>(mut t: Turns<J>, move job: J) { t.waiting.push_back(job) }
+
+/// Whoever came first, if one more may go on. Say when it is `over`.
+pub fn Turns.next<J>(mut t: Turns<J>) -> Option<J> {
+    if t.is_closed || t.going_on >= t.most { return .None }
+    let next: Option<J> = t.waiting.pop_front()
+    if next.is_some() { t.going_on += 1 }
+    next
+}
+
+pub fn Turns.over<J>(mut t: Turns<J>) requires t.going_on() > 0 { t.going_on -= 1 }
+
+pub fn Turns.going_on<J>(t: Turns<J>) -> u64 { t.going_on }
+
+/// Nobody begins any more.
+pub fn Turns.close<J>(mut t: Turns<J>) { t.is_closed = true }
+
+/// Those that `stays` refuses don't wait any more.
+pub fn Turns.keep<J>(mut t: Turns<J>, stays: |J| -> bool) {
+    for _ in 0..t.waiting.len() { if t.waiting.pop_front() is .Some(job) && stays(job) { t.waiting.push_back(job) } }
+}
+
+/// How many wait for their turn.
+pub fn Turns.waiting<J>(t: Turns<J>) -> u64 { t.waiting.len() }

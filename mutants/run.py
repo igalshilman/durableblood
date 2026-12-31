@@ -199,10 +199,17 @@ MUTANTS += [
     ("a sleep with another completion id is another sleep", "restate/wire/commands.blood", "        d.aside(\"result_completion_id\"", "        d.field(\"result_completion_id\""),
     ("a mismatched sleep doesn't tell of its completion id", "restate/wire/commands.blood",
      "        d.aside(\"result_completion_id\", recorded.result_completion_id, issued.result_completion_id)\n", ""),
-    ("there are more actions at once than there may be", "sdk/streams.blood", "desk.in_hand < desk.most && ", ""),
-    ("a service that stops begins another action", "sdk/streams.blood", "while desk.until is .None && ", "while "),
-    ("the last action has its turn first", "sdk/streams.blood", "desk.orders.tries.try_remove(0)", "desk.orders.tries.try_remove(desk.orders.tries.len().saturating_sub(1))"),
-    ("nobody counts the actions that were begun", "sdk/streams.blood", "        desk.in_hand += 1\n", ""),
+    ("more go on at once than may", "pulse/turns.blood", " || t.going_on >= t.most", ""),
+    ("a job is begun after all is closed", "pulse/turns.blood", "t.is_closed || ", ""),
+    ("the last one has its turn first", "pulse/turns.blood", "let next: Option<J> = t.waiting.pop_front()", "let next: Option<J> = t.waiting.pop_back()"),
+    ("a strand is told what came last first", "pulse/strand.blood", "s.news.pop_front()", "s.news.pop_back()"),
+    ("a step that is done wakes nobody", "pulse/pool.blood", "        let _told = p.done.send((0, does(move job)))\n        p.waker.wake()\n", "        let _told = p.done.send((0, does(move job)))\n"),
+    ("who has no room for all of it hears the start again", "pulse/loop.blood", ".Ok(count) => line.sent += count,", ".Ok(count) => { line.sent += count; if line.sent < output.len() { line.sent = 0 } },"),
+    ("what is left is never sent", "pulse/loop.blood", "std.sys.Interest.of(.Readable).with(.Writable)", "std.sys.Interest.of(.Readable)"),
+    ("each read takes room for the longest", "pulse/loop.blood", ".Heard(id, copy(said))", ".Heard(id, said.clone())"),
+    ("who hangs up isn't mentioned", "pulse/loop.blood", ".Err(why) => if why.kind == .WouldBlock { events.push(.HasRoom(id)) } else { l.hang_up(id); events.push(.Gone(id)) }", ".Err(why) => if why.kind == .WouldBlock { events.push(.HasRoom(id)) } else { l.hang_up(id) }"),
+    ("nobody counts the actions that are over", "sdk/streams.blood", "desk.orders.tries.over()", "()"),
+    ("a service that stops begins another action", "sdk/streams.blood", "            desk.orders.tries.close()\n", ""),
     ("actions take the threads of the handlers", "sdk/server.blood", "threads.saturating_sub(cores)", "threads"),
     ("with hardly any threads there are no actions", "sdk/server.blood", "std.num.max(1, std.num.min(asked, threads.saturating_sub(cores)))", "std.num.min(asked, threads.saturating_sub(cores))"),
     ("another handler may be called in replay", "restate/wire/commands.blood",
@@ -216,6 +223,7 @@ def targets_of(copy, path):
     """What to test, one after the other: what is quick first."""
     top, inner = path.split("/")[:2]
     if top == "examples": return [[f"examples/{inner}/"]]
+    if top == "pulse": return [["pulse/"], ["sdk/"]]
     if top == "sdk": return [["sdk/"], ["examples/"]]
     if path == "restate/package.blood": return [[]]
     parts = sorted(f"restate/{d}/" for d in os.listdir(os.path.join(copy, "restate")) if glob.glob(os.path.join(copy, "restate", d, "*_tests.blood")))

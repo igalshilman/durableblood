@@ -26,12 +26,12 @@ RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 ACTORS_SERVER ?= .e2e/actors-server
 
 # The simulations are slow. Whatever else has tests is fast.
-FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) sdk/ examples/
+FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) pulse/ sdk/ examples/
 SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(part)/*.blood)) restate/package.blood package.lock workspace.blood
 
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: fast template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
+.PHONY: fast bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
 
 fast: lint test template
 
@@ -59,13 +59,19 @@ lint: build
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(foreach part,core log inbox wire vm recovery,$(wildcard restate/$(part)/*.blood))); then echo "the VMs touch the world"; exit 1; fi
 	@python3 sdk/service_tests.py && python3 template/service.py lint
 	@out=$$(blood lint 2>&1) || failed=yes; \
-	names=$$(echo restate durable $(EXAMPLES) | tr ' ' '|'); \
+	names=$$(echo restate pulse pulse_bench durable $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
 
 test: build
 	@python3 template/service.py test $(FAST)
+
+# How fast the runtime is by itself, without Restate. Under a minute, on a machine that does nothing else.
+bench: build
+	@mkdir -p .e2e
+	@blood build pulse_bench.main -o .e2e/pulse_bench --release
+	@.e2e/pulse_bench
 
 # template/, as whoever clones it has it: alone, and with the SDK fetched by Git. The service it starts with, and the tutorial.
 template:
@@ -77,12 +83,12 @@ slow: build .blood/simulated .blood/refused
 
 .blood/simulated: $(SIMULATED)
 	blood test restate/sim/ --timeout 120
-	@touch $@
+	@mkdir -p .blood && touch $@
 
 # What must not compile, and has to say why.
 .blood/refused: $(wildcard sdk/*.blood sdk/refused/*) sdk/refused.py
 	@python3 sdk/refused.py
-	@touch $@
+	@mkdir -p .blood && touch $@
 
 # The template, its tutorial and the examples, on a real restate-server, with each version of the protocol it speaks.
 e2e: build

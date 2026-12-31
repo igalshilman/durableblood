@@ -1,0 +1,30 @@
+/// A small runtime for services. What waits for events is a `Strand`, which takes no thread while it waits. What waits in the middle
+/// of ordinary code is a task, in a `Pool`. A `Loop` has the sockets. `Strand` and `Turns` are plain values: nothing in them waits.
+namespace pulse;
+
+/// A future, as in Rust: it goes on when it is polled, and says what it waits for by being over with that. Here it is a state, and events
+/// that nobody has shown it yet. Whoever polls takes the state along, so there is never a second one at it, and events come in order.
+pub struct Strand<S, E> {
+    /// `.None` while somebody is at it.
+    priv state: Option<S>,
+    priv news: std.VecDeque<E>,
+}
+
+pub fn Strand.new<S, E>(move state: S) -> Strand<S, E> { Strand { state: .Some(state), news: std.VecDeque.new() } }
+
+pub fn Strand.tell<S, E>(mut s: Strand<S, E>, move event: E) { s.news.push_back(event) }
+
+/// Takes back what it was told last, if nobody has seen it, to tell it something else instead.
+pub fn Strand.untell<S, E>(mut s: Strand<S, E>) -> Option<E> { s.news.pop_back() }
+
+/// The state, and what happened first, when there is something new and nobody is at it. Give the state `back`.
+pub fn Strand.poll<S: std.Storable, E>(mut s: Strand<S, E>) -> Option<(S, E)> {
+    if s.state.is_none() { return .None }
+    let .Some(event) = s.news.pop_front() else { return .None }
+    let .Some(state) = std.mem.take(mut s.state) else { return .None }
+    .Some((state, event))
+}
+
+pub fn Strand.back<S, E>(mut s: Strand<S, E>, move state: S) requires s.is_out() { s.state = .Some(state) }
+
+pub fn Strand.is_out<S, E>(s: Strand<S, E>) -> bool { s.state.is_none() }

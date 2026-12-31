@@ -21,7 +21,7 @@ struct Omission {
 /// text and choice in them. The laws have to break: be it an `expect_sometimes`. What may be anything is in
 /// `whatever` of the start. And it looks for answers of people that come at a bad time, and that nobody hears: when that
 /// is right, they are in `too_late`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
-pub fn durable.check<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Replay, std.test.Asserts, std.sys.Stdio } {
+pub fn durable.check<In: std.Json, Out: std.Json + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Replay, std.test.Asserts, std.sys.Stdio } {
     let stories: Stories<Out> = every_story(handler, input, start, .None)
     laws(mut stories)
     let told: Vec<str> = missed(handler, input, start, laws)
@@ -31,7 +31,7 @@ pub fn durable.check<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In
 }
 
 /// What the laws miss, and what isn't there to be missed.
-priv fn missed<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
+priv fn missed<In: std.Json, Out: std.Json + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
     let told: Vec<str> = []
     let stories: Stories<Out> = every_story(handler, input, start, .None)
     for name in unnoticed_omissions(handler, input, start, mut stories, laws) { told.push("no law would notice: $name") }
@@ -77,7 +77,7 @@ priv fn unheard_answers<In: std.Json, Out: std.Json + std.Show>(handler: Handler
 }
 
 /// The steps that could be left out, and the laws would hold. `stories`: those of the handler as it is.
-priv fn unnoticed_omissions<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, mut stories: Stories<Out>, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
+priv fn unnoticed_omissions<In: std.Json, Out: std.Json + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, mut stories: Stories<Out>, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
     let omissions: Vec<Omission> = stories.omissions()
     let most: u64 = stories.most_in_doubt()
     // Then the handler has a mistake already.
@@ -97,7 +97,7 @@ priv fn unnoticed_omissions<In: std.Json, Out: std.Json>(handler: Handler<In, Ou
 }
 
 /// What the handlers could say wrong, and the laws would hold. One for each part: more of the same is no news.
-priv fn unnoticed_slips<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, mut stories: Stories<Out>, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
+priv fn unnoticed_slips<In: std.Json, Out: std.Json + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, mut stories: Stories<Out>, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
     let all: Vec<Said> = stories.all_said()
     let most: u64 = stories.most_in_doubt()
     if is_broken(mut stories, laws) { return [] }
@@ -135,7 +135,7 @@ priv const UNKNOWN: str = " (or nobody can tell: there are too many stories with
 /// Of a handler with a mistake. It has more stories than one without, but not that many more.
 priv fn Stories.most_in_doubt<Out>(stories: Stories<Out>) -> u64 { 2_000 + 5 * stories.moments.len() }
 
-priv fn is_noticed<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, laws: (mut Stories<Out>) -> (), most: u64) -> Verdict needs { Handlers, Actions, Replay } {
+priv fn is_noticed<In: std.Json, Out: std.Json + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, laws: (mut Stories<Out>) -> (), most: u64) -> Verdict needs { Handlers, Actions, Replay } {
     for enough in [A_FEW, SOME] {
         let few: Stories<Out> = every_story(handler, input, start, doubt, enough, most)
         if is_broken(mut few, laws) { return .Noticed }

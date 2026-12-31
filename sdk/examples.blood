@@ -3,6 +3,8 @@ namespace durable;
 
 /// More than these aren't tried: a type with more is better answered by hand.
 priv const MOST_EXAMPLES: u64 = 8
+/// Where there is more to choose from than this, it's a number.
+priv const MOST_VARIANTS: u64 = 16
 
 /// A few values of the type, the simplest first: every variant of an enum, `false` and `true`, with and
 /// without, an empty list and one of one element. One number and one text: nobody decides by those, or
@@ -24,18 +26,29 @@ priv fn examples<T: std.Draw>() -> Vec<T> {
         // Without a next choice, the value is complete. None is too large for a number of 64 bits.
         let width: u64 = if tape.bad is .Some(drift) && drift.at == choices.len() { drift.width } else if tape.at > choices.len() { std.u64.MAX } else { 0 }
         if width == 0 { found.push(value); continue }
-        for choice in worth_trying(width) {
+        for choice in worth_trying<T>(choices, width) {
             let more: Vec<u64> = choices.clone()
-            more.push(choice)
+            more.append_cloned(choice)
             open.push(more)
         }
     }
     found
 }
 
-/// Of so many.
-priv fn worth_trying(width: u64) -> Vec<u64> {
-    if width < std.draw.MAX_VEC_LEN + 1 { [c for c in 0..width] } else if width == std.draw.MAX_VEC_LEN + 1 { [0, 1] } else { [1] }
+/// What to choose next, of so many.
+priv fn worth_trying<T: std.Draw>(choices: Vec<u64>, width: u64) -> Vec<Vec<u64>> {
+    if !is_length<T>(choices) { return if width <= MOST_VARIANTS { [[c] for c in 0..width] } else { [[1]] } }
+    // The letter of a text is two choices: its kind, and which one.
+    if width == std.draw.MAX_STR_SCALARS + 1 { [[1, 1, 1]] } else { [[0], [1]] }
+}
+
+/// Whether the next choice says how many there are, of whatever.
+priv fn is_length<T: std.Draw>(choices: Vec<u64>) -> bool {
+    let probe: Vec<u64> = choices.clone()
+    probe.push(1)
+    let tape: std.Tape = std.Tape.replaying_strict(probe)
+    let _one: T = tape.draw<T>()
+    tape.spans.any { span => span.len_slot == choices.len() }
 }
 
 priv fn json_examples<T: std.Json + std.Draw>() -> Vec<str> { examples<T>().map { value => std.json.encode(value) } }

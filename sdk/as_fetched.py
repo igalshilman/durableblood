@@ -9,7 +9,7 @@ and stays, as its next use is much quicker.
 import hashlib, os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FETCHED = ["restate", "sdk", "workspace.blood", "package.lock"]
+FETCHED = ["pulse", "pulse_bench", "restate", "sdk", "workspace.blood", "package.lock"]
 RELEASE = re.compile(r'url: "https://github\.com/[\w./-]+", rev: "([0-9a-f]{40})", path: "sdk"')
 
 def git(repo, *command):
@@ -46,6 +46,10 @@ def main(where, *command):
         text = RELEASE.sub(f'url: "file://{repo}", rev: "{made}", path: "sdk"', text)
         asked.update(text.encode())
         with open(os.path.join(copy, path), "w") as file: file.write(text)
+    # So that what the workspace grants is for the same repository.
+    with open(os.path.join(copy, "workspace.blood")) as file: text = file.read()
+    with open(os.path.join(copy, "workspace.blood"), "w") as file: file.write(re.sub(r'url: "https://github\.com/[\w./-]+"', f'url: "file://{repo}"', text))
+    asked.update(text.encode())
     if len(revs) != 1: sys.exit(f"template/ names several releases: {revs}")
     env = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1"}
     # What was locked the last time holds for the same SDK, asked for in the same way.

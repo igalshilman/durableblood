@@ -15,17 +15,16 @@ pub bundle Live = { std.tasks.PoolTasks, OnRestate }
 ///
 /// On SIGTERM or Ctrl-C it finishes the actions that go on, for up to 9 seconds, and ends. When it crashes it ends too:
 /// have whatever runs it start it again, and Restate has the handlers go on where they were.
-pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions, Runtime, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions, Runtime, pulse.Sockets, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let at: u16 = port_of(std.sys.Env.var("PORT"), port)
     let keys: Vec<restate.IdentityKey> = keys_of(std.sys.Env.var(KEYS))?
     let listener: std.os.Fd = http.listen_on(http.ANY_ADDR, at) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) }
-    defer std.sys.Net.close_quiet(move listener)
-    serve_streams(listener, keys, most_actions(actions, std.tasks.Tasks.carrier_limit(), std.tasks.Tasks.width()))?
+    serve_streams(move listener, keys, most_actions(actions, std.tasks.Tasks.carrier_limit(), std.tasks.Tasks.width()))?
 }
 
 /// How many actions there may be at once, of those `asked` for, when there can be so many `threads`: handlers have one for each of
 /// the `cores`.
-fn most_actions(asked: u64, threads: u64, cores: u64) -> u64 { std.num.max(1, std.num.min(asked, threads.saturating_sub(cores))) }
+fn most_actions(asked: u64, threads: u64, cores: u64) -> u64 ensures { most => most > 0 } { std.num.max(1, std.num.min(asked, threads.saturating_sub(cores))) }
 
 priv fn at_port(kind: std.sys.IoKind, path: str, port: u16) -> std.sys.IoError { std.sys.io(kind, if path.is_empty() { "port $port" } else { path }) }
 

@@ -30,6 +30,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
 | | |
 |---|---|
 | `sdk/` | the SDK: `durable.blood` is what handlers use, `contract.blood` what is derived from functions, `explore.blood`, `laws.blood`, `protocol.blood`, `doubt.blood` and `content.blood` what tests use, `web.blood` HTTP for actions, `replay.blood` is a handler on its way: what it did, what came, and which of that it gets to know when. The tests and the service use the same one. `story.blood` answers it in a test, `live.blood` has it done on the VM, and `acting.blood` on the explicit recovery VM, for actors, which are written with `actor.blood`. `exchange.blood` is a request and its response as steps, and `peer.blood` a connection with many of those over HTTP/2, both without a network or threads. `streams.blood` is the event loop: it has the sockets, a crew of threads has the handlers go on, and each action is a task |
+| `pulse/` | the runtime under the SDK, which knows nothing of Restate: `strand.blood` is what one thread at a time goes on with, `turns.blood` how many go on at once, `pool.blood` the threads and `loop.blood` the sockets. `pulse_bench/` measures it |
 | `template/` | what somebody clones to begin with: a service, the guide, the tutorial, and `service.py`, which is `make try` |
 | `restate/core/` | the vocabulary: types, errors, retry policies |
 | `restate/wire/` | message types, framing, how replay compares commands, the `Wire` effect |
@@ -45,11 +46,12 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 ## Checking it
 
-    make toolchain    # Blood 0.0.20, in ~/.blood
+    make toolchain    # Blood 0.0.28, in ~/.blood
     make fast         # type check, lint, and all tests but the simulations: seconds, while you work
     make verify       # and the simulations, if what they run changed: before every push
     make hooks        # has git do both by itself, when you commit and when you push
     make template     # template/ alone, with the SDK fetched by Git, as whoever clones it has it
+    make bench        # how fast the runtime is by itself, without a server
     make e2e          # the template, its tutorial and the examples, on a real restate-server from npm
     make e2e-actors   # the actors, on one that knows them: from an image, with docker
     make all          # also compares with Rust again, and plants bugs that the tests have to catch

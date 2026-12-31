@@ -23,9 +23,11 @@ priv enum Came {
 struct Orders {
     /// These take no time, but for what the handlers compute.
     priv steps: Vec<Job> = [],
-    /// These may take long.
-    priv tries: Vec<Job> = [],
+    /// These may take long, so there are only so many at once.
+    priv tries: pulse.Turns<Job>,
 }
+
+fn Orders.new(most: u64) -> Orders requires most > 0 { Orders { tries: pulse.Turns.new(most) } }
 
 fn Job.do(move job: Job) -> Done needs { Actions, Runtime } {
     let Job { peer, stream, work } = move job
@@ -44,12 +46,9 @@ struct Peer {
     priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
 }
 
-/// A request, which one thread at most is at.
+/// A request.
 priv struct Talk {
-    /// `.None` while it is out.
-    priv exchange: Option<Exchange>,
-    /// What happened meanwhile.
-    priv news: Vec<Happened> = [],
+    priv exchange: pulse.Strand<Exchange, Happened>,
     /// How many bytes came.
     priv heard: u64 = 0,
 }
@@ -87,7 +86,7 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
         .Headers { stream, headers, end_stream } => {
             let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
             let (exchange, head): (Exchange, Reply) = admit(keys, Request { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
-            peer.talks.insert(stream, Talk { exchange: .Some(exchange) })
+            peer.talks.insert(stream, Talk { exchange: pulse.Strand.new<Exchange, Happened>(exchange) })
             peer.reply(stream, head, mut orders)
             if end_stream { peer.tell(stream, .Heard([], true), mut orders) }
         },
@@ -108,8 +107,10 @@ fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
     match move came {
         .Performed(one, result) => peer.tell(stream, .Performed(one, result), mut orders),
         .WentOn(exchange, reply) => {
-            let .Some(talk) = peer.talks.remove(stream) else { return }
-            peer.talks.insert(stream, Talk { exchange: .Some(exchange), ..talk })
+            let .Some(found) = peer.talks.remove(stream) else { return }
+            let talk: Talk = found
+            talk.exchange.back(exchange)
+            peer.talks.insert(stream, talk)
             peer.reply(stream, reply, mut orders)
             peer.go_on(stream, mut orders)
         },
@@ -122,16 +123,16 @@ priv fn Peer.tell(mut peer: Peer, stream: u32, move happened: Happened, mut orde
     match move happened {
         .Heard(said, is_all) => {
             talk.heard += said.len()
-            if talk.heard > MAX_JOURNAL { talk.news.push(.Broke("the journal is longer than 64 MB, which the SDK takes at most")) }
+            if talk.heard > MAX_JOURNAL { talk.exchange.tell(.Broke("the journal is longer than 64 MB, which the SDK takes at most")) }
             // What comes in many parts while it is out is one when it is back.
-            else if talk.news.try_pop() is .Some(last) {
+            else if talk.exchange.untell() is .Some(last) {
                 match move last {
-                    .Heard(before, false) => { let all: Vec<u8> = before; all.push_bytes(said.view_of()); talk.news.push(.Heard(all, is_all)) },
-                    other => { talk.news.push(other); talk.news.push(.Heard(said, is_all)) },
+                    .Heard(before, false) => { let all: Vec<u8> = before; all.push_bytes(said.view_of()); talk.exchange.tell(.Heard(all, is_all)) },
+                    other => { talk.exchange.tell(other); talk.exchange.tell(.Heard(said, is_all)) },
                 }
-            } else { talk.news.push(.Heard(said, is_all)) }
+            } else { talk.exchange.tell(.Heard(said, is_all)) }
         },
-        other => talk.news.push(other),
+        other => talk.exchange.tell(other),
     }
     peer.talks.insert(stream, talk)
     peer.go_on(stream, mut orders)
@@ -141,9 +142,7 @@ priv fn Peer.tell(mut peer: Peer, stream: u32, move happened: Happened, mut orde
 priv fn Peer.go_on(mut peer: Peer, stream: u32, mut orders: Orders) {
     let .Some(found) = peer.talks.remove(stream) else { return }
     let talk: Talk = found
-    if talk.exchange.is_some() && talk.news.try_remove(0) is .Some(happened) {
-        if std.mem.take(mut talk.exchange) is .Some(exchange) { orders.steps.push(Job { peer: peer.id, stream, work: .GoOn(exchange, happened) }) }
-    }
+    if talk.exchange.poll() is .Some((exchange, happened)) { orders.steps.push(Job { peer: peer.id, stream, work: .GoOn(exchange, happened) }) }
     peer.talks.insert(stream, talk)
 }
 
@@ -154,7 +153,7 @@ priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders
     let said = try peer.say(stream, reply)
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
     if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
-    for one in reply.tries { orders.tries.push(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
+    for one in reply.tries { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
 }
 
 priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error } {
@@ -172,7 +171,7 @@ priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error
 priv fn Peer.forget(mut peer: Peer, stream: u32, mut orders: Orders) {
     let _ = peer.talks.remove(stream)
     let id: u64 = peer.id
-    orders.tries = orders.tries.filter { job => job.peer != id || job.stream != stream }
+    orders.tries.keep { job => job.peer != id || job.stream != stream }
 }
 
 priv fn header(headers: Vec<http.H2Field>, name: str) -> str {
