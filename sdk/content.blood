@@ -73,6 +73,7 @@ fn Command.rewritten(command: Command, change: (str, str) -> str) -> Command {
         },
         .Set { service, key, value } => .Set { service: service.clone(), key: key.clone(), value: retold(value, key, change) },
         .Complete { id, result: .Ok(value) } => .Complete { id: id.clone(), result: .Ok(retold(value, "completes", change)) },
+        .CompletePromise { service, name, result: .Ok(value) } => .CompletePromise { service: service.clone(), name: name.clone(), result: .Ok(retold(value, name, change)) },
         _ => command.clone(),
     }
 }

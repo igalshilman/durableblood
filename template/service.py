@@ -8,8 +8,8 @@
 """
 import glob, os, re, subprocess, sys
 
-DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
-DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
+DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable|Promise)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
+DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared|Workflow)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
 
 # --- What there is
 

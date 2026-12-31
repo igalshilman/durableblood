@@ -53,8 +53,9 @@ service that works: an invoice that is paid, or refunded. Read them first, all o
   happen, such as giving back what was taken, is `Stock.add.until_done("book", 1)?`: it asks again when it was
   cancelled. `dropped: 1` looks for this.
 - **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
-- **Two calls are two invocations**, also with the same input. For once per order, make it an `Exclusive` handler of
-  an object with the order's id as key, that remembers in its state that it did.
+- **Two calls are two invocations**, also with the same input. For once per order, make it a `Workflow` with
+  the order's id as key: the second fails, with the code 409. Where the second has to get the same answer, make it an
+  `Exclusive` handler of an object, that remembers in its state what it did.
 - **Objects that wait for each other**, or one that waits for itself, wait forever: `.send` instead.
 - **In `first`, list what must win first**: an answer before its deadline. Of those that came before an earlier wait
   was over, it gives the one that is listed first.
@@ -98,7 +99,7 @@ again for each mistake it plants. So:
 | `invalid_inout_argument` | `expect_..` changes what it asks: `let stories = ..` first |
 | `a closure is second-class` | a closure in a closure can't use what the outer one has: make it a function. Or a local hides a function of that name |
 | `unsupported word in this position`, after `match f(x) {` | the `{` is taken for an argument of `f`: `let found = f(x)` first |
-| `duplicate_definition: ..Service_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another |
+| `duplicate_definition: ..Service_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another, or a namespace of its own. For workflows too: nothing has to be called `run` |
 | `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
 | `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
 | `expected durable.Nothing, found ()` | an answer without a value is `durable.Nothing {}` |
@@ -126,6 +127,7 @@ Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an
 | `@derive(durable.Service)` | a handler | `fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop }` |
 | `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 ..` |
 | `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 ..` |
+| `@derive(durable.Workflow)` | the one handler of a workflow that runs, once for each key. Its others are `Shared` | `fn Loan.run(cents: u64) -> Stage ..` |
 | `@derive(durable.Act)` | an action, tried until it works or is refused | `fn charge(order: Order, once: str) -> str needs { .. } fails { durable.Trouble }` |
 | `@derive(durable.ActForever)` | an action, tried until it works | the same |
 
@@ -141,7 +143,7 @@ Each takes one value or none, and gives one or none. An action has `once: str` a
 | `Shop.checkout_handler` | `charge_action` | it as a value, for tests |
 | `Shop.checkout.Serves` | `charge.Acts` | the layer of it: list it in the bundle, after `durable.Nobody` |
 
-An object takes the key first: `Stock.add.call("book", 1)?`, and in tests `Stock.add_handler.of("book")`.
+An object, and a workflow, takes the key first: `Stock.add.call("book", 1)?`, and in tests `Stock.add_handler.of("book")`.
 
 ## In a handler
 
@@ -149,12 +151,15 @@ An object takes the key first: `Stock.add.call("book", 1)?`, and in tests `Stock
 // What an object keeps, and what somebody outside completes: the names are for Restate.
 pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
+// What the handlers of a workflow tell each other: once, and it stays.
+pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", name: "decision" }
 ```
 
 | | |
 | --- | --- |
-| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps; only an `Exclusive` handler writes |
+| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps; only an `Exclusive` handler or a `Workflow` writes |
 | `AWAKEABLE.create()?` | `.id` to give away, `.future` to wait for; `AWAKEABLE.resolve(id, v)?`, `.reject(id, failure)?`, `.is_id(id)` |
+| `PROMISE.future()?` | to wait for; `PROMISE.peek()?` is `.None` when it isn't there yet. `PROMISE.resolve(v)?`, `.reject(failure)?` from a `Shared` handler, before or after: the second time fails, with the code 409 |
 | `future.wait()?`, `future.wait_for(ms)?` | the result; `.None` when it takes longer. Both use the future up |
 | `durable.first([a.slot(), b.slot(), durable.timer(ms)?])?` | the index of the first to come. The futures stay, and a timer runs from when it is made |
 | `durable.sleep(ms)?`, `durable.now()?`, `durable.random()`, `durable.key()` | |

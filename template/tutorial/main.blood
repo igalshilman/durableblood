@@ -15,6 +15,7 @@ pub bundle Handlers = {
     tutorial.cancel.Ride.run.Serves, tutorial.cancel.Bikes.take.Serves,
     tutorial.cancel.Bikes.give_back.Serves, tutorial.later.Table.hold.Serves, tutorial.later.Table.leave.Serves,
     tutorial.later.Table.is_over.Serves, tutorial.parts.Waiter.order.Serves, tutorial.parts.Kitchen.make.Serves, tutorial.real.Checkout.pay.Serves,
+    tutorial.workflow.Loan.run.Serves, tutorial.workflow.Loan.decide.Serves, tutorial.workflow.Loan.stage.Serves,
 }
 
 pub bundle Actions = {
@@ -23,5 +24,5 @@ pub bundle Actions = {
     tutorial.protocol.reserve.Acts, tutorial.protocol.hand_over.Acts, tutorial.protocol.capture.Acts, tutorial.protocol.release.Acts,
     tutorial.world.fetch_page.Acts, tutorial.world.send_total.Acts, tutorial.people.write_to.Acts, tutorial.at_once.ask_price.Acts, tutorial.cancel.unlock_bike.Acts,
     tutorial.later.tell_guest.Acts, tutorial.parts.cook.Acts, tutorial.parts.do_dishes.Acts, tutorial.parts.serve.Acts,
-    tutorial.real.charge_card.Acts, tutorial.real.refund_card.Acts,
+    tutorial.real.charge_card.Acts, tutorial.real.refund_card.Acts, tutorial.workflow.pay_out.Acts,
 }

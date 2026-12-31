@@ -14,8 +14,10 @@ pub enum Kind {
     Service
     /// Of an object: one at a time for each key. The only kind that writes state.
     Exclusive
-    /// Of an object, beside the exclusive one. Only reads state.
+    /// Of an object, or a workflow, beside the one that writes. Only reads state.
     Shared
+    /// Of a workflow: once for each key, and never again. It writes state too.
+    Workflow
 }
 
 /// A handler, for others to call and for `Handlers` to serve.
@@ -32,6 +34,10 @@ pub struct State<T> { pub service: str, pub name: str }
 
 /// A result that comes from outside of Restate, such as the decision of a person.
 pub struct Awakeable<T> { pub name: str }
+
+/// A result that a workflow has by its name: its other handlers complete it, once, and whoever of them asks gets it, also
+/// long after.
+pub struct Promise<T> { pub service: str, pub name: str }
 
 /// A result to come. It doesn't copy: who waited for it can't wait again.
 pub struct Future<T> { priv slot: Slot }
@@ -130,6 +136,35 @@ pub fn Awakeable.reject<T>(_awakeable: Awakeable<T>, id: str, failure: Failure) 
 priv fn complete(id: str, move result: Result<str, Failure>) needs { Journal } fails { Stop } {
     if !Journal.is_awakeable(id) { fail .Failed(Failure { message: "not the id of an awakeable: $id", code: 400 }) }
     let _ = Journal.issue(.Complete { id: id.clone(), result })?
+}
+
+// --- Promises of a workflow
+
+/// Its result, once somebody completes it, or did.
+pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Journal } fails { Stop } {
+    Future<T> { slot: Journal.issue(.AwaitPromise { service: promise.service.clone(), name: promise.name.clone() })?.slot }
+}
+
+/// What it was completed with, if it was. One that was rejected fails.
+pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal } fails { Stop } {
+    let slot: Slot = Journal.issue(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })?.slot
+    let _ = Journal.first([slot])?
+    if Journal.take(slot)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+}
+
+/// Fails when it is completed already, whatever with: with the code 409.
+pub fn Promise.resolve<T: std.Json>(promise: Promise<T>, value: T) needs { Journal } fails { Stop } {
+    complete_promise(promise.service, promise.name, .Ok(std.json.encode(value)))?
+}
+
+pub fn Promise.reject<T>(promise: Promise<T>, failure: Failure) needs { Journal } fails { Stop } {
+    complete_promise(promise.service, promise.name, .Err(failure.clone()))?
+}
+
+priv fn complete_promise(service: str, name: str, move result: Result<str, Failure>) needs { Journal } fails { Stop } {
+    let slot: Slot = Journal.issue(.CompletePromise { service: service.clone(), name: name.clone(), result })?.slot
+    let _ = Journal.first([slot])?
+    let _ = Journal.take(slot)?
 }
 
 // --- Waiting

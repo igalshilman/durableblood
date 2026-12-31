@@ -146,8 +146,8 @@ priv layer Wrong.Handlers: Handlers needs { Journal } {
 test "what Restate would refuse" {
     provide { Journal.Model, Wrong.Handlers, Scales } {
         for (how, why) in [
-            ("writes", "Box[a]/wrong writes `held`, and only an `.Exclusive` handler may"),
-            ("clears", "Box[a]/wrong writes `held`, and only an `.Exclusive` handler may"),
+            ("writes", "Box[a]/wrong writes `held`, and only an `Exclusive` handler or a `Workflow` may"),
+            ("clears", "Box[a]/wrong writes `held`, and only an `Exclusive` handler or a `Workflow` may"),
             ("calls nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
             ("sends nobody", "calls Box/put, which is of an object: say of which, with `.of(key)`"),
             ("gives a service a key", "calls Careless[a]/wait with a key, and it isn't of an object"),

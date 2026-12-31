@@ -111,6 +111,9 @@ priv fn Session.write(mut s: Session, command: Command) -> Issued needs { restat
             let awakeable: restate.AwakeableHandle = s.vm.sys_awakeable()?
             return Issued { slot: Slot { raw: awakeable.handle.raw }, id: awakeable.id.clone() }
         },
+        .AwaitPromise { name, .. } => s.vm.sys_get_promise(name)?,
+        .PeekPromise { name, .. } => s.vm.sys_peek_promise(name)?,
+        .CompletePromise { name, result, .. } => s.vm.sys_complete_promise(name, match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?,
         .Complete { id, result } => {
             s.vm.sys_complete_awakeable(id, match result { .Ok(text) => .Success(std.bytes.of_str(text)), .Err(failure) => .Failure(failure_to_core(failure)) })?
             return Issued { slot: NO_RESULT }

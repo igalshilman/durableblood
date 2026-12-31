@@ -13,6 +13,8 @@
 - 🏁 **[Races](template/tutorial/07_together.blood) and [cancellation](template/tutorial/11_cancel.blood)**, in every order and at every point.
 - 🔒 **[Effects](template/tutorial/02_actions.blood) in the types.** A clock, a socket or a random number in a handler doesn't compile. Nor does
   a failure that nobody looks at.
+- 🗂 **[Services, objects](template/tutorial/06_state.blood) and [workflows](template/tutorial/15_workflow.blood)**, with state, promises, timers
+  and calls: all of them in the model.
 - 🧩 **All of it from plain functions.** One `@derive`, and there is nothing to register and no code to generate.
 - 🤖 **Made for coding agents.** One prompt to start, one page to learn, one command that says what is wrong.
 
@@ -35,7 +37,7 @@ make lesson N=1    # the first lesson of the tutorial
 **[The template](template)** is all it takes: a small service that works, with its tests, and in one place
 
 - **[the guide](template/AGENTS.md)**: the steps, the reference, what the compiler's errors mean, and how to run it;
-- **[the tutorial](template/tutorial)**: fourteen lessons, one file each, from hello world to HTTP. Each adds something to the
+- **[the tutorial](template/tutorial)**: fifteen lessons, one file each, from hello world to HTTP. Each adds something to the
   code and a way to test it, and has a mistake to try.
 
 **[Examples](examples)** are complete services, with their tests:

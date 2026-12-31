@@ -60,6 +60,10 @@ struct Story {
     priv queues: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new(),
     /// By object and name: see `Kept`.
     priv state: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    /// Of workflows, by object and name.
+    priv promises: std.BTreeMap<str, Result<str, Failure>> = std.BTreeMap.new(),
+    /// The workflows that were run: each is once.
+    priv ran: Vec<str> = [],
     priv now: u64 = 0,
     /// Those that aren't over, in the order they were set.
     priv timers: Vec<Timer> = [],
@@ -69,6 +73,8 @@ struct Story {
     priv told: Vec<Told> = [],
     /// What a handler does wrong in all of it: see `check`.
     priv doubt: Doubt = .None,
+    /// The services that are workflows.
+    priv workflows: Vec<str> = [],
 }
 
 /// Something that happened: a line for people, empty if another says it, and for a protocol.
@@ -122,10 +128,10 @@ fn Story.simplicity(story: Story) -> (u32, u64) { (story.faults(), story.lines()
 fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.told if !told.line.is_empty()] }
 
 /// The same for two stories just when the same can happen from there on, and the same is asked about
-/// them. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
+/// them. What the calls say already isn't there: which promise is completed, and which workflow ran. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early }, told: _, doubt: _ } = story
+    let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early }, told: _, doubt: _, workflows: _ } = story
     out.push("$now $lost_answers $failures $cancellations $dropped $early")
     for call in calls {
         let Call { id, who: _, target, input, status, entries, settled, performed, is_cancel_coming } = call
@@ -144,6 +150,7 @@ fn Story.fingerprint(story: Story) -> str {
     }
     queues.for_each { object, queue => { print_text(object, mut out); for id in queue { print_text(id, mut out) } } }
     state.for_each { name, value => { print_text(name, mut out); print_text(value, mut out) } }
+    out.push(";")
     for timer in timers { print_text(timer.call, mut out); out.push(" ${timer.slot} ${timer.due}") }
     for one in completed { print_text(one.id, mut out); for result in one.results { print_result(.Some(with_value(result)), mut out) } }
     let bytes: Vec<u8> = std.bytes.of_str(out)
@@ -221,7 +228,11 @@ priv fn Attempt.mistake_in(a: Attempt, command: Command) -> Option<str> {
         .Get { service, key } | .Set { service, key, .. } | .Clear { service, key } => {
             if service != me.service { return .Some("$me uses `$key`, which is kept by $service: only its handlers can") }
             if a.kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
-            if a.kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `.Exclusive` handler may") }
+            if a.kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
+        },
+        .AwaitPromise { service, name } | .PeekPromise { service, name } | .CompletePromise { service, name, .. } => {
+            if service != me.service { return .Some("$me uses the promise `$name`, which is one of $service: only its handlers can") }
+            if !a.story.workflows.contains(service) { return .Some("$me uses the promise `$name`, and $service is no workflow: none of its handlers here is a `Workflow`") }
         },
         _ => {},
     }
@@ -249,6 +260,7 @@ priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
     if a.story.doubt is .LeavesOut(omission) && omission.is_of(a.story.calls[a.call].target, command) {
         entry.is_left_out = true
         if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
+        if command is .CompletePromise { .. } { entry.result = .Some(.Ok(.None)) }
         if entry.result.is_some() { a.story.calls[a.call].settled.push(slot) }
         a.story.calls[a.call].entries.push(entry)
         return Issued { slot, id }
@@ -257,6 +269,11 @@ priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
         .Set { key, value, .. } => { a.story.state.insert("$object $key", value.clone()) },
         .Clear { key, .. } => { let _ = a.story.state.remove("$object $key") },
         .Get { key, .. } => entry.result = .Some(.Ok(a.story.state.get_cloned("$object $key"))),
+        .PeekPromise { name, .. } => entry.result = .Some(match a.story.promises.get_cloned("$object $name") { .Some(result) => with_value(result), .None => .Ok(.None) }),
+        .CompletePromise { name, result, .. } => if a.story.promises.contains("$object $name") { entry.result = .Some(.Err(COMPLETED.clone())) } else {
+            a.story.promises.insert("$object $name", result.clone())
+            entry.result = .Some(.Ok(.None))
+        },
         .Now => entry.result = .Some(.Ok(.Some("${a.story.now}"))),
         .Complete { id, result } => a.story.completed.push(Completed { id: id.clone(), results: [result.clone()] }),
         .Sleep { ms } => a.story.timers.push(Timer { call: call.clone(), slot, due: a.story.now.saturating_add(ms) }),
@@ -273,6 +290,12 @@ priv fn Attempt.issue(mut a: Attempt, meant: Command) -> Issued fails { Stop } {
     a.story.calls[a.call].entries.push(entry)
     Issued { slot, id }
 }
+
+/// What Restate says to whoever completes a promise that is.
+const COMPLETED: Failure = Failure { message: "promise was already completed", code: 409 }
+
+/// And to whoever runs a workflow that was.
+const RAN: Failure = Failure { message: "the workflow method was already invoked", code: 409 }
 
 priv fn Attempt.may_give(mut a: Attempt, slot: Slot, examples: () -> Vec<str>) {
     let entry: Entry = a.story.calls[a.call].entries[slot.raw.to_u64()].clone()

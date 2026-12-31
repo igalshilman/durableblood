@@ -237,6 +237,16 @@ def tutorial(_):
     call("Table/window/leave")
     expect("and it is free again", call("Table/window/hold", "bob"), (200, True))
     expect("the kitchen says that it is ready", call("Waiter/order", "soup"), (200, "a hot soup"))
+    expect("a loan that nobody applied for", call("Loan/a1/stage"), (200, None))
+    call("Loan/a2/decide", True)
+    expect("a workflow is told before it runs", call("Loan/a2/run", 700), (200, "PaidOut"))
+    invocation = waits(send("Loan/a1/run", 900))
+    expect("it waits, and says so", call("Loan/a1/stage"), (200, "Waits"))
+    expect("and is told", (call("Loan/a1/decide", True)[0], outcome(invocation), call("Loan/a1/stage")), (200, (200, "PaidOut"), (200, "PaidOut")))
+    status, said = call("Loan/a1/decide", False)
+    # The model says the same: `COMPLETED` in story.blood.
+    expect("a promise is completed once", (status, said["message"]), (409, "promise was already completed"))
+    expect("and a workflow runs once", (call("Loan/a1/run", 900)[0], len(re.findall("900 cents", log_of("tutorial")))), (409, 1))
     expect("a payment", call("Checkout/pay", {"id": "c1", "item": "book", "cents": 900}), (200, "payment-c1"))
 
 def main():

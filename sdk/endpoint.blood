@@ -75,13 +75,15 @@ priv fn manifest(handlers: Vec<Served>) -> str {
     for name in names {
         let of_it: Vec<str> = []
         let is_object: bool = false
+        let is_workflow: bool = false
         for one in handlers {
             if one.service != name { continue }
-            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"" }
+            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"" }
             if one.kind != .Service { is_object = true }
+            if one.kind == .Workflow { is_workflow = true }
             of_it.push("{\"name\":${std.json.encode(one.name)}$kind,\"input\":{\"required\":false,\"contentType\":\"application/json\"},\"output\":{\"contentType\":\"application/json\",\"setContentTypeIfEmpty\":false}}")
         }
-        let ty: str = if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
+        let ty: str = if is_workflow { "WORKFLOW" } else if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
         services.push("{\"name\":${std.json.encode(name)},\"ty\":\"$ty\",\"handlers\":[${std.text.join(of_it, ",")}]}")
     }
     "{\"protocolMode\":\"REQUEST_RESPONSE\",\"minProtocolVersion\":${restate.VERSIONS[0].number()},\"maxProtocolVersion\":${restate.VERSIONS[restate.VERSIONS.len() - 1].number()},\"services\":[${std.text.join(services, ",")}]}"

@@ -19,6 +19,7 @@ Each lesson is one file, to read from top to bottom: something new in the code, 
 | [12. Later](12_later.blood) | `send_later`, and an object that sends to itself | a course of events |
 | [13. Parts](13_parts.blood) | a handler that resolves an awakeable | long chains: each part alone, and all of it once |
 | [14. Real](14_real.blood) | HTTP | actions, alone |
+| [15. Workflow](15_workflow.blood) | once for each key, and promises | handlers of ours that answer, by `beside` |
 
 ## What each kind of test is for
 

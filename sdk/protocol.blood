@@ -48,6 +48,9 @@ priv fn timer_over(ms: u64) -> Event { Event { what: .Gave, name: "a timer", val
 pub fn Awakeable.gave<T>(awakeable: Awakeable<T>) -> When<T> { When<T> { event: Event { what: .Gave, name: awakeable.name.clone() } } }
 pub fn Awakeable.failed<T>(awakeable: Awakeable<T>) -> When<Nothing> { When<Nothing> { event: Event { what: .Failed, name: awakeable.name.clone() } } }
 
+pub fn Promise.gave<T>(promise: Promise<T>) -> When<T> { When<T> { event: Event { what: .Gave, name: promise.name.clone() } } }
+pub fn Promise.failed<T>(promise: Promise<T>) -> When<Nothing> { When<Nothing> { event: Event { what: .Failed, name: promise.name.clone() } } }
+
 /// Whether the event `happened` is one that the rule asks for.
 priv fn Event.is_met_by(event: Event, happened: Event) -> bool {
     event.what == happened.what && event.name == happened.name && (event.key.is_empty() || event.key == happened.key) && (event.value.is_none() || event.value == happened.value)

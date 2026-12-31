@@ -57,6 +57,16 @@ pub trait Exclusive {}
 )
 pub trait Shared {}
 
+/// The one handler of a workflow that runs, once for each key: whoever calls it again gets a failure, with the code 409. The
+/// others are `Shared`, and tell it things with a `durable.Promise`. As for an object, the key goes first. There is no
+/// `until_done`, as it doesn't run twice.
+@deriver(
+    derive_workflow,
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send],
+)
+pub trait Workflow {}
+
 /// Where the layers of `Handlers` and `Actions` end.
 pub layer Nobody.Serves: Handlers { fn serve(mut _call: Serving) fails { Stop } {} }
 pub layer Nobody.Acts: Actions { fn perform(mut _call: Performing) fails { Trouble } {} }
@@ -72,7 +82,7 @@ pub fn action_named<In, Out>(name: str, most: i64) -> Action<In, Out> {
 
 pub fn handler_named<In, Out>(service: str, name: str, kind: u64) -> Handler<In, Out> { Handler<In, Out> { service: service.clone(), name: name.clone(), kind: KINDS[kind] } }
 
-priv const KINDS: [Kind; 3] = [.Service, .Exclusive, .Shared]
+priv const KINDS: [Kind; 4] = [.Service, .Exclusive, .Shared, .Workflow]
 
 /// Whether it is to perform this action, which is told to be there.
 pub fn is_asked(mut call: Performing, name: str) -> bool {
@@ -180,6 +190,9 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     ])
 }
 
+/// The place of `.Workflow` in `KINDS`.
+priv const ONCE: u64 = 3
+
 /// `kind` is the place in `KINDS`.
 priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
@@ -215,6 +228,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let value: std.meta.Expr = quote { $nothing {} }
     if it.takes { value = std.meta.param(mut b, params.len().to_u32()); params.push(read("input", input)) }
     let ms: std.meta.Expr = std.meta.param(mut b, params.len().to_u32())
+    let insisted: Vec<std.meta.ParamSig> = params.clone()
     let later: Vec<std.meta.ParamSig> = params.clone()
     later.push(read("delay_ms", ms_ty))
     let zero: u64 = 0
@@ -231,15 +245,16 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $called(mut $call, $owner, $name, $kind) { $tell } }, quote { $next? }])
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, handlers)]
     for one in it.needs { needs.push(std.meta.named_ty(mut b, one)) }
-    std.meta.items(b, [
+    let made_of_it: Vec<std.meta.Item> = [
         std.meta.Item.Const { name: "${name}_handler", ty: handler_ty, value: handler },
         std.meta.Item.Fn { name: "$name.call", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { answer } else { quote { $nothing_of($answer) } } },
-        std.meta.Item.Fn { name: "$name.until_done", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { done_answer } else { quote { $nothing_of($done_answer) } } },
         std.meta.Item.Fn { name: "$name.start", params: params.clone(), return_type: future_ty, needs: [journal], overflow: .Default, body: quote { $to_start::<$input, $output>($target, $value)? } },
         std.meta.Item.Fn { name: "$name.send", params, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $zero)? } },
         std.meta.Item.Fn { name: "$name.send_later", params: later, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $ms)? } },
         std.meta.Item.Layer { name: "$name.Serves", params: [], needs, ops: [std.meta.ImplFn { name: "serve", overflow: .Default, body }], target: .Some(handlers) },
-    ])
+    ]
+    if kind != ONCE { made_of_it.push(std.meta.Item.Fn { name: "$name.until_done", params: insisted, return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { done_answer } else { quote { $nothing_of($done_answer) } } }) }
+    std.meta.items(b, made_of_it)
 }
 
 @budget(max_steps: 2000000)
@@ -252,3 +267,5 @@ pub fn derive_service(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler
 pub fn derive_exclusive(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 1)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
 @budget(max_steps: 2000000)
 pub fn derive_shared(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 2)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }
+@budget(max_steps: 2000000)
+pub fn derive_workflow(s: std.meta.Schema) -> std.meta.DerivePlan { try { handler_plan(s, 3)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } } }

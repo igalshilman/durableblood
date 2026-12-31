@@ -20,13 +20,18 @@ priv enum Op {
     First
     /// Waits for what it had already: that never comes.
     Again
+    /// Its promises, by a number.
+    Promised(u64)
+    Peek(u64)
+    Keep(u64)
+    Break(u64)
 }
 
 priv const TRY: Action<u64, u64> = Action { name: "try" }
 priv const TRY_TWICE: Action<u64, u64> = Action { name: "try twice", retry: .AtMost(2) }
 priv const INSIST: Action<u64, u64> = Action { name: "insist", retry: .Forever }
 priv const OTHER: Handler<u64, u64> = Handler { service: "Other", name: "other", kind: .Exclusive }
-priv const ANY: Handler<Vec<Op>, Vec<str>> = Handler { service: "Any", name: "any", kind: .Exclusive }
+priv const ANY: Handler<Vec<Op>, Vec<str>> = Handler { service: "Any", name: "any", kind: .Workflow }
 priv const KEPT: State<u64> = State { service: "Any", name: "kept" }
 priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
 
@@ -56,6 +61,10 @@ priv fn any(ops: Vec<Op>) -> Vec<str> needs { Journal } fails { Stop } {
                 if one is .Result(future) { had.push(future.slot()) }
                 seen.push(result_of(one)?)
             },
+            .Promised(n) => started.push(.Result(promise_of(n).future()?)),
+            .Peek(n) => seen.push(tried(try promise_of(n).peek())?),
+            .Keep(n) => seen.push(kept(try promise_of(n).resolve(n))?),
+            .Break(n) => seen.push(kept(try promise_of(n).reject(Failure { message: "broken" }))?),
             .Again => if !had.is_empty() { let _ = durable.first(had)? },
             .First => {
                 if started.is_empty() { continue }
@@ -72,6 +81,17 @@ priv fn any(ops: Vec<Op>) -> Vec<str> needs { Journal } fails { Stop } {
     // An action has to be waited for.
     for one in started { seen.push(result_of(one)?) }
     seen
+}
+
+/// One of two.
+priv fn promise_of(n: u64) -> Promise<u64> { Promise<u64> { service: "Any", name: "p${n % 2}" } }
+
+priv fn tried(came: Result<Option<u64>, Stop>) -> str fails { Stop } {
+    match came { .Ok(there) => "peek $there", .Err(.Failed(why)) => "peek $why", .Err(.Interrupted) => fail .Interrupted }
+}
+
+priv fn kept(came: Result<(), Stop>) -> str fails { Stop } {
+    match came { .Ok(_) => "kept", .Err(.Failed(why)) => "$why", .Err(.Interrupted) => fail .Interrupted }
 }
 
 priv fn result_of(one: Started) -> str needs { Journal } fails { Stop } {
@@ -126,6 +146,11 @@ priv struct Restate {
     priv journal: Vec<Vec<u8>> = [],
     priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
     priv commands: Vec<Issuance> = [],
+    priv promises: std.BTreeMap<str, Result<str, Failure>> = std.BTreeMap.new(),
+    /// The promises that are waited for, by the id of the result.
+    priv awaited: std.BTreeMap<u32, str> = std.BTreeMap.new(),
+    /// What was found out when a promise was looked at or completed, on its way to the handler.
+    priv answers: std.BTreeMap<u32, Result<Option<str>, Failure>> = std.BTreeMap.new(),
     priv now: u64 = 0,
     /// The results the SDK proposed for its actions.
     priv proposed: Vec<(u32, Result<Vec<u8>, Failure>)> = [],
@@ -202,6 +227,28 @@ priv fn Restate.store(mut r: Restate, raw: restate.RawMessage<restate.MessageTyp
             Issuance { ty }
         },
         .ClearStateCommand => { let _ = r.state.remove(std.text.from_utf8_lossy(raw.decode_to<restate.pb.ClearStateCommandMessage>(0)?.key.view_of())); Issuance { ty } },
+        .GetPromiseCommand => {
+            let get: restate.pb.GetPromiseCommandMessage = raw.decode_to<restate.pb.GetPromiseCommandMessage>(0)?
+            r.awaited.insert(get.result_completion_id, get.key.clone())
+            Issuance { ty, id: get.result_completion_id }
+        },
+        .PeekPromiseCommand => {
+            let peek: restate.pb.PeekPromiseCommandMessage = raw.decode_to<restate.pb.PeekPromiseCommandMessage>(0)?
+            r.answers.insert(peek.result_completion_id, if r.promises.get_cloned(peek.key) is .Some(result) { with_value(result) } else { .Ok(.None) })
+            Issuance { ty, id: peek.result_completion_id }
+        },
+        .CompletePromiseCommand => {
+            let done: restate.pb.CompletePromiseCommandMessage = raw.decode_to<restate.pb.CompletePromiseCommandMessage>(0)?
+            r.answers.insert(done.result_completion_id, if r.promises.contains(done.key) { .Err(COMPLETED.clone()) } else { .Ok(.None) })
+            if !r.promises.contains(done.key) {
+                r.promises.insert(done.key.clone(), match done.completion {
+                    .Some(.CompletionValue(value)) => .Ok(std.text.from_utf8_lossy(value.content.view_of())),
+                    .Some(.CompletionFailure(why)) => .Err(Failure { code: why.code.to_u16(), message: why.message.clone() }),
+                    .None => .Ok(""),
+                })
+            }
+            Issuance { ty, id: done.result_completion_id }
+        },
         .OneWayCallCommand => Issuance { ty, due: raw.decode_to<restate.pb.OneWayCallCommandMessage>(0)?.invoke_time },
         // The state machine cancels the callees by itself.
         .SendSignalCommand => {
@@ -234,6 +281,9 @@ priv fn Restate.complete(mut r: Restate, ty: restate.MessageType, completion_id:
     r.journal.push(match ty {
         .SleepCommand => restate.frame(restate.pb.SleepCompletionNotificationMessage { completion_id, void: .Some(restate.pb.Void {}) }),
         .CallCommand => restate.frame(restate.pb.CallCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Value(value) }) }),
+        .GetPromiseCommand => restate.frame(restate.pb.GetPromiseCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Value(value) }) }),
+        .PeekPromiseCommand => restate.frame(restate.pb.PeekPromiseCompletionNotificationMessage { completion_id, result: .Some(match result { .Err(why) => .Failure(to_pb(why)), .Ok(.None) => .Void(restate.pb.Void {}), .Ok(.Some(_)) => .Value(value) }) }),
+        .CompletePromiseCommand => restate.frame(restate.pb.CompletePromiseCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Void(restate.pb.Void {}) }) }),
         _ => restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id, result: .Some(if result is .Err(why) { .Failure(to_pb(why)) } else { .Value(value) }) }),
     })
 }
@@ -303,6 +353,12 @@ priv fn live_through(mut t: std.Tape, input: str) -> Option<Result<str, Failure>
             if r.now < r.commands[i].due { r.now = r.commands[i].due }
             let answer: u64 = r.commands[i].input + 1
             // A cancellation is passed on to a call, which may be done all the same.
+            let id: u32 = r.commands[i].id
+            if r.answers.get_cloned(id) is .Some(found) { r.finish(i, found); continue }
+            if r.awaited.get_cloned(id) is .Some(name) {
+                if r.promises.get_cloned(name) is .Some(result) { r.finish(i, with_value(result)) }
+                continue
+            }
             r.finish(i, if r.commands[i].is_cancelled && t.bool() { .Err(CANCELLED.clone()) } else { .Ok(.Some("$answer")) })
         } else if !is_cancelled && (picked == next.len() || next.is_empty()) { is_cancelled = true; r.signal(1, .None) }
         else if next.is_empty() && !is_active { break }
@@ -321,7 +377,8 @@ priv fn Restate.finish(mut r: Restate, at: u64, result: Result<Option<str>, Fail
 priv fn Restate.can_finish(r: Restate, at: u64) -> bool {
     let one: Issuance = r.commands[at]
     if one.is_done { return false }
-    if one.ty == .CallCommand { return true }
+    if one.ty == .CallCommand || r.answers.contains(one.id) { return true }
+    if r.awaited.get_cloned(one.id) is .Some(name) { return r.promises.contains(name) }
     one.ty == .SleepCommand && r.commands.find_index({ other => other.ty == .SleepCommand && !other.is_done && other.due <= one.due }) == .Some(at)
 }
 
@@ -369,9 +426,10 @@ test "an action is tried as often as it says" {
 priv fn some_ops(mut t: std.Tape, most: u64) -> Vec<Op> {
     let ops: Vec<Op> = []
     for _ in 0..t.uint_span(1, most) {
-        ops.push(match t.pick(17) {
+        ops.push(match t.pick(22) {
             0 => .Try(t.pick(2)), 1 => .TryTwice(t.pick(2)), 2 => .Insist(t.pick(2)), 3 => .Call(t.pick(2)), 4 => .Send(t.pick(2)),
-            5 => .Sleep(t.pick(3)), 6 => .Await, 7 => .Read, 8 => .Write(t.pick(3)), 9 => .Erase, 10 => .Clock, 11 | 12 => .WaitFor(t.pick(3)), 13 => .Again, _ => .First,
+            5 => .Sleep(t.pick(3)), 6 => .Await, 7 => .Read, 8 => .Write(t.pick(3)), 9 => .Erase, 10 => .Clock, 11 | 12 => .WaitFor(t.pick(3)), 13 => .Again,
+            14 | 15 => .Promised(t.pick(2)), 16 => .Peek(t.pick(2)), 17 => .Keep(t.pick(2)), 18 => .Break(t.pick(2)), _ => .First,
         })
     }
     ops

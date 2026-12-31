@@ -198,6 +198,13 @@ pub fn Ending.state<Out, T: std.Json>(ending: Ending<Out>, kept: Kept<T>) -> Opt
     match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
 }
 
+/// What a promise of a workflow was resolved with: `end.promise(VERIFIED.of("ann"))`.
+pub fn Ending.promise<Out, T: std.Json>(ending: Ending<Out>, promised: Promised<T>) -> Option<T> {
+    let .Some(.Ok(text)) = ending.story.promises.get_cloned(promised.at) else { return .None }
+    let decoded = try std.json.decode<T>(text)
+    match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
+}
+
 /// Whether somebody cancelled one of the invocations while it waited.
 pub fn Ending.was_cancelled<Out>(ending: Ending<Out>) -> bool { ending.story.spent.cancellations > 0 }
 

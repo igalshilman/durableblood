@@ -7,6 +7,8 @@ priv const DRAW: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "
 priv const PEEK: Handler<Nothing, str> = Handler { service: "Dice", name: "peek", kind: .Shared }
 priv const FORGET: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "forget" }
 priv const PAY: Handler<Nothing, str> = Handler { service: "Echo", name: "pay" }
+priv const BREW: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "brew", kind: .Workflow }
+priv const SMELL: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "smell", kind: .Shared }
 priv const PAYMENT: Action<Nothing, str> = Action { name: "payment" }
 
 priv layer Echo.Handlers: Handlers needs { Journal } {
@@ -16,6 +18,8 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
         call.on(DRAW) { _ => [durable.random(), durable.random()] }
         call.on(PEEK) { _ => durable.key() }
         call.on(FORGET) { _ => let _ = PAYMENT.start(Nothing {})?; Nothing {} }?
+        call.on(SMELL) { _ => Nothing {} }
+        call.on(BREW) { _ => Nothing {} }
         call.on(PAY) { _ => PAYMENT.run(Nothing {})? }?
     }
 }
@@ -52,6 +56,7 @@ test "the manifest is what is served" {
         assert told.contains("\"name\":\"Dice\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"draw\",\"ty\":\"EXCLUSIVE\"")
         assert told.contains("\"minProtocolVersion\":7,\"maxProtocolVersion\":9,")
         assert told.contains("{\"name\":\"peek\",\"ty\":\"SHARED\"")
+        assert told.contains("\"name\":\"Tea\",\"ty\":\"WORKFLOW\",\"handlers\":[{\"name\":\"smell\",\"ty\":\"SHARED\"") && told.contains("{\"name\":\"brew\",\"ty\":\"WORKFLOW\"")
     }
 }
 

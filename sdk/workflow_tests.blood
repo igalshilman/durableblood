@@ -1,0 +1,168 @@
+/// Workflows: once for each key, and what others tell them.
+namespace durable;
+
+priv const VERDICT: Promise<u64> = Promise { service: "Trip", name: "verdict" }
+priv const STAGE: State<str> = State { service: "Trip", name: "stage" }
+
+@derive(durable.Act)
+priv fn Trip.pack(bags: u64, _once: str) {}
+
+@derive(durable.Workflow)
+priv fn Trip.run(bags: u64) -> u64 needs { Journal } fails { Stop } {
+    STAGE.set("waits")?
+    let verdict: u64 = VERDICT.future()?.wait_for(1_000)? ?? 0
+    if verdict > 0 { Trip.pack.run(bags)? }
+    STAGE.set("over")?
+    verdict
+}
+
+@derive(durable.Shared)
+priv fn Trip.decide(verdict: u64) needs { Journal } fails { Stop } { if verdict == 9 { VERDICT.reject(Failure { message: "no" })? } else { VERDICT.resolve(verdict)? } }
+
+@derive(durable.Shared)
+priv fn Trip.look() -> Option<u64> needs { Journal } fails { Stop } { VERDICT.peek()? }
+
+/// Tells it before it starts it, and asks after it.
+@derive(durable.Service)
+priv fn Agency.book(verdict: u64) -> u64 needs { Journal } fails { Stop } {
+    Trip.decide.call("ann", verdict)?
+    let before: Option<u64> = Trip.look.call("ann")?
+    let came: u64 = Trip.run.call("ann", 2)?
+    assert before == .Some(verdict)
+    came
+}
+
+@derive(durable.Service)
+priv fn Agency.twice() -> u64 needs { Journal } fails { Stop } {
+    let one: u64 = Trip.run.call("ann", 2)?
+    Trip.run.send("ann", 3)?
+    Trip.run.send("bob", 4)?
+    one + Trip.run.call("ann", 5)?
+}
+
+priv bundle Trips = { Anything, Nobody.Serves, Trip.run.Serves, Trip.decide.Serves, Trip.look.Serves, Agency.book.Serves, Agency.twice.Serves }
+
+priv const CALM: Start = Start { lost_answers: 0, failures: 0 }
+
+test "a workflow hears of what it is told, in time or not" {
+    provide { Trips } {
+        let start = Start { beside: [Trip.decide_handler.of("ann").with(5)], ..CALM }
+        durable.check(Trip.run_handler.of("ann"), 2, start) { mut stories =>
+            stories.expect_always("it packs on a yes") { end => end.performed(Trip.pack_action) == if end.outcome == .Returned(5) { [2] } else { [] } }
+            stories.expect_always("it is over") { end => end.state(STAGE.of("ann")) == .Some("over") }
+            stories.expect_always("and the verdict stays") { end => end.promise(VERDICT.of("ann")) == .Some(5) && end.promise(VERDICT.of("bob")).is_none() }
+            stories.expect_at_any_moment("whoever looks sees where it is") { now => !(now.outcome is .Running) || now.state(STAGE.of("ann")) != .Some("over") }
+            stories.expect_always("nothing else comes out") { end => end.outcome == .Returned(5) || end.outcome == .Returned(0) }
+            stories.expect_sometimes("in time") { end => end.outcome == .Returned(5) }
+            stories.expect_sometimes("too late") { end => end.outcome == .Returned(0) }
+            stories.expect_at_any_moment("it says that it waits") { now => now.state(STAGE.of("ann")).is_some() || now.time() == 0 }
+            stories.expect_follows(Trip.run_handler, durable.protocol<Trust>().on(.Open, VERDICT.gave().with(5), .Yes).on(.Yes, Trip.pack_action.asked().with(2), .Packed).may_return([.Packed, .Open]))
+        }
+    }
+}
+
+@derive(durable.States, Copy)
+priv enum Trust { Open, Yes, Packed }
+
+test "a promise can be completed before it is waited for, and is there for good" {
+    provide { Trips } {
+        let stories = explore(Agency.book_handler, 5, CALM)
+        stories.expect_always("it is heard, unless it takes a second") { end => end.outcome == .Returned(5) || (end.outcome == .Returned(0) && end.time() >= 1_000) }
+        stories.expect_sometimes("it is heard") { end => end.outcome == .Returned(5) }
+    }
+}
+
+test "a promise is completed once" {
+    provide { Trips } {
+        let stories = explore(Trip.decide_handler.of("ann"), 5, Start { beside: [Trip.decide_handler.of("ann").with(6), Trip.decide_handler.of("bob").with(7)], ..CALM })
+        stories.expect_always("one of the two, and the other hears of it") { end =>
+            let all: Vec<Outcome<Nothing>> = end.outcomes(Trip.decide_handler.of("ann"))
+            all.len() == 2 && all.contains(.Failed(COMPLETED)) && all.contains(.Returned(Nothing {})) && end.promise(VERDICT.of("ann")) == .Some(if end.outcome is .Returned(_) { 5 } else { 6 })
+        }
+        stories.expect_sometimes("the other was first") { end => end.outcome == .Failed(COMPLETED) }
+    }
+}
+
+test "one that is rejected fails, whoever asks" {
+    provide { Trips } {
+        for bags in [2u64, 3] {
+            let stories = explore(Trip.run_handler.of("ann"), bags, Start { beside: [Trip.decide_handler.of("ann").with(9)], ..CALM })
+            stories.expect_sometimes("the workflow") { end => end.outcome == .Failed(Failure { message: "no" }) }
+        }
+        let looks = explore(Trip.look_handler.of("ann"), Nothing {}, Start { beside: [Trip.decide_handler.of("ann").with(9)], ..CALM })
+        looks.expect_sometimes("nothing yet") { end => end.outcome == .Returned(.None) }
+        looks.expect_sometimes("and then no") { end => end.outcome == .Failed(Failure { message: "no" }) }
+    }
+}
+
+test "a workflow runs once for each key" {
+    provide { Trips } {
+        let stories = explore(Agency.twice_handler, Nothing {}, Start { beside: [Trip.decide_handler.of("ann").with(1), Trip.decide_handler.of("bob").with(1)], ..CALM })
+        stories.expect_always("the second call fails") { end => end.outcome == .Failed(RAN) }
+        stories.expect_always("and nothing is done twice") { end => end.performed(Trip.pack_action).filter({ n => n != 4 }).len() <= 1 && !end.performed(Trip.pack_action).any({ n => n == 3 || n == 5 }) }
+        stories.expect_sometimes("Bob has his own") { end => end.performed(Trip.pack_action).contains(4) }
+        let both = explore(Trip.run_handler.of("ann"), 2, Start { beside: [Trip.run_handler.of("ann").with(3)], ..CALM })
+        both.expect_always("whoever is first") { end => end.outcomes(Trip.run_handler).filter({ one => one == .Failed(RAN) }).len() == 1 }
+    }
+}
+
+// --- What Restate would refuse, or try forever
+
+@derive(durable.Exclusive)
+priv fn Trip.change() needs { Journal } fails { Stop } { STAGE.clear()? }
+
+priv const LOST: Promise<u64> = Promise { service: "Desk", name: "lost" }
+
+@derive(durable.Shared)
+priv fn Desk.lose() needs { Journal } fails { Stop } { LOST.resolve(1)? }
+
+@derive(durable.Service)
+priv fn Desk.peek() needs { Journal } fails { Stop } { let _ = VERDICT.peek()? }
+
+test "a promise is one of a workflow, and only of that" {
+    let wrong: Vec<str> = provide { Anything, Nobody.Serves, Desk.lose.Serves, Desk.peek.Serves, Trip.run.Serves } {
+        [
+            explore(Desk.lose_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? "",
+            explore(Desk.peek_handler, Nothing {}).counterexample({ _ => true }) ?? "",
+        ]
+    }
+    assert wrong[0].contains("uses the promise `lost`, and Desk is no workflow")
+    assert wrong[1].contains("uses the promise `verdict`, which is one of Trip: only its handlers can")
+}
+
+test "the others of a workflow are shared" {
+    let why: str = provide { Anything, Nobody.Serves, Trip.change.Serves, Trip.run.Serves } { explore(Trip.run_handler.of("ann"), 1).counterexample({ _ => true }) ?? "" }
+    assert why.contains("Trip is a workflow, as run is: its other handlers have to be `Shared`, and change isn't")
+}
+
+@derive(durable.Act)
+priv fn Hike.eat(_once: str) {}
+priv const RAIN: Promise<bool> = Promise { service: "Hike", name: "rain" }
+
+@derive(durable.Workflow)
+priv fn Hike.walk(looks: bool) -> bool needs { Journal } fails { Stop } {
+    let rain: Future<bool> = RAIN.future()?
+    if rain.wait_for(1_000)? is .Some(wet) { return wet }
+    Hike.eat.run()?
+    if looks { RAIN.peek()? ?? false } else { false }
+}
+
+@derive(durable.Shared)
+priv fn Hike.warn() needs { Journal } fails { Stop } { RAIN.resolve(true)? }
+
+test "nobody hears a promise that comes too late, unless it is looked at" {
+    provide { Anything, Nobody.Serves, Hike.walk.Serves, Hike.warn.Serves } {
+        for looks in [false, true] {
+            let unheard: Vec<str> = unheard_answers(Hike.walk_handler.of("k"), looks, Start { beside: [Hike.warn_handler.of("k").with(Nothing {})], ..CALM })
+            assert unheard.any({ line => line.starts_with("nobody hears rain when it comes while Hike.eat") }) == !looks
+        }
+    }
+}
+
+test "what a promise is told is something to check" {
+    provide { Trips } {
+        let told: Vec<str> = missed(Trip.run_handler.of("ann"), 2, Start { beside: [Trip.decide_handler.of("ann").with(5)], ..CALM }, { mut stories => stories.expect_always("any") { _ => true } })
+        assert told.any({ line => line == "no law would notice: Trip/decide leaves out: complete the promise verdict" })
+        assert told.any({ line => line.starts_with("no law would notice: Trip/decide gets it wrong: verdict") })
+    }
+}

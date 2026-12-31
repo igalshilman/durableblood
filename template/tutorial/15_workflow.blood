@@ -1,0 +1,100 @@
+/// # 15. Workflows
+///
+/// Somebody applies for a loan, and somebody at the bank decides, within a week. A **workflow** is an object with one handler
+/// that runs once for each key, and never again: whoever calls it a second time gets a failure, with the code 409. So the key
+/// is the application, and nobody has to remember in a state that it was dealt with.
+///
+/// The others of a workflow are `Shared`, and are there while it runs. They read its state, and tell it things by a
+/// **promise**: that is an awakeable with a name instead of an id. Nobody has to be sent anything, and it can be completed before
+/// somebody waits for it. It is completed once: the second time `resolve` fails.
+///
+/// In testing: in lesson 9 the world answered. Here a handler of ours does, and who calls that is `beside`. Without
+/// that nobody decides.
+namespace tutorial.workflow;
+
+@derive(durable.Value, Copy)
+pub enum Stage { Waits, PaidOut, Refused }
+
+pub const STAGE: durable.State<Stage> = durable.State { service: "Loan", name: "stage" }
+
+/// Whether they get it.
+pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", name: "decision" }
+
+pub const A_WEEK: u64 = 7 * 24 * 60 * 60 * 1000
+
+@derive(durable.ActForever)
+pub fn pay_out(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents cents are on their way") }
+
+/// Apply for so many cents. The key is the application.
+@derive(durable.Workflow)
+pub fn Loan.run(cents: u64) -> Stage needs { durable.Journal } fails { durable.Stop } {
+    STAGE.set(.Waits)?
+    let is_fine: bool = DECISION.future()?.wait_for(A_WEEK)? ?? false
+    if is_fine { pay_out.run(cents)? }
+    let stage: Stage = if is_fine { .PaidOut } else { .Refused }
+    STAGE.set(stage)?
+    stage
+}
+
+@derive(durable.Shared)
+pub fn Loan.decide(is_fine: bool) needs { durable.Journal } fails { durable.Stop } { DECISION.resolve(is_fine)? }
+
+/// `None` for an application that nobody made.
+@derive(durable.Shared)
+pub fn Loan.stage() -> Option<Stage> needs { durable.Journal } fails { durable.Stop } { STAGE.get()? }
+
+pub bundle Loan.Handlers = { durable.Nobody.Serves, Loan.run.Serves, Loan.decide.Serves, Loan.stage.Serves }
+
+/// What the bank decides for the first time is what counts.
+priv fn is_right(end: durable.Ending<Stage>) -> bool {
+    let is_fine: bool = end.promise(DECISION.of("a1")) == .Some(true)
+    match end.outcome {
+        .Returned(.PaidOut) => is_fine && end.asked(pay_out_action) == [100_000],
+        .Returned(.Refused) => end.asked(pay_out_action).is_empty() && (!is_fine || end.time() >= 604_800_000),
+        _ => false,
+    }
+}
+
+test "a loan is paid out once, on a yes" {
+    provide { durable.Anything, Loan.Handlers } {
+        for is_fine in [true, false] {
+            let start = durable.Start { beside: [Loan.decide_handler.of("a1").with(is_fine)] }
+            durable.check(Loan.run_handler.of("a1"), 100_000, start) { mut stories =>
+                stories.expect_always("as the bank decides, in a week") { end => is_right(end) }
+                stories.expect_always("and everybody can see it") { end => end.outcome is .Returned(stage) && end.state(STAGE.of("a1")) == .Some(stage) }
+                stories.expect_at_any_moment("until then it waits") { now => !(now.outcome is .Running) || now.state(STAGE.of("a1")) is .None | .Some(.Waits) }
+                stories.expect_always("they are told that it counts") { end => end.outcomes(Loan.decide_handler) == [.Returned(durable.Nothing {})] && end.promise(DECISION.of("a1")) == .Some(is_fine) }
+                stories.expect_sometimes("a week is over before") { end => end.outcome == .Returned(.Refused) && end.time() == 604_800_000 }
+                if is_fine { stories.expect_sometimes("it is paid out") { end => end.outcome == .Returned(.PaidOut) } }
+            }
+        }
+    }
+}
+
+test "whoever applies twice has one loan, and the bank decides once" {
+    provide { durable.Anything, Loan.Handlers } {
+        let start = durable.Start { failures: 0, beside: [Loan.run_handler.of("a1").with(100_000), Loan.decide_handler.of("a1").with(true), Loan.decide_handler.of("a1").with(false)] }
+        let stories = durable.explore(Loan.run_handler.of("a1"), 100_000, start)
+        stories.expect_always("one loan, at most") { end => end.asked(pay_out_action).len() <= 1 }
+        stories.expect_always("one of the two is refused") { end => refused(end.outcomes(Loan.run_handler)) == 1 }
+        stories.expect_always("and one of the decisions") { end => refused(end.outcomes(Loan.decide_handler)) == 1 }
+    }
+}
+
+test "anybody can ask how it is while it runs" {
+    provide { durable.Anything, Loan.Handlers } {
+        let start = durable.Start { failures: 0, beside: [Loan.run_handler.of("a1").with(100_000)] }
+        let stories = durable.explore(Loan.stage_handler.of("a1"), durable.Nothing {}, start)
+        stories.expect_sometimes("it waits") { end => end.outcome == .Returned(.Some(.Waits)) }
+        stories.expect_sometimes("nobody has applied yet") { end => end.outcome == .Returned(.None) }
+    }
+}
+
+priv fn refused<Out>(outcomes: Vec<durable.Outcome<Out>>) -> u64 {
+    let found: u64 = 0
+    for one in outcomes { if one is .Failed(why) && why.code == 409 { found += 1 } }
+    found
+}
+
+// Try it: wait without an end, with `.wait()?` instead of `.wait_for(A_WEEK)? ?? false`. The first test never sees the week
+// go by. Then make `run` a `durable.Exclusive`, as for an object: a promise takes a workflow.
