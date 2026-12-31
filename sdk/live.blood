@@ -32,6 +32,7 @@ pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.s
     let session: std.sync.Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
     fn open(move opened: Session) { std.sync.Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
     fn close() -> Option<Session> { std.sync.Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
+    fn may_give(_slot: Slot, _examples: () -> Vec<str>) {}
     fn is_awakeable(id: str) -> bool { is_awakeable_id(id) }
     fn issue(command: Command) -> Issued fails { Stop } {
         std.sync.Shared.with_mutex<Option<Session>, Result<Issued, Stop>>(session, { mut at: Option<Session> =>

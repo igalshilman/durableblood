@@ -1,4 +1,4 @@
-/// Protocols, worlds that answer anything, and what laws don't notice.
+/// Protocols, a world that answers anything, and what laws don't notice.
 namespace durable;
 
 priv const TAKE_MONEY: Action<u64, bool> = Action { name: "pay" }
@@ -34,25 +34,23 @@ priv layer Desk.Handlers: Handlers needs { Journal } {
     }
 }
 
-priv layer Desk.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(TAKE_MONEY); call.any(GIVE_BACK); call.any(WRITE_DOWN) } }
-
-@derive(Copy, Eq, Show)
+@derive(States, Copy)
 priv enum Sale { Open, Paying, Paid, Done }
 
 priv fn sale() -> Protocol<Sale> {
-    durable.protocol<Sale>(.Open)
+    durable.protocol<Sale>()
         .on(.Open, TAKE_MONEY.asked(), .Paying)
-        .on(.Paying, TAKE_MONEY.gave(.Some(false)), .Open)
-        .on(.Paying, TAKE_MONEY.gave(.Some(true)), .Paid)
+        .on(.Paying, TAKE_MONEY.gave().with(false), .Open)
+        .on(.Paying, TAKE_MONEY.gave().with(true), .Paid)
         .on(.Paying, GIVE_BACK.asked(), .Open)
         .on(.Paid, PACK.of("a").gave(), .Done)
-        .may_return(.Done)
-        .may_fail(.Open)
+        .may_return([.Done])
+        .may_fail([.Open])
 }
 
-priv const FAILING: Bounds = Bounds { lost_answers: 0 }
+priv const FAILING: Start = Start { lost_answers: 0 }
 
-priv fn sold(how: str) -> Stories<Nothing> { provide { Journal.Model, Desk.Handlers, Desk.World } { explore(SELL, how, Start { bounds: FAILING }) } }
+priv fn sold(how: str) -> Stories<Nothing> { provide { Anything, Desk.Handlers } { explore(SELL, how, FAILING) } }
 
 test "a protocol is followed, and all of it is used" {
     assert sold("").deviation(SELL, sale()) == .None
@@ -63,52 +61,52 @@ test "a protocol is followed, and all of it is used" {
 test "what isn't in the protocol is told, with the way there" {
     assert sold("keeps the money").deviation(SELL, sale()) == .Broken("  handler: pay(5)\n  world: pay fails for good\n  => the handler fails, and that must not be when it is `Sale.Paying`")
     // Of several, the shortest. And who hangs follows no protocol.
-    assert sold("").deviation(SELL, durable.protocol<Sale>(.Open).on(.Open, TAKE_MONEY.asked(), .Paying)) == .Broken("  handler: pay(5)\n  world: pay gives false\n  => the handler fails, and that must not be when it is `Sale.Paying`")
-    let .Broken(hangs) = stories_of("waits for nobody").deviation(SHOP, durable.protocol<Sale>(.Open)) else { assert false; return }
+    assert sold("").deviation(SELL, durable.protocol<Sale>().on(.Open, TAKE_MONEY.asked(), .Paying)) == .Broken("  handler: pay(5)\n  world: pay gives false\n  => the handler fails, and that must not be when it is `Sale.Paying`")
+    let .Broken(hangs) = stories_of("waits for nobody").deviation(SHOP, durable.protocol<Sale>()) else { assert false; return }
     assert hangs.ends_with("STUCK: waits for what never comes")
     // A rule somewhere else is no reason to refuse what the world does.
     assert sold("").deviation(SELL, sale().on(.Done, TAKE_MONEY.failed(), .Done)) == .Unused(["pay fails when it is `Sale.Done`"])
     let .Broken(noted) = sold("notes it").deviation(SELL, sale().on(.Open, WRITE_DOWN.asked(), .Open)) else { assert false; return }
     assert noted.ends_with("  Shelf[a]/pack: returns 1\n  handler: note(1)\n  => note is asked for with 1, and that must not be when it is `Sale.Done`")
     // Neither may it return where that isn't said, nor hang, protocol or not.
-    let .Broken(ended) = sold("").deviation(SELL, durable.protocol<Sale>(.Open).may_fail(.Open)) else { assert false; return }
+    let .Broken(ended) = sold("").deviation(SELL, durable.protocol<Sale>().may_fail([.Open])) else { assert false; return }
     assert ended.ends_with("=> the handler returns null, and that must not be when it is `Sale.Open`")
 }
 
 test "a rule can ask for a value, on the way in and out" {
-    let paying = durable.protocol<Sale>(.Open).may_fail(.Open)
-        .on(.Open, TAKE_MONEY.asked(.Some(5)), .Paying)
-        .on(.Paying, TAKE_MONEY.gave(.Some(false)), .Open)
-        .on(.Paying, GIVE_BACK.asked(.Some(5)), .Open)
-        .on(.Paying, PACK.of("a").asked(.Some(1)), .Paid)
-    assert sold("").deviation(SELL, paying.on(.Paid, SELL.returned(.Some(Nothing {})), .Done)) == .None
-    let elsewhere = durable.protocol<Sale>(.Open).may_return(.Open).may_fail(.Open).on(.Open, PACK.of("b").asked(), .Paid)
+    let paying = durable.protocol<Sale>().may_fail([.Open])
+        .on(.Open, TAKE_MONEY.asked().with(5), .Paying)
+        .on(.Paying, TAKE_MONEY.gave().with(false), .Open)
+        .on(.Paying, GIVE_BACK.asked().with(5), .Open)
+        .on(.Paying, PACK.of("a").asked().with(1), .Paid)
+    assert sold("").deviation(SELL, paying.on(.Paid, SELL.returned().with(Nothing {}), .Done)) == .None
+    let elsewhere = durable.protocol<Sale>().may_return([.Open]).may_fail([.Open]).on(.Open, PACK.of("b").asked(), .Paid)
     let .Broken(why) = sold("").deviation(SELL, elsewhere) else { assert false; return }
     assert why.ends_with("=> Shelf/pack of a is asked for with 1, and that must not be when it is `Sale.Open`")
-    let other = durable.protocol<Sale>(.Open).on(.Open, TAKE_MONEY.asked(.Some(6)), .Paying)
+    let other = durable.protocol<Sale>().on(.Open, TAKE_MONEY.asked().with(6), .Paying)
     assert sold("").deviation(SELL, other) == .Broken("  handler: pay(5)\n  => pay is asked for with 5, and that must not be when it is `Sale.Open`")
     provide { Journal.Model, Waiter.Handlers, Waiter.World } {
-        let stories: Stories<Option<bool>> = explore(WAITER, true, Start { bounds: SMOOTH })
-        let waiting = durable.protocol<Sale>(.Open).may_return(.Done)
-            .on(.Open, WHO.of("x").gave(.Some(false)), .Done)
+        let stories: Stories<Option<bool>> = explore(WAITER, true, SMOOTH)
+        let waiting = durable.protocol<Sale>().may_return([.Done])
+            .on(.Open, WHO.of("x").gave().with(false), .Done)
             .on(.Open, durable.passed(1_000), .Paid)
-            .on(.Paid, WAITER.returned(.Some(.None)), .Paid)
+            .on(.Paid, WAITER.returned().with(.None), .Paid)
             .on(.Open, OK.gave(), .Done)
         assert stories.deviation(WAITER, waiting) == .None
-        assert stories.deviation(WAITER, durable.protocol<Sale>(.Open).may_return(.Open).on(.Open, durable.passed(1_001), .Paid)) == .Unused(["a timer gives 1001 ms when it is `Sale.Open`"])
+        assert stories.deviation(WAITER, durable.protocol<Sale>().may_return([.Open]).on(.Open, durable.passed(1_001), .Paid)) == .Unused(["a timer gives 1001 ms when it is `Sale.Open`"])
         stories.expect_always("the answer is what somebody said") { end => end.outcome == .Returned(.None) || end.answers(OK).len() == 1 && end.outcome == .Returned(.Some(end.answers(OK)[0])) }
         stories.expect_sometimes("yes") { end => end.answers(OK) == [true] }
     }
 }
 
 test "every invocation follows the protocol by itself" {
-    provide { Journal.Model, Desk.Handlers, Desk.World } {
-        let two: Stories<Nothing> = explore(SELL, "", Start { beside: [SELL.with("")], bounds: Bounds { lost_answers: 0, failures: 0 } })
-        let protocol = durable.protocol<Sale>(.Open)
+    provide { Anything, Desk.Handlers } {
+        let two: Stories<Nothing> = explore(SELL, "", Start { beside: [SELL.with("")], lost_answers: 0, failures: 0 })
+        let protocol = durable.protocol<Sale>()
             .on(.Open, TAKE_MONEY.asked(), .Paying)
-            .on(.Paying, TAKE_MONEY.gave(.Some(true)), .Paid)
-            .may_return(.Paid)
-            .may_fail(.Paying)
+            .on(.Paying, TAKE_MONEY.gave().with(true), .Paid)
+            .may_return([.Paid])
+            .may_fail([.Paying])
         assert two.deviation(SELL, protocol) == .None
     }
 }
@@ -142,10 +140,10 @@ priv layer Waiter.Handlers: Handlers needs { Journal } {
     }
 }
 
-priv layer Waiter.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(ASK_SOMEBODY); call.any_answer(OK); call.any_call(WHO.of("x")) } }
+priv layer Waiter.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any_call(WHO.of("x")) } }
 
 /// Answers for one object, and nobody else does.
-priv layer Other.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(ASK_SOMEBODY); call.on_call(WHO.of("y")) { _ => false } } }
+priv layer Other.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on_call(WHO.of("y")) { _ => false } } }
 
 priv const RACE: Handler<bool, u64> = Handler { service: "Race", name: "run" }
 priv layer Race.Handlers: Handlers needs { Journal } {
@@ -159,10 +157,9 @@ priv layer Race.Handlers: Handlers needs { Journal } {
         }?
     }
 }
-priv layer Nobody: Actions { fn perform(mut _call: Performing) fails { Trouble } {} }
 
 test "the first to come wins, or the first in the list when all came before" {
-    provide { Journal.Model, Race.Handlers, Nobody } {
+    provide { Anything, Race.Handlers } {
         let at_once: Stories<u64> = explore(RACE, false, Start {})
         at_once.expect_always("the early one") { end => end.outcome == .Returned(1) }
         let later: Stories<u64> = explore(RACE, true, Start {})
@@ -189,17 +186,17 @@ priv layer Late.Handlers: Handlers needs { Journal } {
 test "what comes early is there when it is waited for" {
     provide { Journal.Model, Late.Handlers, Waiter.World } {
         for lists_answer_first in [true, false] {
-            let stories: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: Bounds { early: 2, ..SMOOTH } })
+            let stories: Stories<str> = explore(LATE, lists_answer_first, Start { early: 2, ..SMOOTH })
             // Both are there before it asks for either.
             stories.expect_always("an answer in time") { end => end.time() > 0 || end.outcome == .Returned("answered") }
             let wins: str = if lists_answer_first { "answered" } else { "too late" }
             stories.expect_sometimes("both are there") { end => end.time() == 5 && end.answers(OK).len() == 1 && end.outcome == .Returned(wins.clone()) }
             let has_late_answer: bool = stories.endings.any { end => end.time() == 5 && end.outcome == .Returned("answered") }
             assert has_late_answer == lists_answer_first
-            let once: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: Bounds { early: 1, ..SMOOTH } })
+            let once: Stories<str> = explore(LATE, lists_answer_first, Start { early: 1, ..SMOOTH })
             once.expect_always("one of them early isn't both") { end => end.time() == 0 || end.answers(OK).is_empty() }
             // Nothing else shows it.
-            let punctual: Stories<str> = explore(LATE, lists_answer_first, Start { bounds: SMOOTH })
+            let punctual: Stories<str> = explore(LATE, lists_answer_first, SMOOTH)
             punctual.expect_always("one of them is there") { end => (end.time() == 5) == (end.outcome == .Returned("too late")) }
         }
     }
@@ -214,19 +211,42 @@ test "an empty body is nothing, and no number" {
 
 test "an answer for one object is for that one" {
     provide { Journal.Model, Waiter.Handlers, Other.World } {
-        let stories: Stories<Option<bool>> = explore(WAITER, true, Start { bounds: SMOOTH })
+        let stories: Stories<Option<bool>> = explore(WAITER, true, SMOOTH)
         assert (stories.counterexample({ _ => true }) ?? "").contains("WRONG: needs an answer to Who[x]/knows")
     }
 }
 
 test "whoever knows the id of an awakeable may complete it with anything" {
     provide { Journal.Model, Waiter.Handlers, Waiter.World } {
-        let known: Stories<Option<bool>> = explore(WAITER, true, Start { bounds: Bounds { lost_answers: 0, failures: 0 } })
+        let known: Stories<Option<bool>> = explore(WAITER, true, Start { lost_answers: 0, failures: 0 })
         for answer in [Option.Some(true), .Some(false), .None] { known.expect_sometimes("$answer") { end => end.outcome == .Returned(answer) } }
         assert known.endings.len() == 4
-        let unknown: Stories<Option<bool>> = explore(WAITER, false, Start { bounds: Bounds { lost_answers: 0, failures: 0 } })
+        let unknown: Stories<Option<bool>> = explore(WAITER, false, Start { lost_answers: 0, failures: 0 })
         unknown.expect_always("nobody answers") { end => end.outcome == .Returned(.None) }
     }
+}
+
+/// Nobody has anything to say to that.
+priv layer Silent.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.never(OK); call.any_call(WHO.of("x")) } }
+
+test "nobody completes what the world says is never answered" {
+    provide { Journal.Model, Waiter.Handlers, Silent.World } {
+        let stories: Stories<Option<bool>> = explore(WAITER, true, SMOOTH)
+        stories.expect_always("nobody answers") { end => end.outcome == .Returned(.None) && end.answers(OK).is_empty() }
+    }
+}
+
+test "an id is known just when all of it is there" {
+    for text in ["awakeable ok inv/1", "{\"id\":\"awakeable ok inv/1\"}", "to awakeable ok inv/12, or awakeable ok inv/1."] { assert has_id(text, "awakeable ok inv/1") }
+    for text in ["", "awakeable ok inv/12", "awakeable ok inv/1/3", "awakeable no inv/1"] { assert !has_id(text, "awakeable ok inv/1") }
+}
+
+@derive(Value)
+priv struct Gift { priv to: str, priv is_gift: bool }
+
+test "a value is written, compared and shown, and has examples" {
+    assert examples<Gift>() == [Gift { to: "b", is_gift: false }, Gift { to: "b", is_gift: true }]
+    assert std.json.encode(Gift { to: "ann", is_gift: true }) == "{\"to\":\"ann\",\"is_gift\":true}" && "${Gift { to: "ann", is_gift: true }}".contains("ann")
 }
 
 test "a handler leaves out its own steps only" {
@@ -239,15 +259,15 @@ test "a handler leaves out its own steps only" {
 
 test "a deadline that no law would miss is told" {
     provide { Journal.Model, Waiter.Handlers, Waiter.World } {
-        let start = Start { bounds: SMOOTH }
+        let start: Start = SMOOTH
         assert unnoticed_omissions(WAITER, true, start, { mut stories => stories.expect_sometimes("no") { end => end.outcome == .Returned(.Some(false)) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
         assert !unnoticed_omissions(WAITER, true, start, { mut stories => stories.expect_sometimes("too late") { end => end.outcome == .Returned(.None) && end.time() == 1_000 } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
     }
 }
 
 test "a step that no law would miss is told" {
-    provide { Journal.Model, Desk.Handlers, Desk.World } {
-        let start = Start { bounds: FAILING }
+    provide { Anything, Desk.Handlers } {
+        let start: Start = FAILING
         let all: Vec<str> = unnoticed_omissions(SELL, "notes it", start, { mut stories => stories.expect_always("fine") { _ => true } })
         assert std.text.join(all, "\n") == std.text.join(["Desk/sell leaves out: pay", "Desk/sell leaves out: unpay", "Desk/sell leaves out: call Shelf/pack", "Desk/sell leaves out: note", "Shelf/pack leaves out: set packed"], "\n")
         assert unnoticed_omissions(SELL, "notes it", start, { mut stories =>

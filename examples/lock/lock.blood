@@ -31,13 +31,13 @@ pub fn Lock.release(who: str) needs { durable.Journal } fails { durable.Stop } {
 @derive(durable.Service)
 pub fn Job.run(name: str) needs { durable.Journal } fails { durable.Stop } {
     let mine: durable.Ticket<durable.Nothing> = YOURS.create()?
-    Lock.acquire.send("printer", mine.id)?
     let ended = try work(name, mine)
-    Lock.release.send("printer", mine.id)?
+    Lock.release.until_done("printer", mine.id)?
     ended?
 }
 
 priv fn work(name: str, mine: durable.Ticket<durable.Nothing>) needs { durable.Journal } fails { durable.Stop } {
+    Lock.acquire.call("printer", mine.id)?
     let _ = durable.first([mine.future.slot()])?
     let began = try begin.run(name)
     finish.run(name)?

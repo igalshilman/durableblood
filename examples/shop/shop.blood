@@ -1,10 +1,10 @@
 /// A shop: stock that never goes negative, and orders that are paid and shipped or neither.
 namespace shop;
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Order { pub id: str, pub item: str, pub cents: u64 }
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Question { pub order: Order, pub approval: str }
 
 pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
@@ -25,7 +25,7 @@ pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { dura
         durable.Stop.Failed(why) => {
             // It may be paid all the same: when this is a cancellation, for one.
             refund.run(order.id)?
-            Stock.add.send(order.item, 1)?
+            let _ = Stock.add.until_done(order.item, 1)?
             fail .Failed(why.clone())
         },
         _ => ?,

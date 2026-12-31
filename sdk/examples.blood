@@ -38,35 +38,19 @@ priv fn worth_trying(width: u64) -> Vec<u64> {
     if width < std.draw.MAX_VEC_LEN + 1 { [c for c in 0..width] } else if width == std.draw.MAX_VEC_LEN + 1 { [0, 1] } else { [1] }
 }
 
-/// Any small value of its type may come, one time this and the next time that: whatever the handler
-/// does then has to be right. For all actions whose answer has nothing to do with the input.
-pub fn Performing.any<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, action: Action<In, Out>) {
-    call.on_any(action) { _ => examples<Out>() }
-}
+priv fn json_examples<T: std.Json + std.Draw>() -> Vec<str> { examples<T>().map { value => std.json.encode(value) } }
 
-/// The same for a handler that isn't to run in the test.
+/// For a handler that isn't to run in the test: any small value of its type may come back.
 pub fn Performing.any_call<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, handler: Handler<In, Out>) {
     if !handler.key.is_empty() && handler.key != call.key { return }
     call.on_any(Action<In, Out> { name: "${handler.service}/${handler.name}" }) { _ => examples<Out>() }
 }
 
-/// Whoever gets to know the id of the awakeable, by an action, may complete it with any small value.
-pub fn Performing.any_answer<T: std.Json + std.Draw>(mut call: Performing, awakeable: Awakeable<T>) {
-    if call.only_asks { return }
-    let start: str = "awakeable ${awakeable.name} "
-    let parts: Vec<str> = std.text.split(call.input, start)
-    for i in 1..parts.len() {
-        let id: str = "$start${id_at_start(parts[i])}"
-        call.completed.push(Completed { id, results: examples<T>().map { value => .Ok(std.json.encode(value)) } })
-    }
-}
+/// Nobody ever completes the awakeable. Otherwise, whoever gets to know its id, by an action, does so with any small
+/// value of its type, sooner or later.
+pub fn Performing.never<T>(mut call: Performing, awakeable: Awakeable<T>) { call.never.push(awakeable.name.clone()) }
 
-/// The id of an entry, `inv/3/0`, whatever text it is in.
-priv fn id_at_start(text: str) -> str {
-    let bytes: Vec<u8> = std.bytes.of_str(text)
-    for i in 0..bytes.len() {
-        let c: u8 = bytes[i]
-        if !std.text.is_ascii_alnum(c) && c != 47 { return text[0..i].clone() }
-    }
-    text.clone()
-}
+/// What an action, a handler or a person takes or gives: `@derive(durable.Value)` on a struct or an enum. It is written
+/// as JSON, compared and shown, and a test can think of examples.
+@deriver(expand_derives: [std.Json, std.Draw, std.Eq, std.Show])
+pub trait Value {}

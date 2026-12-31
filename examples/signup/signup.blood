@@ -1,7 +1,7 @@
 /// A new user has to click the link in a mail, is reminded, and forgotten after a while.
 namespace signup;
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Mail { pub to: str, pub text: str, pub link: str }
 
 /// Whoever serves the link resolves it.

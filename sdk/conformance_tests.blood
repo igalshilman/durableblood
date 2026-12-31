@@ -377,7 +377,7 @@ priv fn some_ops(mut t: std.Tape, most: u64) -> Vec<Op> {
     ops
 }
 
-priv const WITH_A_CANCELLATION: Start = Start { state: [KEPT.of("key").holding(7)], bounds: Bounds { cancellations: 1 } }
+priv const WITH_A_CANCELLATION: Start = Start { state: [KEPT.of("key").holding(7)], cancellations: 1 }
 
 test "every story goes the same way on the real state machine" {
     verify.property(.{ name: "retold", trials: 150 }) { mut t =>

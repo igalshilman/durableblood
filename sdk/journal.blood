@@ -12,6 +12,8 @@ pub service Journal {
     fn first(slots: Vec<Slot>) -> u64 fails { Stop };
     /// The result in the slot, once `first` told it is there; `.None` for none.
     fn take(slot: Slot) -> Option<str> fails { Stop };
+    /// What may come there, as JSON: a test takes it from this if it doesn't say more, and Restate has the real thing.
+    fn may_give(slot: Slot, examples: () -> Vec<str>);
     /// Whether it looks like the id of an awakeable: Restate can't store the completion of anything else.
     fn is_awakeable(id: str) -> bool;
     /// Who the handler runs for.

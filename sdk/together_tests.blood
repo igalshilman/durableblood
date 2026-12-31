@@ -18,6 +18,7 @@ priv layer Box.Handlers: Handlers needs { Journal } {
         call.on(MOVE) { to => move_to(to)? }?
         call.on(LOOK) { _ => HELD.get()? ?? 0 }?
         call.on(CARELESS) { n => PUT.of("a").call(LOOK.of("a").call(Nothing {})? + n)? }?
+        call.on(SURELY) { n => PUT.of("a").until_done(n)? }?
         call.on(PATIENT) { n => durable.sleep(n)?; n }?
         call.on(LATER) { n => PUT.of("a").send(1, n)?; PUT.of("a").send(2)?; durable.sleep(10)?; LOOK.of("a").call(Nothing {})? }?
     }
@@ -33,7 +34,7 @@ priv fn move_to(to: str) -> u64 needs { Journal } fails { Stop } {
 
 priv layer Scales: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(WEIGH) { n, _ => n } } }
 
-priv const SMOOTH: Bounds = Bounds { lost_answers: 0, failures: 0 }
+priv const SMOOTH: Start = Start { lost_answers: 0, failures: 0 }
 
 test "a called handler runs, and changes its own object" {
     provide { Journal.Model, Box.Handlers, Scales } {
@@ -46,10 +47,10 @@ test "a called handler runs, and changes its own object" {
 
 test "an object has one exclusive handler at a time, and may wait for itself" {
     provide { Journal.Model, Box.Handlers, Scales } {
-        let stuck: str = explore(MOVE.of("a"), "a", Start { bounds: SMOOTH }).counterexample({ _ => true }) ?? ""
+        let stuck: str = explore(MOVE.of("a"), "a", SMOOTH).counterexample({ _ => true }) ?? ""
         assert stuck.contains("handler: waits for call Box[a]/put(0)\n  Box[a]/put: waits until it is its turn with Box/a\n  => STUCK")
         // Each waits for the other's object.
-        let both: Stories<u64> = explore(MOVE.of("a"), "b", Start { beside: [MOVE.of("b").with("a")], bounds: SMOOTH })
+        let both: Stories<u64> = explore(MOVE.of("a"), "b", Start { beside: [MOVE.of("b").with("a")], ..SMOOTH })
         both.expect_sometimes("they are lucky") { end => end.outcome is .Returned(_) }
         assert (both.counterexample({ _ => true }) ?? "").contains("STUCK")
     }
@@ -57,7 +58,7 @@ test "an object has one exclusive handler at a time, and may wait for itself" {
 
 test "what two do at once can get lost" {
     provide { Journal.Model, Box.Handlers, Scales } {
-        let stories: Stories<u64> = explore(CARELESS, 1, Start { beside: [CARELESS.with(2)], bounds: SMOOTH })
+        let stories: Stories<u64> = explore(CARELESS, 1, Start { beside: [CARELESS.with(2)], ..SMOOTH })
         stories.expect_sometimes("one after the other") { end => end.state(HELD.of("a")) == .Some(3) }
         stories.expect_sometimes("the second is lost") { end => end.state(HELD.of("a")) == .Some(1) }
         stories.expect_sometimes("the first is lost") { end => end.state(HELD.of("a")) == .Some(2) }
@@ -68,7 +69,7 @@ test "what two do at once can get lost" {
 
 test "a cancellation is passed on, and what was done all the same is told" {
     provide { Journal.Model, Box.Handlers, Scales } {
-        let stories: Stories<u64> = explore(CARELESS, 1, Start { bounds: Bounds { cancellations: 1, lost_answers: 0, failures: 0 } })
+        let stories: Stories<u64> = explore(CARELESS, 1, Start { cancellations: 1, lost_answers: 0, failures: 0 })
         stories.expect_always("known") { end => (end.outcome == .Returned(1)) == (end.state(HELD.of("a")) == .Some(1)) }
         stories.expect_sometimes("cancelled") { end => end.outcome == .Failed(CANCELLED) && end.outcomes(PUT) == [.Failed(CANCELLED)] }
         stories.expect_sometimes("before it began") { end => end.outcomes(PUT) == [.Failed(CANCELLED)] && end.performed(WEIGH).is_empty() }
@@ -77,12 +78,46 @@ test "a cancellation is passed on, and what was done all the same is told" {
 
 test "what is sent for later comes later" {
     provide { Journal.Model, Box.Handlers, Scales } {
-        let soon: Stories<u64> = explore(LATER, 5, Start { bounds: SMOOTH })
+        let soon: Stories<u64> = explore(LATER, 5, SMOOTH)
         soon.expect_sometimes("in order") { end => end.outcome == .Returned(1) }
         soon.expect_sometimes("slowly") { end => end.outcome == .Returned(2) }
         soon.expect_always("both arrive") { end => end.outcomes(PUT.of("a")).len() == 2 }
-        let late: Stories<u64> = explore(LATER, 60, Start { bounds: SMOOTH })
+        let late: Stories<u64> = explore(LATER, 60, SMOOTH)
         late.expect_always("not before the shorter one") { end => end.state(HELD.of("a")) == .Some(1) }
+    }
+}
+
+test "what is cancelled before it starts never does, and only who waits for it hears of that" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let sent: Stories<u64> = explore(LATER, 5, Start { dropped: 1, ..SMOOTH })
+        for left in [1u64, 2] { sent.expect_sometimes("only $left arrives") { end => end.performed(WEIGH) == [left] && end.outcome is .Returned(_) } }
+        sent.expect_always("not both are gone") { end => !end.performed(WEIGH).is_empty() }
+        let called: Stories<u64> = explore(MOVE.of("a"), "b", Start { state: [HELD.of("a").holding(5)], dropped: 1, ..SMOOTH })
+        called.expect_sometimes("who waits hears of it") { end => end.outcome == .Failed(CANCELLED) && end.performed(WEIGH).is_empty() }
+        called.expect_always("nobody cancelled what ran") { end => !end.was_cancelled() }
+        // Nobody asked for it by a handler: then it is as if nobody had called.
+        let alone: Stories<u64> = explore(PUT.of("a"), 1, Start { dropped: 1, ..SMOOTH })
+        alone.expect_always("it runs") { end => end.outcome == .Returned(1) }
+        // It isn't its fault that it never ran.
+        let ran = durable.protocol<Weighing>().on(.Before, WEIGH.asked(), .After).may_return([.After])
+        assert called.deviation(PUT, ran) == .None
+    }
+}
+
+@derive(States, Copy)
+priv enum Weighing { Before, After }
+
+/// Calls until it has worked.
+priv const SURELY: Handler<u64, u64> = Handler { service: "Surely", name: "put" }
+
+test "what has to be done is asked for again when it was cancelled, and not when it failed" {
+    provide { Journal.Model, Box.Handlers, Scales } {
+        let stories: Stories<u64> = explore(SURELY, 1, Start { dropped: 2, cancellations: 1, ..SMOOTH })
+        stories.expect_always("it is done once") { end => end.state(HELD.of("a")) == .Some(1) && end.outcome == .Returned(1) }
+        stories.expect_sometimes("the fourth time") { end => end.called(PUT) == [1, 1, 1, 1] }
+        let failing: Stories<u64> = explore(SURELY, 1, Start { lost_answers: 0 })
+        failing.expect_always("what fails is told") { end => end.called(PUT) == [1] }
+        failing.expect_sometimes("it fails") { end => end.outcome is .Failed(_) }
     }
 }
 

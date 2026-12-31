@@ -41,13 +41,14 @@ pub struct Ticket<T> { pub id: str, pub future: Future<T> }
 
 // --- Actions and calls
 
-pub fn Action.run<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+pub fn Action.run<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
     action.start(input)?.wait()?
 }
 
 /// Starts an action without waiting for it, to do several at once. It has to be waited for.
-pub fn Action.start<In: std.Json, Out: std.Json>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
+pub fn Action.start<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
     let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry })?
+    Journal.may_give(issued.slot, { => json_examples<Out>() })
     Future<Out> { slot: issued.slot }
 }
 
@@ -60,6 +61,19 @@ pub fn Handler.of<In, Out>(handler: Handler<In, Out>, key: str) -> Handler<In, O
 /// tells what became of it.
 pub fn Handler.call<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
     handler.start(input)?.wait()?
+}
+
+/// Calls it, and once more when that was cancelled: for what has to happen, such as undoing something. Everything
+/// else it fails with is passed on. A handler that was cancelled halfway has to have undone its part.
+pub fn Handler.until_done<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+    loop {
+        let came = try handler.call(input)
+        match move came {
+            .Ok(output) => return output,
+            .Err(.Failed(why)) => if why != CANCELLED { fail .Failed(why.clone()) },
+            .Err(.Interrupted) => fail .Interrupted,
+        }
+    }
 }
 
 pub fn Handler.start<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
@@ -94,8 +108,9 @@ pub fn State.clear<T>(state: State<T>) needs { Journal } fails { Stop } {
 
 // --- Awakeables
 
-pub fn Awakeable.create<T>(awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
+pub fn Awakeable.create<T: std.Json + std.Draw>(awakeable: Awakeable<T>) -> Ticket<T> needs { Journal } fails { Stop } {
     let issued: Issued = Journal.issue(.Awakeable { name: awakeable.name.clone() })?
+    Journal.may_give(issued.slot, { => json_examples<T>() })
     Ticket<T> { id: issued.id.clone(), future: Future<T> { slot: issued.slot } }
 }
 

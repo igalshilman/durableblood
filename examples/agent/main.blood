@@ -1,4 +1,4 @@
-/// The agent with a model that only repeats: put a call of a real one here.
+/// The agent with a model that repeats what it hears, or deletes something: put a call of a real one here.
 namespace agent;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
@@ -6,7 +6,11 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 @derive(durable.Act)
-pub fn ask_model(history: Vec<Message>, @durable.Act(at_most: 5) _once: str) -> Reply { Reply { text: "You said: ${history[history.len() - 1].text}", uses: [] } }
+pub fn ask_model(history: Vec<Message>, @durable.Act(at_most: 5) _once: str) -> Reply {
+    let last: Message = history[history.len() - 1]
+    if last.role == .User && last.text.starts_with("delete ") { return Reply { text: "I can do that", uses: [Use { tool: "delete", input: last.text[7..].clone() }] } }
+    Reply { text: "You said: ${last.text}", uses: [] }
+}
 
 @derive(durable.Act)
 pub fn use_tool(what: Use, @durable.Act(at_most: 3) _once: str) -> str fails { durable.Trouble } { fail .ForGood(durable.Failure { message: "there is no tool ${what.tool}" }) }

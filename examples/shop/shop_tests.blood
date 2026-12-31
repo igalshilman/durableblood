@@ -1,54 +1,46 @@
 /// What has to hold however things go: whatever is late, lost, tried again or fails.
 namespace shop;
 
-/// The payment can be traced to the order. Whatever else the world says may be anything. The stock isn't
-/// here: its handlers run too.
+/// The payment can be traced to the order. Whatever else comes may be anything.
 priv layer World: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.on(charge_action) { order, _ => "payment-${order.id}" }
-        call.any(refund_action)
-        call.any(ask_action)
-        call.any_answer(APPROVAL)
-    }
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.on(charge_action) { order, _ => "payment-${order.id}" } }
 }
 
 priv bundle Test = { durable.Journal.Model, Shop.Handlers, World }
 
 /// The money of one order.
-@derive(Copy, Eq, Show)
+@derive(durable.States, Copy)
 priv enum Money { Untouched, Asked, Paid, Back }
 
 priv fn money(order: Order) -> durable.Protocol<Money> {
-    durable.protocol<Money>(.Untouched)
-        .on(.Untouched, charge_action.asked(.Some(order.clone())), .Asked)
+    durable.protocol<Money>()
+        .on(.Untouched, charge_action.asked().with(order), .Asked)
         .on(.Asked, charge_action.gave(), .Paid)
         // Whatever became of the charge: when it is cancelled, nobody knows.
-        .on(.Asked, refund_action.asked(.Some(order.id.clone())), .Back)
-        .on(.Paid, Shop.checkout_handler.returned(.Some("payment-${order.id}")), .Paid)
-        .may_fail(.Untouched)
-        .may_fail(.Back)
+        .on(.Asked, refund_action.asked().with(order.id), .Back)
+        .on(.Paid, Shop.checkout_handler.returned().with("payment-${order.id}"), .Paid)
+        .may_fail([.Untouched, .Back])
 }
 
 /// Whether an order may be charged.
-@derive(Copy, Eq, Show)
+@derive(durable.States, Copy)
 priv enum Order.Approval { Needed, Asked, Given }
 
 priv fn approval() -> durable.Protocol<Order.Approval> {
-    durable.protocol<Order.Approval>(.Needed)
+    durable.protocol<Order.Approval>()
         .on(.Needed, ask_action.asked(), .Asked)
-        .on(.Asked, APPROVAL.gave(.Some(true)), .Given)
+        .on(.Asked, APPROVAL.gave().with(true), .Given)
         .on(.Given, charge_action.asked(), .Given)
-        .may_return(.Given)
-        .may_fail(.Asked)
-        .may_fail(.Given)
+        .may_return([.Given])
+        .may_fail([.Asked, .Given])
 }
 
 priv const BOOKS: durable.Kept<u64> = COUNT.of("book")
 
 priv fn book(id: str, cents: u64) -> Order { Order { id: id.clone(), item: "book", cents } }
 
-/// With one book left, and somebody may cancel.
-priv fn one_book(beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [BOOKS.holding(1)], beside: beside.clone(), bounds: durable.Bounds { cancellations: 1 } } }
+/// With one book left, and somebody may cancel, also what was only sent.
+priv fn one_book(beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [BOOKS.holding(1)], beside: beside.clone(), cancellations: 1, dropped: 1 } }
 
 priv fn sold(end: durable.Ending<str>) -> u64 { end.outcomes(Shop.checkout_handler).filter({ outcome => outcome is .Returned(_) }).len() }
 
@@ -93,7 +85,7 @@ test "two want the last book" {
 
 test "what is sold out costs nothing" {
     provide { Test } {
-        let stories = durable.explore(Shop.checkout_handler, book("1", 1_500), durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+        let stories = durable.explore(Shop.checkout_handler, book("1", 1_500), durable.Start { cancellations: 1 })
         stories.expect_always("nobody pays") { end => end.outcome is .Failed(_) && end.performed(charge_action).is_empty() }
     }
 }

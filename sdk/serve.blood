@@ -53,6 +53,8 @@ pub struct Performing {
     /// In a test, what it may have been as well.
     priv others: Vec<str> = [],
     priv completed: Vec<Completed> = [],
+    /// The awakeables that nobody completes, by their names.
+    priv never: Vec<str> = [],
 }
 
 /// `perform` gets the input, and a key that is the same whenever this very action is tried again. An

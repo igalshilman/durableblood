@@ -1,16 +1,16 @@
 /// An agent: a model that uses tools until it has an answer. A person approves what does harm.
 namespace agent;
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(durable.Value, Copy)
 pub enum Role { User, Model, Tool }
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Message { pub role: Role, pub text: str }
 
 pub const HISTORY: durable.State<Vec<Message>> = durable.State { service: "Chat", name: "history" }
 
-@derive(std.Json, std.Draw, Eq, Show)
+@derive(durable.Value)
 pub struct Use { pub tool: str, pub input: str }
-@derive(std.Json, std.Draw, Eq, Show)
+@derive(durable.Value)
 pub struct Reply {
     pub text: str,
     /// To go on with their results. With none, the text is the answer.
@@ -18,7 +18,7 @@ pub struct Reply {
 }
 
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Question { pub what: Use, pub approval: str }
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
 

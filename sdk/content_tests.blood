@@ -73,7 +73,7 @@ priv layer Twice.Handlers(is_served_twice: bool): Handlers needs { Journal } {
         if is_served_twice { call.on(ONE_AGAIN) { n => n } }
     }
 }
-priv layer Twice.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(FIRST); call.on(SECOND) { n, _ => n } } }
+priv layer Twice.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(FIRST) { n, _ => n }; call.on(SECOND) { n, _ => n } } }
 
 test "a name is for one" {
     provide { Journal.Model, Twice.Handlers(true), Twice.World } {
@@ -98,12 +98,11 @@ priv layer Office.Handlers: Handlers needs { Journal } {
         call.on(PRINT) { _ => Nothing {} }
     }
 }
-priv layer Office.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any(SEND) } }
 
 test "all that is said is looked at, but for what may be anything" {
-    provide { Journal.Model, Office.Handlers, Office.World } {
-        let bounds = Bounds { failures: 0, lost_answers: 0 }
-        let wrong: Vec<str> = unnoticed_slips(RUN, 5, Start { bounds }, { mut stories => stories.expect_always("fine") { _ => true } })
+    provide { Anything, Office.Handlers } {
+        let start = Start { failures: 0, lost_answers: 0 }
+        let wrong: Vec<str> = unnoticed_slips(RUN, 5, start, { mut stories => stories.expect_always("fine") { _ => true } })
         assert std.text.join(wrong, "\n") == std.text.join([
             "Office/run gets it wrong: Desk/stamp.of, Desk/stamp (such as \"something else\" instead of \"a\")",
             "Office/run gets it wrong: Office/print, Office/print.delay_ms (such as \"something else\" instead of \"page\")",
@@ -113,16 +112,16 @@ test "all that is said is looked at, but for what may be anything" {
             "Desk/stamp gets it wrong: count (such as 6 instead of 5)",
         ], "\n")
         let whatever: Vec<str> = ["send.items", "send.to", "Office/print", "returns", "Desk/stamp.of"]
-        assert unnoticed_slips(RUN, 5, Start { whatever: whatever.clone(), bounds }, { mut stories =>
+        assert unnoticed_slips(RUN, 5, Start { whatever: whatever.clone(), ..start.clone() }, { mut stories =>
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) }
         }) == ["Office/run gets it wrong: send.cents (such as 6 instead of 5)"]
         // A whole step, and not one that starts the same.
         assert Said { who: "", path: "send.to", json: "" }.is_part_of("send") && !Said { who: "", path: "sender", json: "" }.is_part_of("send")
-        assert explore(RUN, 5, Start { bounds }).unsaid(whatever).is_empty() && explore(RUN, 5, Start { bounds }).unsaid(["send.too", "send"]) == ["send.too"]
-        assert missed(RUN, 5, Start { whatever: ["send", "sand", "returns", "Office/print", "Desk/stamp"], bounds }, { mut stories =>
+        assert explore(RUN, 5, start).unsaid(whatever).is_empty() && explore(RUN, 5, start).unsaid(["send.too", "send"]) == ["send.too"]
+        assert missed(RUN, 5, Start { whatever: ["send", "sand", "returns", "Office/print", "Desk/stamp"], ..start.clone() }, { mut stories =>
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) && !end.performed(SEND).is_empty() }
         }) == ["no law would notice: Office/run leaves out: send Office/print", "`whatever` has sand, and nobody says that"]
-        durable.check(RUN, 5, Start { whatever: ["Office/print", "send.items", "send.to", "send.cents"], bounds }) { mut stories =>
+        durable.check(RUN, 5, Start { whatever: ["Office/print", "send.items", "send.to", "send.cents"], ..start.clone() }) { mut stories =>
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) && end.outcome == .Returned("done") }
             stories.expect_always("sent and printed") { end => end.gave(SEND) == [Nothing {}] && !end.called(PRINT).is_empty() }
         }
@@ -130,7 +129,7 @@ test "all that is said is looked at, but for what may be anything" {
 }
 
 test "a few stories don't tell what never happens" {
-    provide { Journal.Model, Office.Handlers, Office.World } {
+    provide { Anything, Office.Handlers } {
         let few: Stories<str> = every_story(RUN, 5, Start {}, .None, 1)
         assert few.is_partial && few.endings.len() == 1
         few.expect_sometimes("nobody knows") { _ => false }

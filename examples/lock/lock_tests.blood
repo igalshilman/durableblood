@@ -1,13 +1,6 @@
 namespace lock;
 
-priv layer World: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.any(begin_action)
-        call.any(finish_action)
-    }
-}
-
-priv bundle Test = { durable.Journal.Model, Lock.Handlers, World }
+priv bundle Test = { durable.Anything, Lock.Handlers }
 
 /// How many are at it.
 priv fn at_work(now: durable.Ending<durable.Nothing>) -> u64 {
@@ -18,55 +11,89 @@ priv fn at_work(now: durable.Ending<durable.Nothing>) -> u64 {
 }
 
 /// What a job does with the lock.
-@derive(Copy, Eq, Show)
-priv enum Lock.State { Away, InLine, Mine, AtWork, Finished }
+@derive(durable.States, Copy)
+priv enum Lock.State { Away, InLine, Mine, AtWork, Finished, Leaving }
 
 priv fn job_with_lock() -> durable.Protocol<Lock.State> {
-    durable.protocol<Lock.State>(.Away)
+    durable.protocol<Lock.State>()
         .on(.Away, Lock.acquire_handler.asked(), .InLine)
         .on(.InLine, YOURS.gave(), .Mine)
         .on(.Mine, begin_action.asked(), .AtWork)
         .on(.AtWork, finish_action.asked(), .Finished)
-        .on(.Finished, Lock.release_handler.asked(), .Away)
-        // Cancelled before its turn.
-        .on(.InLine, Lock.release_handler.asked(), .Away)
-        .may_return(.Away)
-        .may_fail(.Away)
+        .on(.Finished, Lock.release_handler.asked(), .Leaving)
+        // It gave up before its turn.
+        .on(.InLine, Lock.release_handler.asked(), .Leaving)
+        // As often as it takes.
+        .on(.Leaving, Lock.release_handler.asked(), .Leaving)
+        .on(.Leaving, Lock.release_handler.gave(), .Away)
+        .may_return([.Away])
+        .may_fail([.Away])
 }
+
+priv fn is_free<T>(end: durable.Ending<T>) -> bool { end.state(LINE.of("printer")).is_none() }
 
 test "whoever has the lock gives it back" {
     provide { Test } {
-        durable.check(Job.run_handler, "a", durable.Start { beside: [Job.run_handler.with("b")], bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+        durable.check(Job.run_handler, "a", durable.Start { beside: [Job.run_handler.with("b")], dropped: 1, lost_answers: 0, failures: 0 }) { mut stories =>
             stories.expect_follows(Job.run_handler, job_with_lock())
             stories.expect_at_any_moment("one at a time, and first in the line") { now => at_work(now) <= if (now.state(LINE.of("printer")) ?? []).is_empty() { 0 } else { 1 } }
             stories.expect_sometimes("each does its own job") { end => end.asked(begin_action) == ["a", "b"] && end.asked(finish_action) == ["a", "b"] }
-            stories.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
+            stories.expect_always("nobody has it in the end") { end => is_free(end) }
         }
     }
 }
 
-priv fn stories_of(others: Vec<str>, bounds: durable.Bounds) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Model } {
-    durable.explore(Job.run_handler, "a", durable.Start { beside: others.map { name => Job.run_handler.with(name) }, bounds })
+test "also when a job fails, or somebody cancels it" {
+    provide { Test } {
+        let stories = stories_of(["b"], durable.Start { cancellations: 1, lost_answers: 0 })
+        stories.expect_always("nobody has it in the end") { end => is_free(end) }
+        stories.expect_sometimes("it fails") { end => end.outcome is .Failed(why) && why != durable.CANCELLED }
+    }
+}
+
+/// Several that want it at once, and nothing else goes wrong.
+priv fn stories_of(others: Vec<str>, move start: durable.Start) -> durable.Stories<durable.Nothing> needs { durable.Handlers, durable.Actions, durable.Model } {
+    durable.explore(Job.run_handler, "a", durable.Start { beside: others.map { name => Job.run_handler.with(name) }, ..start })
 }
 
 test "who doesn't give the id of an awakeable blocks nobody" {
     provide { Test } {
         let stories: durable.Stories<durable.Nothing> = durable.explore(Lock.acquire_handler.of("printer"), "somebody", durable.Start { beside: [Job.run_handler.with("a")] })
         stories.expect_always("refused") { end => end.outcome is .Failed(why) && why.code == 400 }
-        stories.expect_always("the lock is free") { end => end.state(LINE.of("printer")).is_none() }
+        stories.expect_always("the lock is free") { end => is_free(end) }
         stories.expect_sometimes("the job is done") { end => end.outcomes(Job.run_handler) == [.Returned(durable.Nothing {})] }
     }
 }
 
 test "one at a time, and everyone gets a turn" {
     provide { Test } {
-        // It takes a third one to see who is next when somebody in the middle or at the end gives up.
-        let three = stories_of(["b", "c"], durable.Bounds { cancellations: 1, lost_answers: 0, failures: 0 })
+        let three = stories_of(["b", "c"], durable.Start { lost_answers: 0, failures: 0 })
         three.expect_at_any_moment("one at a time") { now => at_work(now) <= 1 }
         // Nobody waits forever either: `expect_always` sees to that by itself.
-        three.expect_always("nobody has it in the end") { end => end.state(LINE.of("printer")).is_none() }
-        three.expect_sometimes("all of them did it") { end => end.outcomes(Job.run_handler).all { outcome => outcome is .Returned(_) } }
-        let two = stories_of(["b"], durable.Bounds { cancellations: 1, failures: 0 })
+        three.expect_always("nobody has it in the end") { end => is_free(end) }
+        three.expect_always("all of them did it") { end => end.outcomes(Job.run_handler).all { outcome => outcome is .Returned(_) } }
+        let two = stories_of(["b"], durable.Start { cancellations: 1, failures: 0 })
         two.expect_sometimes("one gives up before its turn") { end => end.outcome == .Failed(durable.CANCELLED) && end.performed(begin_action) == ["b"] }
+    }
+}
+
+/// Three are in the line, and one of those that wait gives up. Tells who is next.
+@derive(durable.Service)
+priv fn Play.give_up(who: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let line: Vec<durable.Ticket<durable.Nothing>> = [YOURS.create()?, YOURS.create()?, YOURS.create()?]
+    for one in line { Lock.acquire.call("printer", one.id)? }
+    Lock.release.call("printer", line[who].id)?
+    Lock.release.call("printer", line[0].id)?
+    let next: u64 = 1 + durable.first([line[1].future.slot(), line[2].future.slot()])?
+    Lock.release.call("printer", line[next].id)?
+    next
+}
+
+test "who gives up is left out, and nobody else" {
+    provide { durable.Anything, Lock.Handlers, Play.give_up.Serves } {
+        for (who, next) in [(1u64, 2u64), (2, 1)] {
+            let stories: durable.Stories<u64> = durable.explore(Play.give_up_handler, who)
+            stories.expect_always("the other one is next") { end => end.outcome == .Returned(next) && is_free(end) }
+        }
     }
 }

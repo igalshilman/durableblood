@@ -95,7 +95,7 @@ priv fn Ending.asked_if<Out, In: std.Json, R>(ending: Ending<Out>, action: Actio
 }
 
 /// What the awakeables of the name were completed with. One the handler doesn't wait for is completed only with
-/// `early` in `Bounds`.
+/// `early` in `Start`.
 pub fn Ending.answers<Out, T: std.Json>(ending: Ending<Out>, awakeable: Awakeable<T>) -> Vec<T> {
     let found: Vec<T> = []
     for call in ending.story.calls {
@@ -164,7 +164,7 @@ pub fn Ending.state<Out, T: std.Json>(ending: Ending<Out>, kept: Kept<T>) -> Opt
     match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
 }
 
-/// Whether somebody cancelled one of the invocations.
+/// Whether somebody cancelled one of the invocations while it waited.
 pub fn Ending.was_cancelled<Out>(ending: Ending<Out>) -> bool { ending.story.spent.cancellations > 0 }
 
 /// How long after the start it is, in milliseconds. The clock starts at 0, and only goes on when a timer is over: but

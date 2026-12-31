@@ -23,7 +23,8 @@ priv fn Post.send(load: Load) -> u64 needs { Journal } fails { Stop } {
     let ringing: Future<Nothing> = Yard.ring.start()?
     let _ = ringing.wait()?
     Yard.ring.run()?
-    let _ = Depot.keep.call(load.to, grams)?
+    let _ = Depot.keep.until_done(load.to, grams)?
+    Depot.clear.until_done("bob")?
     Depot.keep.send(load.to, 1)?
     Depot.keep.send_later(load.to, 2, 500)?
     Depot.clear.call(load.to)?
@@ -109,7 +110,7 @@ test "whoever is there twice is told" {
 
 test "handlers call actions and each other through the functions" {
     provide { Journal.Model, Post.Handlers, Yard.Silent, Yard.Acts } {
-        let stories: Stories<u64> = explore(Post.send_handler, a_load(4), Start { bounds: SMOOTH })
+        let stories: Stories<u64> = explore(Post.send_handler, a_load(4), SMOOTH)
         stories.expect_always("the first one that is sent is cleared") { end => end.outcome == .Returned(0) || end.outcome == .Returned(2) }
         stories.expect_sometimes("the later one comes after it") { end => end.outcome == .Returned(2) }
         stories.expect_always("all of it") { end =>

@@ -64,6 +64,12 @@ MESSAGE = re.compile(r'^"(.*?)"(?:… \(len \d+\))? != ""$(?:\nfirst diff at .*$
 REACHED = re.compile(r"sdk/\w+\.blood:\d+: durable (ran|performed): (.*)")
 PASSED = re.compile(r"\s*$|\(\)$|query-v2|  rerun: |  pass cases=|sdk/\w+\.blood:\d+: ")
 
+def once(lines):
+    """With `--show-output` all of it is there twice."""
+    while lines and not lines[-1]: lines = lines[:-1]
+    half = len(lines) // 2
+    return lines[:half] if lines[:half] == lines[half + 1:] and not lines[half] else lines
+
 def told(said):
     """What matters in what `blood test` says: for each test that failed its name, and why."""
     test, failure, found = "", None, []
@@ -73,9 +79,9 @@ def told(said):
         elif FAILED.match(line):
             how, why = FAILED.match(line).groups()
             if how == "timeout": why += ". Make the input smaller, or check twice, with other bounds at 0"
-            failure = [f'\ntest "{test}"', why]
+            failure = [f'\ntest "{test}"'] + ([] if REACHED.match(why) else [why])
         elif line.startswith("  rerun: ") and failure:
-            why = ASSERTED.sub("", "\n".join(failure[1:]))
+            why = ASSERTED.sub("", "\n".join(once(failure[1:])))
             # The message comes last, and most of the time after the same with more to it.
             message = MESSAGE.search(why)
             why = MESSAGE.sub("", why).strip() or (message[1] if message else "")

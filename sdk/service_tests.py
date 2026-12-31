@@ -15,7 +15,16 @@ invoice.a thing that never is (depth 0, Direct) native
 
   rerun: blood test 'invoice.a thing that never is' --engine native
 invoice.it is paid (depth 0, Direct) native
-  fail cases=1: sdk/laws.blood:211: not always: it is paid
+  fail cases=1: sdk/explore.blood:148: durable ran: Invoice.pay, charge
+sdk/laws.blood:211: not always: it is paid
+sdk/laws.blood:212:   handler: charge(5)
+sdk/laws.blood:212:   => fails: no
+blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
+"not always: it is \\"paid"… (len 1631) != ""
+first diff at byte 0 (line 1, col 1)
+
+sdk/explore.blood:148: durable ran: Invoice.pay, charge
+sdk/laws.blood:211: not always: it is paid
 sdk/laws.blood:212:   handler: charge(5)
 sdk/laws.blood:212:   => fails: no
 blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)

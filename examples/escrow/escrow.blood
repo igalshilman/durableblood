@@ -3,7 +3,7 @@ namespace escrow;
 
 // --- What there is
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Order {
     pub id: str,
     pub buyer: str,
@@ -16,7 +16,7 @@ pub struct Order {
 }
 
 /// How an escrow ends: one of the texts below, and the id of the payout when it is `PAID_OUT`.
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Ended { pub status: str, pub payout: Option<str> = .None }
 
 pub const DECLINED: str = "declined"
@@ -27,28 +27,28 @@ pub const PAYOUT_FAILED: str = "refunded: payout failed"
 
 // --- Money. A no of the provider is an answer, not a failure.
 
-@derive(std.Json, std.Draw, Eq, Show)
+@derive(durable.Value)
 pub enum Capture { Captured { payment: str }, Declined }
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Transfer { pub order: Order, pub payment: str }
 
-@derive(std.Json, std.Draw, Eq, Show)
+@derive(durable.Value)
 pub enum Payout { Paid { payout: str }, AccountClosed }
 
 // --- People. Each is sent an id to answer with.
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Question { pub order: Order, pub answer_with: str }
 
 /// The goods are on their way.
 pub const SHIPPED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "shipped" }
 
-@derive(std.Json, std.Draw, Copy, Eq, Show)
+@derive(durable.Value, Copy)
 pub enum Verdict { Accept, Dispute }
 pub const VERDICT: durable.Awakeable<Verdict> = durable.Awakeable { name: "verdict" }
 
-@derive(std.Json, std.Draw, Copy, Eq, Show)
+@derive(durable.Value, Copy)
 pub enum Decision { Release, Refund }
 pub const DECISION: durable.Awakeable<Decision> = durable.Awakeable { name: "decision" }
 

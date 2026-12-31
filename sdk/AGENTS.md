@@ -21,7 +21,8 @@ Both are functions with a `@derive`, and the compiler makes the rest from their 
    `lock` (an object that others wait for), `agent` (a loop with a model, tools at once, a person who approves).
 2. **The signatures** of the actions and handlers, and the types, from the task. A body may `fail .ForGood(..)` for now.
 3. **The laws, before the handler**, from the task as well: a protocol for each thing that has a life of its own, such
-   as the money, and laws for what several do together. Let the world answer with `call.any(..)`.
+   as the money, and laws for what several do together. With `durable.Anything` all that comes from outside may be any
+   small value of its type; write a world of your own only for what has to fit the input.
 4. **The handlers.** Then `make try NAME=invoice`, again and again. It tells
    - the simplest story that breaks a law. Read it as a bug report, and decide which is wrong, the handler or the law.
      Never drop a law to get green;
@@ -63,26 +64,23 @@ pub fn refund(id: str, once: str) needs { http.Client } fails { durable.Trouble 
 pub bundle Invoice.Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts }
 
 // invoice_tests.blood: what has to hold
-priv layer World: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(charge_action); call.any(refund_action) }
-}
-priv bundle Test = { durable.Journal.Model, Invoice.Handlers, World }
+priv bundle Test = { durable.Anything, Invoice.Handlers }
 
-@derive(Copy, Eq, Show)
+@derive(durable.States, Copy)
 priv enum Money { Untouched, Asked, Paid, Back }
 
 priv fn money() -> durable.Protocol<Money> {
-    durable.protocol<Money>(.Untouched)
+    durable.protocol<Money>()
         .on(.Untouched, charge_action.asked(), .Asked)
         .on(.Asked, charge_action.gave(), .Paid)
         .on(.Asked, refund_action.asked(), .Back)
-        .may_return(.Paid)
-        .may_fail(.Back)
+        .may_return([.Paid])
+        .may_fail([.Back])
 }
 
 test "who pays has it, and who doesn't has the money" {
     provide { Test } {
-        durable.check(Invoice.pay_handler, order, durable.Start { bounds: durable.Bounds { cancellations: 1 } }) { mut stories =>
+        durable.check(Invoice.pay_handler, order, durable.Start { cancellations: 1 }) { mut stories =>
             stories.expect_follows(Invoice.pay_handler, money())
             stories.expect_always("it is this order") { end => end.asked(charge_action) == [order.clone()] && (end.asked(refund_action).is_empty() || end.asked(refund_action) == [order.id.clone()]) }
             stories.expect_always("and its payment") { end => if end.outcome is .Returned(id) { end.gave(charge_action) == [id.clone()] } else { true } }
@@ -101,6 +99,9 @@ test "who pays has it, and who doesn't has the money" {
 - **A cancellation comes once**, as `.Failed(why)` with `why == durable.CANCELLED`, from the next thing the handler waits
   for. Undo what was done, and end; waits after that work as ever. An `ActForever` and the state
   aren't interrupted. A call isn't either: the callee is cancelled, and its answer says what it did.
+- **A call or a `send` that is cancelled before it starts never does**, and after a `send` nobody hears of it. What has to
+  happen, such as giving back what was taken, is `Stock.add.until_done("book", 1)?`: it asks again when it was
+  cancelled. `dropped: 1` looks for this.
 - **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
 - **Two calls are two invocations**, also with the same input. For once per order, make it an `Exclusive` handler of
   an object with the order's id as key, that remembers in its state that it did.
@@ -149,6 +150,7 @@ Each takes one value or none, and gives one or none. An action has `once: str` a
 | From a handler | From an action | |
 | --- | --- | --- |
 | `Shop.checkout.call(x)?` | `charge.run(x)?` | does it, and waits for the result |
+| `Shop.checkout.until_done(x)?` | `ActForever` | the same, and again when that was cancelled: for undoing |
 | `Shop.checkout.start(x)?` | `charge.start(x)?` | gives a future, to do several at once |
 | `Shop.checkout.send(x)?`, `.send_later(x, delay_ms)?` | | doesn't wait for it at all |
 | `Shop.checkout_handler` | `charge_action` | it as a value, for tests |
@@ -173,7 +175,7 @@ pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approva
 | `durable.sleep(ms)?`, `durable.now()?`, `durable.random()`, `durable.key()` | |
 | `fail .Failed(durable.Failure { message, code })` | ends the invocation for good. Nothing else in a handler is a failure, and only actions are tried again |
 
-Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `durable.Nothing` is for none.
+Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is for none.
 
 ## In an action
 
@@ -186,14 +188,18 @@ Types of inputs and results derive `std.Json`, and `std.Draw` for `call.any`; `d
 
 ## In the world of a test
 
+`{ durable.Anything, Shop.Handlers }` needs no world: an action may give any small value of its type, which is each variant
+of an enum, both `bool`s, one number, one text, an empty list and one of one. Whoever gets the id of an awakeable
+by an action completes it with any small value, sooner or later: but always in the end. To say more, write a layer
+`World: durable.Actions`, for `{ durable.Journal.Model, Shop.Handlers, World }`. What it doesn't mention is as above.
+
 | | |
 | --- | --- |
-| `call.any(ACTION)`, `call.any_call(HANDLER)` | any small value: each variant of an enum, both `bool`s, one number, one text, an empty list and one of one |
 | `call.on(ACTION) { input, once => answer }` | always the same for the same input |
 | `call.on_any(ACTION) { input => [a, b] }` | one or the other, such as when polling |
 | `call.on(ACTION) { _, _ => fail .ForGood(failure) }?` | refuses; with `?` after it |
-| `call.on_call(HANDLER) { input => answer }` | instead of running that handler |
-| `call.any_answer(AWAKEABLE)` | whoever gets the id by an action completes it, with any small value, sooner or later: but always in the end. Leave it out for somebody who never answers |
+| `call.on_call(HANDLER) { input => answer }`, `call.any_call(HANDLER)` | instead of running that handler |
+| `call.never(AWAKEABLE)` | nobody ever answers |
 | `call.completes(AWAKEABLE, id, value)`, `.rejects(AWAKEABLE, id, failure)` | with this |
 
 ## What a test explores
@@ -207,8 +213,9 @@ out and each value changed, and once with answers of people that come at a bad t
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, or `returns` |
 | `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |
-| `bounds: durable.Bounds { cancellations: 1 }` | off unless you say so: do it for whatever has something to undo |
-| `bounds: durable.Bounds { early: 1 }` | also off: an answer or a deadline is there while the handler waits for something else. Use laws there: a protocol takes an answer for heard when it is there |
+| `cancellations: 1` | somebody cancels it while it waits. Off unless you say so: do it for whatever has something to undo |
+| `dropped: 1` | also off: a call or a `send` is cancelled before it starts, and never does |
+| `early: 1` | also off: an answer or a deadline is there while the handler waits for something else. Use laws there: a protocol takes an answer for heard when it is there |
 | `lost_answers`, `failures` | 1 unless you say so. "Too many stories", or seconds: make the input smaller, or check twice, with other bounds at 0 |
 
 ## Laws and protocols
@@ -233,13 +240,15 @@ out and each value changed, and once with answers of people that come at a bad t
 Prefer evidence (`performed`, `state`) to what the handler says of itself. A closure in a closure can't use what the outer one does: a law that needs a loop, or `all` with
 something from outside, goes in a function.
 
+A protocol goes through the variants of an enum with `@derive(durable.States, Copy)`, from the first one on.
+
 | In a protocol | |
 | --- | --- |
-| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked(.Some(input))` for one input |
-| `.gave()`, `.gave(.Some(value))`, `.failed()` | what came back; also of an awakeable |
+| `ACTION.asked()`, `HANDLER.asked()` | the handler decided on it; `HANDLER.of(key)` for one object, `.asked().with(input)` for one input |
+| `.gave()`, `.gave().with(value)`, `.failed()` | what came back; also of an awakeable |
 | `durable.passed(ms)` | a timer of that length is over: nobody answered in time |
-| `.may_return(state)`, `.may_fail(state)` | where the handler may end; cancelled is failed |
-| `.on(state, HANDLER.returned(.Some(value)), next)` | where it may return just this |
+| `.may_return([state, ..])`, `.may_fail([state, ..])` | where the handler may end; cancelled is failed |
+| `.on(state, HANDLER.returned().with(value), next)` | where it may return just this |
 
 What a rule asks for with `asked` is forbidden in every state without such a rule, and so is ending where the protocol
 doesn't say it may. Of the rules that fit, the first counts. Results and timers without a rule change nothing.

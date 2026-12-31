@@ -5,7 +5,7 @@ priv layer World(says: Option<bool>): durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
         call.on(ask_model_action) { history, _ => script(history) }
         call.on(use_tool_action) { what, _ => "${what.tool} gave ${what.input}" }
-        call.on(ask_person_action) { _, _ => durable.Nothing {} }
+        if says is .None { call.never(APPROVAL) }
         if call.input_of(ask_person_action) is .Some(question) && says is .Some(yes) { call.completes(APPROVAL, question.approval, yes) }
     }
 }
@@ -21,7 +21,7 @@ priv const SEARCH: Use = Use { tool: "search", input: "old files" }
 priv const DELETE: Use = Use { tool: "delete", input: "old files" }
 
 priv fn all_stories(text: str) -> durable.Stories<str> needs { durable.Handlers, durable.Actions, durable.Model } {
-    durable.explore(Chat.say_handler.of("chat"), text, durable.Start { bounds: durable.Bounds { cancellations: 1 } })
+    durable.explore(Chat.say_handler.of("chat"), text, durable.Start { cancellations: 1 })
 }
 
 test "nothing does harm without a yes" {
@@ -37,33 +37,23 @@ test "nothing does harm without a yes" {
     }
 }
 
-/// A model that says anything, and uses tools nobody knows.
-priv layer Anything: durable.Actions {
-    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
-        call.any(ask_model_action)
-        call.any(use_tool_action)
-        call.any(ask_person_action)
-        call.any_answer(APPROVAL)
-    }
-}
-
-priv bundle Test = { durable.Journal.Model, Agent.Handlers, Anything }
+/// With a model that says anything, and uses tools nobody knows.
+priv bundle Test = { durable.Anything, Agent.Handlers }
 
 /// Who decides on the next tool.
-@derive(Copy, Eq, Show)
+@derive(durable.States, Copy)
 priv enum Turn { Model, Person, Tool }
 
 priv fn turns() -> durable.Protocol<Turn> {
-    durable.protocol<Turn>(.Model)
+    durable.protocol<Turn>()
         .on(.Model, ask_model_action.asked(), .Model)
         .on(.Model, ask_person_action.asked(), .Person)
-        .on(.Person, APPROVAL.gave(.Some(true)), .Tool)
-        .on(.Person, APPROVAL.gave(.Some(false)), .Model)
+        .on(.Person, APPROVAL.gave().with(true), .Tool)
+        .on(.Person, APPROVAL.gave().with(false), .Model)
         .on(.Person, durable.passed(AN_HOUR), .Model)
         .on(.Tool, use_tool_action.asked(), .Model)
-        .may_return(.Model)
-        .may_fail(.Model)
-        .may_fail(.Person)
+        .may_return([.Model])
+        .may_fail([.Model, .Person])
 }
 
 priv fn said(chat: Vec<Message>, by: Role) -> Vec<str> { [one.text.clone() for one in chat if one.role == by] }
@@ -88,7 +78,7 @@ priv fn is_wanted(end: durable.Ending<str>) -> bool {
 test "whatever the model says, a person decides" {
     provide { Test } {
         // After an hour it was a no.
-        let start = durable.Start { bounds: durable.Bounds { cancellations: 1, failures: 0, lost_answers: 0 }, too_late: ["approval"] }
+        let start = durable.Start { cancellations: 1, failures: 0, lost_answers: 0, too_late: ["approval"] }
         durable.check(Chat.say_handler.of("chat"), "clean up", start) { mut stories =>
             stories.expect_follows(Chat.say_handler, turns())
             stories.expect_always("the chat is kept just when there is an answer") { end => if end.state(HISTORY.of("chat")) is .Some(chat) { is_whole(end, chat) } else { end.outcome is .Failed(_) } }

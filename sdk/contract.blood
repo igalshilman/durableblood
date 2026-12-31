@@ -30,13 +30,13 @@ pub trait ActForever {}
 /// `@derive(durable.Service)`: a function that decides, as a handler. It takes one value or none, and nothing but
 /// `needs { durable.Journal } fails { durable.Stop }`. Its name has the service: `fn Shop.checkout(order: Order) -> str`.
 ///
-/// - `Shop.checkout.call(order)?`, `.start(order)?`, `.send(order)?` and `.send_later(order, ms)?` are for other handlers;
+/// - `Shop.checkout.call(order)?`, `.until_done(order)?`, `.start(order)?`, `.send(order)?` and `.send_later(order, ms)?` are for other handlers;
 /// - `Shop.checkout_handler` is the handler itself, for tests;
 /// - `Shop.checkout.Serves` is a layer that serves it. It goes after another layer of `Handlers`, or `durable.Nobody.Serves`.
 @deriver(
     derive_service,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send],
 )
 pub trait Service {}
 
@@ -44,16 +44,16 @@ pub trait Service {}
 /// `Stock.add.call("book", 1)?`.
 @deriver(
     derive_exclusive,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send],
 )
 pub trait Exclusive {}
 
 /// The same beside the exclusive ones: it only reads state.
 @deriver(
     derive_shared,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.start, Handler.send],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send],
 )
 pub trait Shared {}
 
@@ -196,6 +196,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let returned = std.meta.declared_use(s, "durable.returned")?
     let of = std.meta.declared_use(s, "durable.Handler.of")?
     let to_call = std.meta.declared_use(s, "durable.Handler.call")?
+    let to_insist = std.meta.declared_use(s, "durable.Handler.until_done")?
     let to_start = std.meta.declared_use(s, "durable.Handler.start")?
     let to_send = std.meta.declared_use(s, "durable.Handler.send")?
     let handlers = std.meta.declared_use(s, "durable.Handlers")?
@@ -218,6 +219,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     later.push(read("delay_ms", ms_ty))
     let zero: u64 = 0
     let answer: std.meta.Expr = quote { $to_call::<$input, $output>($target, $value)? }
+    let done_answer: std.meta.Expr = quote { $to_insist::<$input, $output>($target, $value)? }
     // The layer: serves it, and passes on what isn't for it.
     let call: std.meta.Expr = first
     let args: Vec<std.meta.CallArg> = []
@@ -232,6 +234,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     std.meta.items(b, [
         std.meta.Item.Const { name: "${name}_handler", ty: handler_ty, value: handler },
         std.meta.Item.Fn { name: "$name.call", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { answer } else { quote { $nothing_of($answer) } } },
+        std.meta.Item.Fn { name: "$name.until_done", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { done_answer } else { quote { $nothing_of($done_answer) } } },
         std.meta.Item.Fn { name: "$name.start", params: params.clone(), return_type: future_ty, needs: [journal], overflow: .Default, body: quote { $to_start::<$input, $output>($target, $value)? } },
         std.meta.Item.Fn { name: "$name.send", params, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $zero)? } },
         std.meta.Item.Fn { name: "$name.send_later", params: later, return_type: unit_ty, needs: [journal], overflow: .Default, body: quote { $to_send::<$input, $output>($target, $value, $ms)? } },

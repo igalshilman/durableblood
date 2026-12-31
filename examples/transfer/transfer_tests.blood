@@ -1,42 +1,43 @@
 /// However things go, there is as much money after it as before.
 namespace transfer;
 
-priv layer World: durable.Actions { fn perform(mut call: durable.Performing) fails { durable.Trouble } { call.any(screen_action); call.any(tell_action) } }
-
 priv layer Fraud: durable.Actions {
     fn perform(mut call: durable.Performing) fails { durable.Trouble } {
         call.on(screen_action) { _, _ => fail .ForGood(durable.Failure { message: "looks like fraud", code: 403 }) }?
     }
 }
 
-priv bundle Test = { durable.Journal.Model, Transfer.Handlers, World }
+priv bundle Test = { durable.Anything, Transfer.Handlers }
 
 priv const ANN: durable.Kept<u64> = MONEY.of("ann")
 priv const BOB: durable.Kept<u64> = MONEY.of("bob")
 
 priv fn order(from: str, to: str, cents: u64) -> Order { Order { from: from.clone(), to: to.clone(), cents } }
 
-/// Ann and Bob have 100 each.
-priv fn rich() -> durable.Start { durable.Start { state: [ANN.holding(100), BOB.holding(100)], bounds: durable.Bounds { cancellations: 1 } } }
+/// Ann and Bob have 100 each, and somebody may cancel.
+priv fn rich() -> durable.Start { durable.Start { state: [ANN.holding(100), BOB.holding(100)], cancellations: 1, dropped: 1 } }
 
 priv fn total(end: durable.Ending<durable.Nothing>) -> u64 { (end.state(ANN) ?? 0) + (end.state(BOB) ?? 0) }
 
 /// Where the money of a transfer is.
-@derive(Copy, Eq, Show)
-priv enum Money { Home, Leaving, Away, Arriving, There }
+@derive(durable.States, Copy)
+priv enum Money { Home, Leaving, Away, Arriving, There, Returning }
 
 priv fn money_moves(from: str, to: str) -> durable.Protocol<Money> {
-    durable.protocol<Money>(.Home)
+    durable.protocol<Money>()
         .on(.Home, Account.withdraw_handler.of(from).asked(), .Leaving)
         .on(.Leaving, Account.withdraw_handler.of(from).gave(), .Away)
         .on(.Leaving, Account.withdraw_handler.of(from).failed(), .Home)
         .on(.Away, Account.deposit_handler.of(to).asked(), .Arriving)
         .on(.Arriving, Account.deposit_handler.of(to).gave(), .There)
         .on(.Arriving, Account.deposit_handler.of(to).failed(), .Away)
-        .on(.Away, Account.deposit_handler.of(from).asked(), .Home)
+        .on(.Away, Account.deposit_handler.of(from).asked(), .Returning)
+        // Somebody cancelled that, and it is asked for once more.
+        .on(.Returning, Account.deposit_handler.of(from).asked(), .Returning)
+        .on(.Returning, Account.deposit_handler.of(from).gave(), .Home)
         .on(.There, tell_action.asked(), .There)
-        .may_return(.There)
-        .may_fail(.Home)
+        .may_return([.There])
+        .may_fail([.Home])
 }
 
 test "money is never lost or made" {
@@ -55,7 +56,7 @@ test "money is never lost or made" {
 test "two at once, in both directions" {
     provide { Test } {
         let stories = durable.explore(Transfer.run_handler, order("ann", "bob", 80), durable.Start {
-            state: [ANN.holding(100), BOB.holding(100)], beside: [Transfer.run_handler.with(order("bob", "ann", 150))], bounds: durable.Bounds { lost_answers: 0, failures: 0 },
+            state: [ANN.holding(100), BOB.holding(100)], beside: [Transfer.run_handler.with(order("bob", "ann", 150))], lost_answers: 0, failures: 0,
         })
         stories.expect_always("as much as before") { end => total(end) == 200 }
         stories.expect_at_any_moment("never more than there is") { now => total(now) <= 200 }

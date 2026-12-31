@@ -5,14 +5,20 @@
 ///         stories.expect_always("charged at most once") { end => end.performed(CHARGE).len() <= 1 }
 ///     }
 ///
-/// `World` is an `Actions` layer of the test: what the outside answers. Only the runtime's part has to
-/// be explored, so its answers have to follow from the input. The handlers that are called run too,
-/// each with its own journal, unless `World` answers for them.
+/// Whatever comes from outside may be any small value of its type, unless `World`, an `Actions` layer of the test,
+/// says more: its answers have to follow from the input. The handlers that are called run too, each with its own
+/// journal, unless `World` answers for them. Without a `World` it is `durable.Anything` instead of the model.
 namespace durable;
 
-/// How much goes wrong in one story, at most. Whatever arrives does so in any order.
-@derive(Copy, Eq, Show)
-pub struct Bounds {
+/// A world without opinions, for whom nothing has to be written: it runs handlers, and everything may come.
+pub bundle Anything = { Nobody.Acts, Journal.Model }
+
+/// Where a story starts, and how much goes wrong in it, at most. Whatever arrives does so in any order.
+pub struct Start {
+    /// What objects hold, such as `COUNT.of("book").holding(5)`.
+    pub state: Vec<Held> = [],
+    /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
+    pub beside: Vec<Beside> = [],
     /// An action works, and its answer gets lost: it is tried again.
     pub lost_answers: u32 = 1,
     /// An action, or a call the world answers, fails for good, whatever the world says to it: but for
@@ -20,23 +26,23 @@ pub struct Bounds {
     pub failures: u32 = 1,
     /// Someone cancels an invocation while it waits.
     pub cancellations: u32 = 0,
+    /// Someone cancels an invocation that a handler called, or sent, before it starts: it never does, and only who
+    /// waits for it hears of that.
+    pub dropped: u32 = 0,
     /// Something is there while the handler waits for something else: an awakeable is completed, a call is
     /// answered, or a timer is over. Then nobody may listen to it any more, or several are there at once.
     pub early: u32 = 0,
-}
-
-/// Where a story starts.
-pub struct Start {
-    /// What objects hold, such as `COUNT.of("book").holding(5)`.
-    pub state: Vec<Held> = [],
-    /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
-    pub beside: Vec<Beside> = [],
-    pub bounds: Bounds = Bounds {},
     /// For `check`: what the handlers say that may be anything, such as the wording of a mail: `["send.text"]`.
     pub whatever: Vec<str> = [],
     /// For `check`: answers of people that nobody has to hear any more: `["verdict while pay_out"]`.
     pub too_late: Vec<str> = [],
 }
+
+/// What goes wrong: at most, or up to here.
+@derive(Copy)
+struct Bounds { priv lost_answers: u32 = 0, priv failures: u32 = 0, priv cancellations: u32 = 0, priv dropped: u32 = 0, priv early: u32 = 0 }
+
+fn Start.bounds(start: Start) -> Bounds { Bounds { lost_answers: start.lost_answers, failures: start.failures, cancellations: start.cancellations, dropped: start.dropped, early: start.early } }
 
 /// A value of one object, for a test: `COUNT.of("book")`.
 pub struct Kept<T> { priv at: str }
@@ -125,7 +131,7 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
         at += 1
         if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story }); continue }
         if moments.len() > MOST_MOMENTS { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }); break }
-        let nexts = try every_next(story, start.bounds)
+        let nexts = try every_next(story, start.bounds())
         match nexts {
             .Err(mistake) => endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story }),
             .Ok(events) => {
@@ -232,7 +238,9 @@ priv fn result_of_handler(served: Result<(), Stop>, call: Serving, ran: Call) ->
 fn Story.end(mut story: Story, at: u64, move result: Result<str, Failure>) {
     let id: str = story.calls[at].id.clone()
     let line: str = if story.calls.len() == 1 { "" } else { "${story.calls[at].who}: ${match result { .Ok(text) => "returns $text", .Err(why) => "fails: $why" }}" }
-    story.tell_of(at, line, match result { .Ok(text) => Event { what: .Returned, value: .Some(text.clone()) }, .Err(_) => Event { what: .Ended } })
+    // What never ran follows no protocol.
+    if story.calls[at].status is .Waits(_) { story.tell_of(at, line, match result { .Ok(text) => Event { what: .Returned, value: .Some(text.clone()) }, .Err(_) => Event { what: .Ended } }) }
+    else { story.tell(line) }
     story.calls[at].status = .Over(result)
     story.timers = story.timers.filter { timer => timer.call != id }
     story.leave_queue(at)
@@ -307,6 +315,13 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
             },
             .Later | .Over(_) => {},
         }
+        // Of those that a handler called, as it may count on them.
+        if story.calls[at].status is .Later | .Coming | .Queued && story.spent.dropped < bounds.dropped && id.contains("/") {
+            let later: Story = story.clone()
+            later.spent.dropped += 1
+            later.cancel(at)
+            next.push(Move { story: later, call: id.clone(), is_cancellation: true })
+        }
         if story.calls[at].is_cancel_coming && !(story.calls[at].status is .Over(_)) {
             let later: Story = story.clone()
             later.calls[at].is_cancel_coming = false
@@ -327,7 +342,7 @@ fn Story.has_turn(story: Story, at: u64) -> bool {
 /// An invocation is cancelled. Its calls will be too, but they go on until they hear of it.
 fn Story.cancel(mut story: Story, at: u64) {
     story.tell(if story.calls[at].id == EXPLORED { "world: the invocation is cancelled" } else { "world: ${story.calls[at].who} is cancelled" })
-    if story.calls[at].status is .Queued | .Coming {
+    if story.calls[at].status is .Queued | .Coming | .Later {
         story.end(at, .Err(CANCELLED.clone()))
         return
     }
@@ -441,7 +456,7 @@ fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<st
         .Run { action, .. } => Event { what: .Gave, name: action.clone() },
         .Awakeable { name } => Event { what: .Gave, name: name.clone() },
         .Call { target, .. } => target.event(),
-        .Sleep { ms } => durable.passed(ms),
+        .Sleep { ms } => timer_over(ms),
         _ => { if !told.is_empty() { story.tell(told) }; return },
     }
     match story.calls[at].entries[i].result {
@@ -468,7 +483,7 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
     let done: Story = story.clone()
     done.calls[at].entries[i].tries += 1
     done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })
-    done.complete(call.completed)?
+    done.complete(call)?
     match tried {
         .Err(.ForGood(failure)) => {
             if retry == .Forever { fail Mistake { why: "refuses $action, which has to work: ${failure.message}" } }
@@ -482,9 +497,8 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
             next.push(done)
         },
         .Ok(_) => match call.output {
-            .None => fail Mistake { why: "needs an answer to $action: `Actions` has no call.on for it" },
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
-            .Some(.Ok(output)) => for answer in every_answer(output, call.others) {
+            said => for answer in if said is .Some(.Ok(output)) { every_answer(output, call.others) } else { entry.examples.clone() } {
                 let done: Story = done.clone()
                 if done.spent.lost_answers < bounds.lost_answers {
                     let lost: Story = done.clone()
@@ -505,11 +519,31 @@ fn Story.end_action(mut story: Story, at: u64, i: u64, is_alone: bool, move resu
     story.tell(told)
 }
 
-fn Story.complete(mut story: Story, completed: Vec<Completed>) fails { Mistake } {
-    for one in completed {
+/// Whoever is told the id of an awakeable completes it: as the world of the test says, or with anything.
+fn Story.complete(mut story: Story, asked: Performing) fails { Mistake } {
+    for one in asked.completed {
         if !story.calls.any({ call => call.has_created(one.id) }) { fail Mistake { why: "completes `${one.id}`, and nobody created that" } }
         story.completed.push(one.clone())
     }
+    for call in story.calls.clone() {
+        for i in 0..call.entries.len() {
+            let .Awakeable(name) = call.entries[i].command else { continue }
+            let id: str = awakeable_id(name, call.id, i)
+            if !has_id(asked.input, id) || asked.never.contains(name) || asked.completed.any({ one => one.id == id }) { continue }
+            story.completed.push(Completed { id, results: call.entries[i].examples.map { value => .Ok(value.clone()) } })
+        }
+    }
+}
+
+/// Whether the id is in the text, and not only the start of another one.
+priv fn has_id(text: str, id: str) -> bool {
+    let parts: Vec<str> = std.text.split(text, id)
+    for i in 1..parts.len() {
+        if parts[i].is_empty() { return true }
+        let next: u8 = std.bytes.of_str(parts[i])[0]
+        if !std.text.is_ascii_alnum(next) && next != 47 { return true }
+    }
+    false
 }
 
 fn Call.has_created(call: Call, id: str) -> bool {
@@ -539,7 +573,7 @@ fn Story.answer_call(story: Story, at: u64, i: u64, target: Target, input: str, 
     let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: "${story.calls[at].id}/$i" }
     let answered = try Actions.perform(mut call)
     let done: Story = story.clone()
-    done.complete(call.completed)?
+    done.complete(call)?
     match answered {
         .Err(.ForGood(failure)) => { done.settle(at, i, .Err(failure.clone()), "world: $target fails: ${failure.message}"); next.push(done) },
         .Err(.Retry(why)) => fail Mistake { why: "retries the call of $target: only actions are tried again ($why)" },

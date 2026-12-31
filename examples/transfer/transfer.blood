@@ -1,10 +1,10 @@
 /// Transfers between accounts: money moves from one to the other, or stays where it was.
 namespace transfer;
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Order { pub from: str, pub to: str, pub cents: u64 }
 
-@derive(std.Json, Eq, Show)
+@derive(durable.Value)
 pub struct Receipt { pub account: str, pub text: str }
 
 /// In cents, and none for an account that isn't open.
@@ -19,7 +19,7 @@ pub fn Transfer.run(order: Order) needs { durable.Journal } fails { durable.Stop
     let _ = Account.withdraw.call(order.from, order.cents)?
     let _ = Account.deposit.call(order.to, order.cents) catch {
         durable.Stop.Failed(why) => {
-            Account.deposit.send(order.from, order.cents)?
+            let _ = Account.deposit.until_done(order.from, order.cents)?
             fail .Failed(why.clone())
         },
         _ => ?,

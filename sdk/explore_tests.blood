@@ -64,11 +64,11 @@ priv layer Shop.World: Actions {
     }
 }
 
-priv fn stories_of(how: str, bounds: Bounds = Bounds {}) -> Stories<u64> {
-    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, Start { bounds }) }
+priv fn stories_of(how: str, start: Start = Start {}) -> Stories<u64> {
+    provide { Journal.Model, Shop.Handlers, Shop.World } { explore(SHOP.of("a"), how, start) }
 }
 
-priv const NOTHING_GOES_WRONG: Bounds = Bounds { lost_answers: 0, failures: 0 }
+priv const NOTHING_GOES_WRONG: Start = Start { lost_answers: 0, failures: 0 }
 
 test "the shortest story that breaks a law is told" {
     let broken: Option<str> = stories_of("forgets the money", NOTHING_GOES_WRONG).counterexample { end => end.performed(CHARGE).is_empty() || end.outcome is .Returned(_) }
@@ -76,8 +76,8 @@ test "the shortest story that breaks a law is told" {
 }
 
 test "of many stories, the one with the fewest faults, and then the shortest" {
-    for bounds in [NOTHING_GOES_WRONG, Bounds {}] {
-        assert stories_of("polls", bounds).counterexample({ _ => false }) == .Some("  handler: poll(1)\n  world: poll gives 1\n  => returns 1")
+    for start in [NOTHING_GOES_WRONG, Start {}] {
+        assert stories_of("polls", start).counterexample({ _ => false }) == .Some("  handler: poll(1)\n  world: poll gives 1\n  => returns 1")
     }
 }
 
@@ -97,14 +97,14 @@ test "mistakes that break every law" {
 }
 
 test "who needs a cancellation to end hangs" {
-    let hangs: str = stories_of("waits for nobody", Bounds { cancellations: 1 }).counterexample({ _ => true }) ?? ""
+    let hangs: str = stories_of("waits for nobody", Start { cancellations: 1 }).counterexample({ _ => true }) ?? ""
     assert hangs == "  handler: create the awakeable answer\n  => STUCK: waits for what never comes"
-    assert stories_of("waits for nobody", Bounds { cancellations: 1 }).endings.any { end => end.outcome == .Failed(CANCELLED) }
+    assert stories_of("waits for nobody", Start { cancellations: 1 }).endings.any { end => end.outcome == .Failed(CANCELLED) }
 }
 
 test "what isn't a mistake" {
     for how in ["waits for nobody, but not long", "answers itself", "asks another", "counts", "undoes it"] {
-        let all = stories_of(how, Bounds { cancellations: 1 })
+        let all = stories_of(how, Start { cancellations: 1 })
         all.expect_always("it ends") { _ => true }
     }
     assert stories_of("waits for nobody, but not long").endings.all { end => end.outcome == .Returned(7) }
@@ -159,7 +159,7 @@ test "an answer that gets lost has the action tried again" {
 }
 
 test "a cancellation waits for what undoes things" {
-    let stories: Stories<u64> = stories_of("undoes it", Bounds { cancellations: 1 })
+    let stories: Stories<u64> = stories_of("undoes it", Start { cancellations: 1 })
     stories.expect_always("undone") { end => end.performed(REFUND).len() >= 1 }
     stories.expect_sometimes("and is heard after") { end => end.outcome == .Failed(CANCELLED) }
 }
@@ -174,7 +174,7 @@ priv layer Fickle.Handlers: Handlers needs { Journal } {
 }
 
 test "a handler that isn't deterministic" {
-    let told: str = provide { Journal.Model, Fickle.Handlers, Shop.World } { explore(SHOP.of("a"), "", Start { bounds: NOTHING_GOES_WRONG }).counterexample({ _ => true }) ?? "" }
+    let told: str = provide { Journal.Model, Fickle.Handlers, Shop.World } { explore(SHOP.of("a"), "", NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "" }
     assert told.ends_with("WRONG: the handler isn't deterministic: in a replay it did `charge(3)`, and before `charge(2)`")
 }
 

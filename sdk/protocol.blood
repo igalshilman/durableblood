@@ -3,9 +3,15 @@
 /// in it and never happens is one of the table.
 namespace durable;
 
-/// What happens to an invocation, for a rule to ask for: `CHARGE.asked()`, `RESERVE.gave(.Some(true))`.
+/// What a rule asks for: `charge_action.asked()`, `reserve_handler.gave().with(true)`. `T`: what is asked for or comes back.
+pub struct When<T> { priv event: Event }
+
+/// With just this value. Without, it is any.
+pub fn When.with<T: std.Json>(move when: When<T>, value: T) -> When<T> { When<T> { event: Event { value: .Some(std.json.encode(value)), ..when.event } } }
+
+/// What happens to an invocation, or a rule for that.
 @derive(Eq)
-pub struct Event {
+struct Event {
     priv what: What,
     /// Of the action, handler or awakeable.
     priv name: str = "",
@@ -20,28 +26,27 @@ priv enum What { Asked, Gave, Failed, Returned, Ended }
 
 priv fn Handler.event<In, Out>(handler: Handler<In, Out>, what: What) -> Event { Event { what, name: "${handler.service}/${handler.name}", key: handler.key.clone() } }
 
-/// The handler decided on it, with this input or any: from here on it may be done, whatever comes back.
-pub fn Action.asked<In: std.Json, Out>(action: Action<In, Out>, input: Option<In> = .None) -> Event { Event { what: .Asked, name: action.name.clone(), value: text_of(input) } }
-/// Its result is there: this one, or any.
-pub fn Action.gave<In, Out: std.Json>(action: Action<In, Out>, value: Option<Out> = .None) -> Event { Event { what: .Gave, name: action.name.clone(), value: text_of(value) } }
+/// The handler decided on it: from here on it may be done, whatever comes back.
+pub fn Action.asked<In, Out>(action: Action<In, Out>) -> When<In> { When<In> { event: Event { what: .Asked, name: action.name.clone() } } }
+/// Its result is there.
+pub fn Action.gave<In, Out>(action: Action<In, Out>) -> When<Out> { When<Out> { event: Event { what: .Gave, name: action.name.clone() } } }
 /// It failed for good. Nobody knows whether it was done, unless it was refused.
-pub fn Action.failed<In, Out>(action: Action<In, Out>) -> Event { Event { what: .Failed, name: action.name.clone() } }
+pub fn Action.failed<In, Out>(action: Action<In, Out>) -> When<Nothing> { When<Nothing> { event: Event { what: .Failed, name: action.name.clone() } } }
 
 /// It is called, or sent something.
-pub fn Handler.asked<In: std.Json, Out>(handler: Handler<In, Out>, input: Option<In> = .None) -> Event { Event { value: text_of(input), ..handler.event(.Asked) } }
-pub fn Handler.gave<In, Out: std.Json>(handler: Handler<In, Out>, value: Option<Out> = .None) -> Event { Event { value: text_of(value), ..handler.event(.Gave) } }
-pub fn Handler.failed<In, Out>(handler: Handler<In, Out>) -> Event { handler.event(.Failed) }
+pub fn Handler.asked<In, Out>(handler: Handler<In, Out>) -> When<In> { When<In> { event: handler.event(.Asked) } }
+pub fn Handler.gave<In, Out>(handler: Handler<In, Out>) -> When<Out> { When<Out> { event: handler.event(.Gave) } }
+pub fn Handler.failed<In, Out>(handler: Handler<In, Out>) -> When<Nothing> { When<Nothing> { event: handler.event(.Failed) } }
 
 /// The handler that follows the protocol returns this. `Protocol.may_return` is for any value.
-pub fn Handler.returned<In, Out: std.Json>(_handler: Handler<In, Out>, value: Option<Out> = .None) -> Event { Event { what: .Returned, value: text_of(value) } }
+pub fn Handler.returned<In, Out>(_handler: Handler<In, Out>) -> When<Out> { When<Out> { event: Event { what: .Returned } } }
 
 /// A timer of so many milliseconds that the handler set is over: `sleep`, `timer` and `wait_for`.
-pub fn durable.passed(ms: u64) -> Event { Event { what: .Gave, name: "a timer", value: .Some("$ms ms") } }
+pub fn durable.passed(ms: u64) -> When<Nothing> { When<Nothing> { event: timer_over(ms) } }
+priv fn timer_over(ms: u64) -> Event { Event { what: .Gave, name: "a timer", value: .Some("$ms ms") } }
 
-pub fn Awakeable.gave<T: std.Json>(awakeable: Awakeable<T>, value: Option<T> = .None) -> Event { Event { what: .Gave, name: awakeable.name.clone(), value: text_of(value) } }
-pub fn Awakeable.failed<T>(awakeable: Awakeable<T>) -> Event { Event { what: .Failed, name: awakeable.name.clone() } }
-
-priv fn text_of<T: std.Json>(value: Option<T>) -> Option<str> { if value is .Some(one) { .Some(std.json.encode(one)) } else { .None } }
+pub fn Awakeable.gave<T>(awakeable: Awakeable<T>) -> When<T> { When<T> { event: Event { what: .Gave, name: awakeable.name.clone() } } }
+pub fn Awakeable.failed<T>(awakeable: Awakeable<T>) -> When<Nothing> { When<Nothing> { event: Event { what: .Failed, name: awakeable.name.clone() } } }
 
 /// Whether the event `happened` is one that the rule asks for.
 priv fn Event.is_met_by(event: Event, happened: Event) -> bool {
@@ -64,43 +69,47 @@ impl std.Show for Event {
 /// `from`, `to`: of the states of the protocol.
 priv struct Rule { priv from: u64, priv event: Event, priv to: u64 }
 
-///     durable.protocol<Money>(.Untouched)
-///         .on(.Untouched, CHARGE.asked(), .Asked)
-///         .on(.Asked, CHARGE.gave(), .Paid)
-///         .on(.Asked, REFUND.asked(), .Back)
-///         .may_return(.Paid)
-///         .may_fail(.Untouched)
-///         .may_fail(.Back)
+///     @derive(durable.States, Copy)
+///     enum Money { Untouched, Asked, Paid, Back }
 ///
-/// What a rule asks for with `asked` is governed: the handler may ask for it, with any input and of any object,
-/// only where the table says so. The same goes for how it ends. What comes from outside and has no rule in a state changes nothing.
+///     durable.protocol<Money>()
+///         .on(.Untouched, charge_action.asked(), .Asked)
+///         .on(.Asked, charge_action.gave(), .Paid)
+///         .on(.Asked, refund_action.asked(), .Back)
+///         .may_return([.Paid])
+///         .may_fail([.Untouched, .Back])
+///
+/// It starts in the first of the states. What a rule asks for with `asked` is governed: the handler may ask for it, with
+/// any input and of any object, only where the table says so. The same goes for how it ends. What comes from outside
+/// and has no rule in a state changes nothing.
 pub struct Protocol<S> { priv states: Vec<S>, priv rules: Vec<Rule> }
 
-pub fn durable.protocol<S>(move start: S) -> Protocol<S> { Protocol<S> { states: [start], rules: [] } }
+/// `@derive(durable.States)` on an enum: the states that something goes through, for a protocol. The first is the start.
+@deriver(expand_derives: [std.Eq, std.Show, std.Variants])
+pub trait States {}
+
+pub fn durable.protocol<S: std.Variants>() -> Protocol<S> { Protocol<S> { states: S.values(), rules: [] } }
 
 /// The first rule that fits is the one that counts.
-pub fn Protocol.on<S: std.Eq>(move protocol: Protocol<S>, move from: S, move event: Event, move to: S) -> Protocol<S> {
-    let rule = Rule { from: protocol.state(from), event, to: protocol.state(to) }
-    protocol.rules.push(rule)
+pub fn Protocol.on<S: std.Eq, T>(move protocol: Protocol<S>, move from: S, move when: When<T>, move to: S) -> Protocol<S> {
+    protocol.rules.push(Rule { from: protocol.state(from), event: when.event, to: protocol.state(to) })
     protocol
 }
 
-pub fn Protocol.may_return<S: std.Eq>(move protocol: Protocol<S>, move from: S) -> Protocol<S> { protocol.may_end(from, .Returned) }
+pub fn Protocol.may_return<S: std.Eq>(move protocol: Protocol<S>, from: Vec<S>) -> Protocol<S> { protocol.may_end(from, .Returned) }
 
 /// Fails for good, also because it was cancelled.
-pub fn Protocol.may_fail<S: std.Eq>(move protocol: Protocol<S>, move from: S) -> Protocol<S> { protocol.may_end(from, .Ended) }
+pub fn Protocol.may_fail<S: std.Eq>(move protocol: Protocol<S>, from: Vec<S>) -> Protocol<S> { protocol.may_end(from, .Ended) }
 
-priv fn Protocol.may_end<S: std.Eq>(move protocol: Protocol<S>, move from: S, what: What) -> Protocol<S> {
-    let at: u64 = protocol.state(from)
-    protocol.rules.push(Rule { from: at, event: Event { what }, to: at })
+priv fn Protocol.may_end<S: std.Eq>(move protocol: Protocol<S>, from: Vec<S>, what: What) -> Protocol<S> {
+    for state in from {
+        let at: u64 = protocol.state(state)
+        protocol.rules.push(Rule { from: at, event: Event { what }, to: at })
+    }
     protocol
 }
 
-priv fn Protocol.state<S: std.Eq>(mut protocol: Protocol<S>, move state: S) -> u64 {
-    for i in 0..protocol.states.len() { if protocol.states[i] == state { return i } }
-    protocol.states.push(state)
-    protocol.states.len() - 1
-}
+priv fn Protocol.state<S: std.Eq>(protocol: Protocol<S>, state: S) -> u64 { protocol.states.find_index({ one => one == state }) ?? 0 }
 
 /// Checks that every invocation of the handler follows the table, however things go, and that every
 /// rule of it is used. Shows the shortest story that doesn't.

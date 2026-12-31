@@ -178,6 +178,14 @@ def lock(_):
 
 def agent(_):
     expect("the model answers", call("Chat/a/say", "hello"), (200, "You said: hello"))
+    first = waits(send("Chat/b/say", "delete it"))
+    query = {"query": f"select id from sys_invocation where target = 'Chat/b/say' and id != '{first}'"}
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        second = pool.submit(call, "Chat/b/say", "hello")
+        cancel(eventually("the second is in the line", lambda: request(ADMIN, "/query", query)[1]["rows"])[0]["id"])
+        expect("whoever waits for its turn and is cancelled never runs", second.result()[0], 409)
+    cancel(first)
+    expect("and the one before it goes on until it is cancelled itself", outcome(first)[0], 409)
 
 def escrow(_):
     def order(id, buyer="ann", seller="bob", ship_ms=60_000, inspect_ms=60_000): return {"id": id, "buyer": buyer, "seller": seller, "cents": 1500, "ship_ms": ship_ms, "inspect_ms": inspect_ms}
