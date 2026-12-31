@@ -40,7 +40,19 @@ priv fn Agency.twice() -> u64 needs { Journal } fails { Stop } {
     one + Trip.run.call("ann", 5)?
 }
 
-priv bundle Trips = { Anything, Nobody.Serves, Trip.run.Serves, Trip.decide.Serves, Trip.look.Serves, Agency.book.Serves, Agency.twice.Serves }
+/// Whether it heard that it was cancelled by its first call.
+@derive(durable.Service)
+priv fn Agency.insists() -> bool needs { Journal } fails { Stop } {
+    Trip.run.call("ann", 2) catch {
+        Stop.Failed(why) => { if why == CANCELLED { return true }; 0u64 },
+        _ => ?,
+    }
+    Trip.run.call("ann", 3) catch { Stop.Failed(_) => 0, _ => ? }
+    durable.sleep(5)?
+    false
+}
+
+priv bundle Trips = { Anything, Nobody.Serves, Agency.insists.Serves, Trip.run.Serves, Trip.decide.Serves, Trip.look.Serves, Agency.book.Serves, Agency.twice.Serves }
 
 priv const CALM: Start = Start { lost_answers: 0, failures: 0 }
 
@@ -103,6 +115,14 @@ test "a workflow runs once for each key" {
         stories.expect_sometimes("Bob has his own") { end => end.performed(Trip.pack_action).contains(4) }
         let both = explore(Trip.run_handler.of("ann"), 2, Start { beside: [Trip.run_handler.of("ann").with(3)], ..CALM })
         both.expect_always("whoever is first") { end => end.outcomes(Trip.run_handler).filter({ one => one == .Failed(RAN) }).len() == 1 }
+    }
+}
+
+test "that it ran already has the code of a cancellation, and is none" {
+    provide { Trips } {
+        let stories = explore(Agency.insists_handler, Nothing {}, Start { cancellations: 1, ..CALM })
+        stories.expect_sometimes("the first call works all the same") { end => end.outcome == .Failed(CANCELLED) && end.outcomes(Trip.run_handler).any({ one => one is .Returned(_) }) }
+        stories.expect_always("a cancellation is heard") { end => !end.story.calls[0].settled.contains(CANCEL) || end.outcome == .Returned(true) || end.outcome == .Failed(CANCELLED) }
     }
 }
 

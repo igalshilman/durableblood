@@ -143,6 +143,7 @@ priv struct Issuance {
 }
 
 priv struct Restate {
+    priv version: restate.Version,
     priv journal: Vec<Vec<u8>> = [],
     priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
     priv commands: Vec<Issuance> = [],
@@ -161,9 +162,9 @@ priv struct Restate {
     priv is_over: bool = false,
 }
 
-priv fn Restate.new(input: str) -> Restate {
+priv fn Restate.new(input: str, version: restate.Version) -> Restate {
     let value = restate.pb.Value { content: std.bytes.of_str(input) }
-    let r = Restate { journal: [restate.frame(restate.pb.InputCommandMessage { value: .Some(value) })] }
+    let r = Restate { version, journal: [restate.frame(restate.pb.InputCommandMessage { value: .Some(value) })] }
     r.state.insert(KEPT.name.clone(), std.bytes.of_str("7"))
     r
 }
@@ -177,7 +178,7 @@ priv fn Restate.attempt(mut r: Restate) needs { Handlers, Connection, restate.Wi
     for (key, value) in r.state.entries_cloned() { start.state_map.push(restate.pb.StartMessage_StateEntry { key: std.bytes.of_str(key), value: value.clone() }) }
     let body: Vec<u8> = restate.frame(start)
     for one in r.journal { body.push_bytes(one.view_of()) }
-    let response: Response = respond(Request { path: NO_SERVICE, content_type: restate.Version.V9.content_type(), body })
+    let response: Response = respond(Request { path: NO_SERVICE, content_type: r.version.content_type(), body })
     assert response.status == 200
     let decoder: restate.Decoder<restate.MessageType> = restate.Decoder.new<restate.MessageType>()
     decoder.push(response.body.view_of())
@@ -296,8 +297,8 @@ priv fn Restate.signal(mut r: Restate, id: u32, value: Option<str>) {
 }
 
 /// Has the story happen to the handler on the real state machine, and tells how it ends there.
-priv fn retell(input: str, story: Call) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
-    let r: Restate = Restate.new(input)
+priv fn retell(input: str, version: restate.Version, story: Call) -> Result<Option<Result<str, Failure>>, str> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let r: Restate = Restate.new(input, version)
     r.attempt()?
     for slot in story.settled {
         if r.is_over { break }
@@ -329,8 +330,8 @@ priv fn retell(input: str, story: Call) -> Result<Option<Result<str, Failure>>, 
 }
 
 /// Has random things happen until the invocation is over, or nothing can happen any more.
-priv fn live_through(mut t: std.Tape, input: str) -> Option<Result<str, Failure>> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
-    let r: Restate = Restate.new(input)
+priv fn live_through(mut t: std.Tape, input: str, version: restate.Version) -> Option<Result<str, Failure>> needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
+    let r: Restate = Restate.new(input, version)
     let is_cancelled: bool = false
     let is_lost: bool = false
     for _ in 0..500 {
@@ -399,7 +400,7 @@ priv service Count { fn of_tries() -> u64; }
 /// What the handler sees of the action, and after how many tries.
 priv fn persist(op: Op) -> (str, u64) needs { Handlers, Connection, Count, restate.Wire, restate.Wire.Reader } fails { restate.Fault } {
     let ops: Vec<Op> = [op]
-    let r: Restate = Restate.new(std.json.encode(ops))
+    let r: Restate = Restate.new(std.json.encode(ops), .V9)
     for _ in 0..10 {
         if r.is_over { break }
         r.attempt()?
@@ -439,11 +440,12 @@ priv const WITH_A_CANCELLATION: Start = Start { state: [KEPT.of("key").holding(7
 
 test "every story goes the same way on the real state machine" {
     verify.property(.{ name: "retold", trials: 150 }) { mut t =>
+        let version: restate.Version = restate.VERSIONS[t.pick(3)]
         let ops: Vec<Op> = some_ops(mut t, 5)
         let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
         let wrong: Option<str> = .None
         for ending in told.endings {
-            let there = try { provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), ending.story.calls[0])? } }
+            let there = try { provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), version, ending.story.calls[0])? } }
             let is_same: bool = match there {
                 .Ok(.Ok(.Some(.Ok(text)))) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
                 .Ok(.Ok(.Some(.Err(why)))) => ending.outcome is .Failed(told) && told == why,
@@ -452,22 +454,37 @@ test "every story goes the same way on the real state machine" {
             }
             if !is_same { wrong = .Some("${ending.story()}\nand there: $there"); break }
         }
-        if wrong is .Some(how) { t.show("story", "$ops\n$how") }
+        if wrong is .Some(how) { t.show("story", "$version $ops\n$how") }
         wrong.is_none()
+    }
+}
+
+/// The call it waits for can work all the same, and the promise is there already: that fails with the code of a cancellation.
+test "a cancellation is heard, whatever else fails before" {
+    let ops: Vec<Op> = [.Keep(0), .Call(2), .WaitFor(0), .Keep(0), .Sleep(1), .WaitFor(0)]
+    let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
+    let cancelled = told.endings.filter { ending => ending.story.calls[0].settled.contains(CANCEL) }
+    let heard: str = "$CANCELLED"
+    assert !cancelled.is_empty()
+    for ending in cancelled {
+        let there = provide { Output, std.sys.Clock.Test, Nothing.Works, Journal.Live, Any.Handlers } { retell(std.json.encode(ops), .V9, ending.story.calls[0])? }
+        assert ending.outcome is .Returned(seen) && seen.contains(heard)
+        assert there is .Ok(.Some(.Ok(text))) && text.contains(heard)
     }
 }
 
 test "whatever happens on the real state machine is one of the stories" {
     verify.property(.{ name: "foretold", trials: 1_000 }) { mut t =>
+        let version: restate.Version = restate.VERSIONS[t.pick(3)]
         let ops: Vec<Op> = some_ops(mut t, 5)
         let told: Stories<Vec<str>> = provide { Journal.Model, Any.Handlers, Any.World } { explore(ANY.of("key"), ops, WITH_A_CANCELLATION) }
-        let there: Option<Result<str, Failure>> = provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Any.Handlers } { live_through(mut t, std.json.encode(ops))? }
+        let there: Option<Result<str, Failure>> = provide { Output, std.sys.Clock.Test, Any.World, Journal.Live, Any.Handlers } { live_through(mut t, std.json.encode(ops), version)? }
         let is_told: bool = told.endings.any { ending => match there {
             .Some(.Ok(text)) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
             .Some(.Err(why)) => ending.outcome is .Failed(expected) && expected == why,
             .None => ending.outcome is .Stuck,
         } }
-        if !is_told { t.show("untold", "$ops: $there") }
+        if !is_told { t.show("untold", "$version $ops: $there") }
         is_told
     }
 }

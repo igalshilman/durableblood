@@ -26,6 +26,9 @@ pub service Journal {
 /// the call it waits for, which is cancelled too: see `is_steady`.
 pub const CANCELLED: Failure = Failure { message: "cancelled", code: 409 }
 
+/// Whether a call failed as it was cancelled. Restate has one code for that and for whatever is there already: a promise, a workflow.
+fn Failure.is_cancellation(failure: Failure) -> bool { failure.code == CANCELLED.code && (failure.message.starts_with("cancel") || failure.message.starts_with("Cancel")) }
+
 /// Why a handler stops without a result.
 @derive(Eq, Show)
 pub enum Stop {

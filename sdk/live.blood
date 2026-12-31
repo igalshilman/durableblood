@@ -11,6 +11,8 @@ priv struct Session {
     priv to_perform: std.BTreeMap<Slot, ToPerform> = std.BTreeMap.new(),
     /// The results a cancellation has to wait for: see `is_steady`.
     priv steady: Vec<Slot> = [],
+    /// The results of calls: a cancellation is passed on to those.
+    priv calls: Vec<Slot> = [],
     /// Whether the invocation was cancelled, and the handler has yet to hear of it.
     priv is_cancelled: bool = false,
     /// The actions that weren't waited for yet.
@@ -91,6 +93,7 @@ priv fn splitmix(mut seed: u64) -> u64 {
 priv fn Session.issue(mut s: Session, command: Command) -> Issued needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
     let issued: Issued = s.write(command)?
     if is_steady(command) { s.steady.push(issued.slot) }
+    if command is .Call { .. } { s.calls.push(issued.slot) }
     issued
 }
 
@@ -203,8 +206,9 @@ priv fn Session.take(mut s: Session, slot: Slot) -> Option<str> needs { restate.
         .Ok(.Some(.Success(bytes))) => .Some(std.text.from_utf8_lossy(bytes.view_of())),
         .Ok(.Some(.Failure(failure))) => {
             // A call it was passed on to: so the handler hears of it.
-            if failure.code == CANCELLED.code { s.is_cancelled = false }
-            fail .Failed(Failure { message: failure.message.clone(), code: failure.code })
+            let why = Failure { message: failure.message.clone(), code: failure.code }
+            if s.calls.contains(slot) && why.is_cancellation() { s.is_cancelled = false }
+            fail .Failed(why)
         },
         .Ok(.Some(_)) => .None,
         .Ok(.None) | .Err(_) => fail .Interrupted,

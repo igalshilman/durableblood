@@ -424,7 +424,7 @@ priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
         .Some(.Ok(value)) => value.clone(),
         .Some(.Err(failure)) => {
             // A call it was passed on to: so the handler hears of it.
-            if failure.code == CANCELLED.code { a.is_cancelled = false }
+            if a.story.calls[a.call].entries[slot.raw.to_u64()].command is .Call { .. } && failure.is_cancellation() { a.is_cancelled = false }
             fail .Failed(failure.clone())
         },
         .None => fail .Interrupted,

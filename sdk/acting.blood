@@ -173,14 +173,15 @@ priv fn Acting.note(mut acting: Acting, news: restate.recovery.Notification) nee
         return if acting.is_cancelled { acting.cancel_callee() }
     }
     if news.handle != waits.result { return }
-    acting.done.push(match news.value {
+    let result: Result<Option<str>, Failure> = match news.value {
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
         .Failure(failure) => .Err(Failure { message: failure.message.clone(), code: failure.code }),
         .StateKeys(keys) => .Ok(.Some(ids_of(keys, waits.prefix))),
         .Void | .InvocationId(_) => .Ok(.None),
-    })
+    }
     // The handler hears of it by that.
-    if waits.callee.is_some() && news.value is .Failure(failure) && failure.code == CANCELLED.code { acting.is_cancelled = false }
+    if waits.callee.is_some() && result is .Err(why) && why.is_cancellation() { acting.is_cancelled = false }
+    acting.done.push(result)
     acting.waits = .None
 }
 

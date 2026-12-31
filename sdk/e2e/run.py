@@ -4,7 +4,7 @@
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks, or `actors` for the example with those. That takes a server that knows them. What they write stays in a temporary directory.
 """
-import base64, collections, concurrent.futures, http.server, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, collections, concurrent.futures, http.server, json, os, random, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = sys.argv[3]
@@ -12,10 +12,15 @@ work = tempfile.mkdtemp(prefix="examples-e2e-")
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 running = []
 
+# Below those that Linux and macOS give to outgoing connections, which could take one before it is listened to.
+ports = iter(random.sample(range(20_000, 32_000), 1_000))
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    for port in ports:
+        with socket.socket() as s:
+            try: s.bind(("127.0.0.1", port))
+            except OSError: continue
+            return port
 
 INGRESS, ADMIN, NODE = (free_port() for _ in range(3))
 PORTS = collections.defaultdict(free_port)
@@ -183,7 +188,9 @@ def agent(_):
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         second = pool.submit(call, "Chat/b/say", "hello")
         cancel(eventually("the second is in the line", lambda: request(ADMIN, "/query", query)[1]["rows"])[0]["id"])
-        expect("whoever waits for its turn and is cancelled never runs", second.result()[0], 409)
+        status, said = second.result()
+        # The SDK goes by these words: `is_cancellation` in journal.blood.
+        expect("whoever waits for its turn and is cancelled never runs", (status, said["message"][:6].lower()), (409, "cancel"))
     cancel(first)
     expect("and the one before it goes on until it is cancelled itself", outcome(first)[0], 409)
 
