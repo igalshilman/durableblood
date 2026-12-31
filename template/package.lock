@@ -4,38 +4,55 @@ Lock {
       name: "durable"
       url: "https://github.com/igalshilman/durableblood.git"
       version: "0.1.0"
-      commit: "5bd973b35d32f3565fa0eb661209bd5e4cd3c397"
-      hash: "blake3:9e6a04e94e56ea99c70d6dc6154343c910a22a9d59a030c1359c6c673bc5a27c"
+      commit: "a207fea02acbabc6afbff69ab9d34cd90b8a5f82"
+      hash: "blake3:ddcb0ed70af6f77c80f53b9a6a0b4bcb240bd4305da1fe716a69e9b51434bef3"
       path: "sdk"
-      deps: ["http", "restate"]
+      deps: ["http", "pulse", "restate"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:7b44134901587554e30a2448af4589fe8e8bf7d1c7ee732c5e4f19dc48d4404c"
+      path: "pkg/html"
     }
     LockedDep {
       name: "http"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.20"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:2bba78ea0e5668219b7c3b3cf3ec53b2b4b722baf3abffbf81cb9bfa3f2c4ba2"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f5ffc6d8b65db77945d09d02f06f6831aa0c194062d2b468979c3ae94b0bf827"
       path: "pkg/http"
-      deps: ["schedule", "tls", "tls.io"]
+      deps: ["html", "schedule", "tls", "tls.io"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
       name: "proto"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.20"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:dfb959e8c8c49993b2bed696ea277723ee2680dcf99e37c8852206644191d219"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:67f43365fab57ade6b299b227febc6d7e7e2b46dcf515e442e8980c88d8162cd"
       path: "pkg/proto"
+    }
+    LockedDep {
+      name: "pulse"
+      url: "https://github.com/igalshilman/durableblood.git"
+      version: "0.1.0"
+      commit: "a207fea02acbabc6afbff69ab9d34cd90b8a5f82"
+      hash: "blake3:ac7a23bd8ed4a976f00e20f3c1b13f6e308a12338231f8a2e9dcbf618a57152d"
+      path: "pulse"
+      caps: [.Clock, .Net, .Process, .Scheduler]
     }
     LockedDep {
       name: "restate"
       url: "https://github.com/igalshilman/durableblood.git"
       version: "9.0.0"
-      commit: "5bd973b35d32f3565fa0eb661209bd5e4cd3c397"
-      hash: "blake3:c047cba1f4b75f3898d487b8070d47804b8521dd2aa8cbecc16ecd3d7705ec86"
+      commit: "a207fea02acbabc6afbff69ab9d34cd90b8a5f82"
+      hash: "blake3:5715e907e66edb1d925883dcaef9fb590dd069b84db0398f17d76a19818fd622"
       path: "restate"
       deps: ["proto"]
     }
@@ -43,8 +60,8 @@ Lock {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:55e17b3475c7b70dd1545d79f9794cc14362ebdd2c1f3b3d2cac5577b8d0fa9a"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f100f2c5ecd7f5d72a682e2fef1eb601c3da48ea545c9463973704b392633b54"
       path: "pkg/schedule"
       caps: [.Clock]
     }
@@ -52,8 +69,9 @@ Lock {
       name: "tls"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:2197276542d1a673e59b91ff6c6868edadd8310c4cd2d654ce5e3e87b24f7def"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:e819c8b5ba13c7f8092233cdf04727fa7374ea8a5cf4ad6a2a654943867ce2b1"
       path: "pkg/tls"
       caps: [.Fs]
     }
@@ -61,8 +79,8 @@ Lock {
       name: "tls.io"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
-      hash: "blake3:388f5e9fff997bec8a75a5bb8b56e900a03917fae84067d6526769357aa29368"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:4e404bf6519c07ed4a0746f857b697c0511b27ac3f58b47780401f0741fff9e1"
       path: "pkg/tls/io"
       deps: ["tls"]
       caps: [.Fs, .Net]
