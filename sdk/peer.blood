@@ -14,8 +14,16 @@ enum Work {
 /// What came of it.
 struct Done { priv peer: u64, priv stream: u32, priv came: Came }
 
-priv enum Came {
+enum Came {
     Performed(Try, restate.RunExitResult)
+    /// Now it's up to a server.
+    Asks(Letter)
+    /// Which answered.
+    Answered(Try, restate.RunExitResult)
+    /// Or never got it, and is to be asked again.
+    Again(Try)
+    /// Or could not be asked: the system has no connection left.
+    NoRoom(Letter)
     WentOn(Exchange, Reply)
 }
 
@@ -25,14 +33,22 @@ struct Orders {
     priv steps: Vec<Job> = [],
     /// These may take long, so there are only so many at once.
     priv tries: pulse.Turns<Job>,
+    /// And these don't take a thread each, but a connection.
+    priv letters: pulse.Turns<Letter>,
 }
 
-fn Orders.new(most: u64) -> Orders requires most > 0 { Orders { tries: pulse.Turns.new(most) } }
+fn Orders.new(most: u64, requests: u64) -> Orders requires most > 0 && requests > 0 { Orders { tries: pulse.Turns.new(most), letters: pulse.Turns.new(requests) } }
 
-fn Job.do(move job: Job) -> Done needs { Actions, Runtime } {
+fn Job.do(move job: Job) -> Done needs { Actions, Runtime, http.HostLookup } {
     let Job { peer, stream, work } = move job
     let came: Came = match move work {
-        .Perform(one) => { let result: restate.RunExitResult = one.result(); .Performed(one, result) },
+        .Perform(one) => match one.go() {
+            .Over(result) => .Performed(one, result),
+            .Asks(sent) => match try addresses_of(sent) {
+                .Ok(addresses) => .Asks(Letter { peer, stream, one, sent, addresses, since: std.sys.Clock.now() }),
+                .Err(why) => .Performed(one, one.failed_by(why, std.sys.Clock.now())),
+            },
+        },
         .GoOn(exchange, happened) => { let (next, reply): (Exchange, Reply) = exchange.go_on(happened); .WentOn(next, reply) },
     }
     Done { peer, stream, came }
@@ -87,7 +103,7 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
     match move event {
         .Headers { stream, headers, end_stream } => {
             let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
-            let (exchange, head): (Exchange, Reply) = admit(keys, Request { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
+            let (exchange, head): (Exchange, Reply) = admit(keys, Door { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
             peer.talks.insert(stream, Talk { exchange: pulse.Strand.new<Exchange, Happened>(exchange) })
             peer.reply(stream, head, mut orders)
             if end_stream { peer.tell(stream, .Heard([], true), mut orders) }
@@ -107,7 +123,9 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
 fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
     let Done { stream, came, .. } = move done
     match move came {
-        .Performed(one, result) => {
+        .Asks(letter) | .NoRoom(letter) => if peer.talks.contains(stream) { orders.letters.add(letter) },
+        .Again(one) => if peer.talks.contains(stream) { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one) }) },
+        .Performed(one, result) | .Answered(one, result) => {
             peer.at_work = peer.at_work.filter { other => other != stream }
             peer.tell(stream, .Performed(one, result), mut orders)
         },
@@ -182,6 +200,7 @@ priv fn Peer.forget(mut peer: Peer, stream: u32, mut orders: Orders) {
     peer.at_work = peer.at_work.filter { other => other != stream }
     let id: u64 = peer.id
     orders.tries.keep { job => job.peer != id || job.stream != stream }
+    orders.letters.keep { letter => letter.peer != id || letter.stream != stream }
 }
 
 priv fn header(headers: Vec<http.H2Field>, name: str) -> str {

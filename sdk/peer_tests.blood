@@ -18,7 +18,7 @@ priv struct Caller {
     priv conn: http.H2Conn,
     priv output: std.bytes.Bytes,
     priv peer: Peer = Peer.meet(7),
-    priv orders: Orders = Orders.new(1_000),
+    priv orders: Orders = Orders.new(1_000, 1_000),
     /// Whether no thread has time for the handlers.
     priv is_busy: bool = false,
     /// Whether the connection is still there.
@@ -127,6 +127,45 @@ test "who has lost interest gets nothing performed, and the others do" {
         assert c.orders.tries.waiting() == 1 && c.goes_on
         c.performs(0, "\"to two\"")
         assert c.has_heard(two, "to two")
+    }
+}
+
+/// `carry` begins, and asks a server.
+priv fn Caller.begins(mut c: Caller) needs { Runtime, Actions, http.HostLookup, std.test.Asserts } {
+    let .Some(Job { peer, stream, work: .Perform(one) }) = c.orders.tries.next() else { assert false; return }
+    c.orders.tries.over()
+    c.peer.came((Job { peer, stream, work: .Perform(Try { name: "asks_for", input: "\"http://bank/pay\"", ..one }) }).do(), mut c.orders)
+}
+
+/// The next that waits for its turn has it, and comes to this.
+priv fn Caller.sends(mut c: Caller, came: |Letter| -> Came) needs { Runtime } {
+    let .Some(letter) = c.orders.letters.next() else { assert false; return }
+    c.orders.letters.over()
+    c.peer.came(letter.over(came(letter)), mut c.orders)
+    c.steps()
+    c.talks()
+}
+
+test "a request that never got there, or had no connection, is sent again until there is an answer" {
+    provide { std.sys.Clock.Test, OnRestate, PostOffice.Handlers, asks_for.Acts, Nobody.Acts, IsItself } {
+        let c = Caller.new()
+        let stream: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
+        c.begins()
+        assert c.orders.letters.waiting() == 1 && c.orders.tries.waiting() == 0
+        c.sends { letter => .NoRoom(letter.clone()) }
+        assert c.orders.letters.waiting() == 1 && c.orders.tries.waiting() == 0
+        c.sends { letter => .Again(letter.one.clone()) }
+        assert c.orders.letters.waiting() == 0 && c.orders.tries.waiting() == 1
+        c.begins()
+        c.sends { letter => .Answered(letter.one.clone(), .Success(std.bytes.of_str("\"paid\""))) }
+        assert c.has_heard(stream, "paid") && c.orders.letters.waiting() + c.orders.tries.waiting() == 0
+
+        // And nobody asks for who has lost interest.
+        let other: u32 = c.asks("/invoke/Post/parcel", journal_with(""))?
+        c.begins()
+        c.conn.cancel(other, mut c.output)
+        c.talks()
+        assert c.orders.letters.waiting() == 0
     }
 }
 
@@ -245,7 +284,7 @@ test "an actor whose action goes on says so, until that is over" {
         let stream: u32 = c.asks("/invoke/Tired/twice", first_start(1), false, restate.recovery.CONTENT_TYPE)?
         let heard: Vec<u8> = c.heard.get_cloned(stream) ?? []
         assert heard.is_empty()
-        let desk = Desk { orders: Orders.new(1) }
+        let desk = Desk { orders: Orders.new(1, 1) }
         assert desk.wakes_at() is .None
         c.peer.beat(mut c.orders)
         c.steps()

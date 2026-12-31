@@ -2,21 +2,21 @@
 namespace app;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve()? }
+    provide { durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve()? }
 }
 
 /// Where the bank is: from the environment, as is every address and key.
 priv fn bank() -> str needs { durable.Settings } { durable.Settings.get("BANK") ?? "http://localhost:7070" }
 
 @derive(durable.Act)
-pub fn charge(order: Order, once: str) -> str needs { http.Client, durable.Settings } fails { durable.Trouble } {
-    durable.post<Order, str>("${bank()}/charges", order, once)?
+pub fn charge(order: Order, once: str) -> durable.Request<str> needs { durable.Settings } {
+    durable.post("${bank()}/charges", order, once)
 }
 
 /// Tried until it works: so the bank has to be fine with an order that it never charged.
 @derive(durable.ActForever)
-pub fn refund(id: str, once: str) needs { http.Client, durable.Settings } fails { durable.Trouble } {
-    let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
+pub fn refund(id: str, once: str) -> durable.Request<durable.Nothing> needs { durable.Settings } {
+    durable.post("${bank()}/refunds", id, once)
 }
 
 /// All actions are here, or nobody performs them.

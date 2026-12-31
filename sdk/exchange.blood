@@ -22,12 +22,12 @@ struct Reply {
 }
 
 /// Somebody asks for something, and may or may not.
-fn admit(keys: Vec<restate.IdentityKey>, request: Request, signature: restate.Signature) -> (Exchange, Reply) needs { Handlers, std.sys.Clock } {
+fn admit(keys: Vec<restate.IdentityKey>, request: Door, signature: restate.Signature) -> (Exchange, Reply) needs { Handlers, std.sys.Clock } {
     if refusal(keys, request.path, signature) is .Some(refused) { all_said(refused) } else { open_exchange(request) }
 }
 
 /// Somebody who may asks for something. For an invocation Restate is told at once that its handler is there.
-fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
+fn open_exchange(request: Door) -> (Exchange, Reply) needs { Handlers } {
     if answer_to(request) is .Some(answer) { return all_said(answer) }
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
     let kind: Kind = for one in served() { if one.service == parts[1] && one.name == parts[2] { break one.kind } } else { .Service }

@@ -1,12 +1,12 @@
 /// What the endpoint says to who asks for something other than an invocation.
 namespace durable;
 
-struct Request { priv path: str, priv content_type: str = "" }
+struct Door { priv path: str, priv content_type: str = "" }
 
 struct Response { priv status: u16 = 200, priv content_type: str = "text/plain", priv body: Vec<u8> = [] }
 
 /// `.None` for an invocation of a handler that is served.
-fn answer_to(request: Request) -> Option<Response> needs { Handlers } {
+fn answer_to(request: Door) -> Option<Response> needs { Handlers } {
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
     if parts == ["health"] { return .Some(Response {}) }
     if parts == ["discover"] {

@@ -44,25 +44,41 @@ test "a strand is told everything once, in order, by one at a time" {
 }
 
 test "only so many go on at once, and whoever came first is next" {
-    let count: u64 = each_sequence(5, 7) { ops =>
+    let count: u64 = each_sequence(6, 7) { ops =>
         let turns: Turns<u64> = Turns.new<u64>(2)
         let waiting: Vec<u64> = []
         let going_on: u64 = 0
+        let room: u64 = 2
         let is_closed: bool = false
         for i in 0..ops.len() {
             match ops[i] {
                 0 => { turns.add(i); waiting.push(i) },
                 1 => {
-                    let next: Option<u64> = if is_closed || going_on == 2 { .None } else { waiting.try_remove(0) }
+                    let next: Option<u64> = if is_closed || going_on >= room { .None } else { waiting.try_remove(0) }
                     if next.is_some() { going_on += 1 }
                     assert turns.next() == next
                 },
-                2 => if going_on > 0 { turns.over(); going_on -= 1 },
+                2 => if going_on > 0 { turns.over(); going_on -= 1; room = 2 },
+                // One is always tried again, or nobody would find out that there is room.
+                4 => if going_on > 0 { turns.over_for_want_of_room(); going_on -= 1; room = 1 },
                 3 => { turns.keep { one => one % 2 == 0 }; waiting = waiting.filter { one => one % 2 == 0 } },
                 _ => { turns.close(); is_closed = true },
             }
             assert turns.going_on() == going_on
         }
     }
-    assert count == 78_125
+    assert count == 279_936
+}
+
+priv fn begins(mut turns: Turns<u64>) -> u64 { let count: u64 = 0; while turns.next().is_some() { count += 1 }; count }
+
+test "where there is no room for all, some is left, and more is tried again bit by bit" {
+    let turns: Turns<u64> = Turns.new<u64>(100)
+    for i in 0u64..200 { turns.add(i) }
+    assert begins(mut turns) == 100
+    turns.over_for_want_of_room()
+    // 99 go on, and 75 may.
+    assert begins(mut turns) == 0
+    for _ in 0..24 { turns.over() }
+    assert turns.going_on() == 75 && begins(mut turns) == 24
 }

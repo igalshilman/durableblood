@@ -3,8 +3,9 @@
 /// A handler is a future, as in Rust: it is asked how far it gets, says what it waits for, and is asked again when that is there. In
 /// between it has neither a thread nor a stack, so a crew of one thread for each core goes round all of them.
 ///
-/// An action may wait anywhere, so each is a task, with a stack and a thread until it is over. It can start tasks of its own. However
-/// many there are, they never get the threads of the crew.
+/// An action that gives a request is over at once, and the courier waits for the answers to all of them. Any other may wait anywhere, so
+/// each is a task, with a stack and a thread until it is over. It can start tasks of its own. However many there are, they never get the
+/// threads of the crew.
 namespace durable;
 
 /// In nanoseconds: how long the actions that go on have when the service is stopped. Whoever runs it often gives it ten seconds.
@@ -27,14 +28,17 @@ struct Desk {
 }
 
 /// Serves on HTTP/2, without TLS, as Restate talks to who isn't told otherwise, until it is stopped or the port fails.
-fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most: u64) needs { Actions, Runtime, pulse.Sockets, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most: u64, requests: u64) needs { Actions, Runtime, pulse.Sockets, Web, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let sockets: pulse.Loop = pulse.Loop.open(move listener, [.Term, .Int])?
     defer sockets.close()
     let pool: pulse.Pool<Job, Done> = pulse.Pool.open<Job, Done>(sockets.waker()?)
     defer pool.close()
-    let desk = Desk { orders: Orders.new(most) }
-    scope {
+    let courier: Courier = Courier.open()?
+    defer courier.release()
+    let desk = Desk { orders: Orders.new(most, requests) }
+    provide { http.HostLookup.Cached(KNOWN_FOR) } { scope {
         let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => pool.crew { move job => job.do() }; 0u64 } }
+        let trips = fork { courier.go { move done => pool.tell(done) } }
         let tasks: pulse.Tasks = pulse.Tasks.none()
         while desk.goes_on(sockets) {
             let waited = try sockets.wait(desk.wakes_at())
@@ -48,19 +52,22 @@ fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most:
                 let ticket: u64 = pool.begin(mut tasks, job)
                 tasks.keep(ticket, fork { pool.task(ticket) { move job => job.do() } })
             }
+            while desk.orders.letters.next() is .Some(letter) { courier.send(letter) }
             desk.speak(mut sockets)
         }
         std.sys.Process.exit(0)
         pool.dismiss()
+        courier.dismiss()
         std.tasks.Task.join_ok(move crew)
+        std.tasks.Task.join_ok(move trips)
         tasks.join()
-    }
+    } }
 }
 
 /// When it is to stop, actions that go on are finished, and Restate told what came of them.
 fn Desk.goes_on(desk: Desk, sockets: pulse.Loop) -> bool needs { std.sys.Clock } {
     let .Some(until) = desk.until else { return true }
-    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.steps > 0 || sockets.owes())
+    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.orders.letters.going_on() + desk.steps > 0 || sockets.owes())
 }
 
 /// When there is something to do, if nobody says anything.
@@ -90,6 +97,7 @@ fn Desk.note(mut desk: Desk, event: pulse.Event, keys: Vec<restate.IdentityKey>,
         .Signal(signal) => if desk.until is .None {
             desk.until = .Some(std.sys.Clock.now() + TO_FINISH)
             desk.orders.tries.close()
+            desk.orders.letters.close()
             sockets.let_nobody_in()
             for peer in mut desk.peers { peer.part() }
         } else if signal is .Int { desk.until = .Some(0) },
@@ -98,7 +106,12 @@ fn Desk.note(mut desk: Desk, event: pulse.Event, keys: Vec<restate.IdentityKey>,
 
 /// Takes what came of a job.
 fn Desk.take(mut desk: Desk, move one: Done) {
-    if one.came is .Performed(_, _) { desk.orders.tries.over() } else { desk.steps -= 1 }
+    match one.came {
+        .Performed(_, _) | .Asks(_) => desk.orders.tries.over(),
+        .Answered(_, _) | .Again(_) => desk.orders.letters.over(),
+        .NoRoom(_) => desk.orders.letters.over_for_want_of_room(),
+        .WentOn(_, _) => desk.steps -= 1,
+    }
     let id: u64 = one.peer
     let .Some(at) = desk.peers.find_index({ peer => peer.id == id }) else { return }
     desk.peers[at].came(one, mut desk.orders)
@@ -112,5 +125,6 @@ fn Desk.speak(mut desk: Desk, mut sockets: pulse.Loop) needs { std.sys.Net, std.
 /// Restate makes another connection.
 priv fn Desk.forget(mut desk: Desk, id: u64) {
     desk.orders.tries.keep { job => job.peer != id }
+    desk.orders.letters.keep { letter => letter.peer != id }
     desk.peers = desk.peers.filter { peer => peer.id != id }
 }

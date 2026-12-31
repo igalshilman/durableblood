@@ -1,10 +1,12 @@
 /// # 14. Calling a real service
 ///
-/// So far the actions only printed something. These call a bank over HTTP. `durable.post` sends `once` as the idempotency key. When the
-/// bank is down it reports that, and the action is tried again. When the bank says no, the action fails for good.
+/// So far the actions only printed something. These call a bank over HTTP. An action returns the request, made with `durable.post`, and the
+/// SDK sends it and waits for the answer. `once` goes along as the idempotency key. When the bank is down the request is sent again. When
+/// the bank says no, the action fails for good. For the handler nothing changes: `charge_card.run(charge)` still gives the payment.
 ///
-/// The model never runs an action, so **each action needs a test of its own**. `http.Client.Stub` stands in for the bank there: you tell it
-/// what to answer, and it records what it was sent. `expect_performed_by_actions` checks that the handler only uses actions that exist.
+/// The model never runs an action, so **each action needs a test of its own**. No bank is needed for that. The test calls the function,
+/// looks at the request in `asks`, and gives `answered` what the bank might say. `expect_performed_by_actions` checks that the handler only
+/// uses actions that exist.
 namespace tutorial.real;
 
 @derive(durable.Value)
@@ -16,15 +18,15 @@ priv fn bank() -> str needs { durable.Settings } { durable.Settings.get("BANK") 
 
 /// Returns the number of the payment.
 @derive(durable.Act)
-pub fn charge_card(charge: Charge, once: str) -> str needs { http.Client, durable.Settings } fails { durable.Trouble } {
-    durable.post<Charge, str>("${bank()}/charges", charge, once)?
+pub fn charge_card(charge: Charge, once: str) -> durable.Request<str> needs { durable.Settings } {
+    durable.post("${bank()}/charges", charge, once)
 }
 
 /// An `ActForever` is tried again whatever the bank says, even after a 404. So the bank has to accept a refund for something it never
-/// charged. If yours doesn't, catch that error here and return.
+/// charged. If yours answers with a 404 then, add `.or(404, durable.Nothing {})` to the request.
 @derive(durable.ActForever)
-pub fn refund_card(id: str, once: str) needs { http.Client, durable.Settings } fails { durable.Trouble } {
-    let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
+pub fn refund_card(id: str, once: str) -> durable.Request<durable.Nothing> needs { durable.Settings } {
+    durable.post("${bank()}/refunds", id, once)
 }
 
 @derive(durable.Service)
@@ -56,48 +58,40 @@ test "a customer pays, or gets the money back" {
         stories
     }
     // Then a check that every action in those stories is in `Checkout.Actions`.
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
+    provide { durable.Settings.Of([]), Checkout.Actions } {
         stories.expect_performed_by_actions()
     }
 }
 
 test "the bank gets the right requests" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
-        // What the bank answers.
-        http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
-        http.ClientStubCtrl.on_post("/refunds", 204, "")
+    provide { durable.Settings.Of([]) } {
+        // The key is one of our choice.
+        let charged = charge_card(book(), "key-1").asks
+        assert charged.url.ends_with("/charges")
+        assert charged.body == .Json("{\"id\":\"c1\",\"item\":\"book\",\"cents\":900}")
+        assert charged.headers.get("idempotency-key") == .Some("key-1")
 
-        // `perform` runs the real action, with a key of our choice.
-        assert (try charge_card_action.perform(book(), "key-1")) == .Ok("payment-7")
-        assert (try refund_card_action.perform("c1", "key-2")) is .Ok(_)
-
-        // What the bank was sent.
-        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
-        assert sent.len() == 2
-        assert sent[0].url.ends_with("/charges")
-        assert sent[0].body == .Json("{\"id\":\"c1\",\"item\":\"book\",\"cents\":900}")
-        assert sent[0].headers.get("idempotency-key") == .Some("key-1")
-        assert sent[1].url.ends_with("/refunds")
-        assert sent[1].body == .Json("\"c1\"")
-        assert sent[1].headers.get("idempotency-key") == .Some("key-2")
+        let refunded = refund_card("c1", "key-2").asks
+        assert refunded.url.ends_with("/refunds")
+        assert refunded.body == .Json("\"c1\"")
+        assert refunded.headers.get("idempotency-key") == .Some("key-2")
     }
 }
 
 test "a refused charge is final, and a bank that is down is asked again" {
-    for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
-            http.ClientStubCtrl.on_post("/charges", status, "")
-            let answer = try charge_card_action.perform(book())
-            assert if is_final { answer is .Err(.ForGood(_)) } else { answer is .Err(.Retry(_)) }
-        }
+    provide { durable.Settings.Of([]) } {
+        let asked = charge_card(book(), "key-1")
+        assert (try asked.answered(200, "\"payment-7\"")) == .Ok("payment-7")
+        assert (try asked.answered(402, "")) is .Err(.ForGood(_))
+        assert (try asked.answered(503, "")) is .Err(.Retry(_))
     }
 }
 
 // Two things are left that these tests can't tell you. Does the bank understand the requests? Try them on its sandbox. Does Restate
 // behave like the model? The SDK's own tests cover that, by running these lessons on a real server.
 //
-// Try it: charge at "/charge" instead of "/charges". The first test still passes, since the model never runs the action. The other two
-// fail.
+// Try it: charge at "/charge" instead of "/charges". The first test still passes, since the model never runs the action. The second
+// one fails.
 //
 // This is enough to write a service of your own. `AGENTS.md` has the steps and the reference. The last two lessons are about workflows and
 // actors, for when you need them.

@@ -180,19 +180,31 @@ struct Try {
     priv failed: u32 = 0,
 }
 
-/// Performs it.
-fn Try.result(one: Try) -> restate.RunExitResult needs { Actions, std.sys.Clock } {
+/// What comes of a try, or the request that it is up to.
+enum Tried {
+    Over(restate.RunExitResult)
+    Asks(Sent)
+}
+
+/// Performs it, or goes on with what the server said to its request.
+fn Try.go(one: Try, sent: Option<Sent> = .None) -> Tried needs { Actions, std.sys.Clock } {
     let started: u64 = std.sys.Clock.now()
-    let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone() }
+    let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone(), sent: sent.clone() }
     let tried = try Actions.perform(mut call)
     match tried {
-        .Err(.ForGood(failure)) => if one.retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
-        .Err(.Retry(why)) => failed_once(started, why),
+        .Err(why) => .Over(one.failed_by(why, started)),
         .Ok(_) => match call.output {
-            .Some(.Ok(output)) => .Success(std.bytes.of_str(output)),
-            .Some(.Err(failure)) => .TerminalFailure(failure_to_core(failure)),
-            .None => failed_once(started, "nobody performs ${one.name}: the actions here lack ${one.name}.Acts"),
+            .Some(.Ok(output)) => .Over(.Success(std.bytes.of_str(output))),
+            .Some(.Err(failure)) => .Over(.TerminalFailure(failure_to_core(failure))),
+            .None => if call.sent is .Some(asked) { .Asks(asked.clone()) } else { .Over(failed_once(started, "nobody performs ${one.name}: the actions here lack ${one.name}.Acts")) },
         },
+    }
+}
+
+fn Try.failed_by(one: Try, why: Trouble, started: u64) -> restate.RunExitResult needs { std.sys.Clock } {
+    match why {
+        .ForGood(failure) => if one.retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
+        .Retry(message) => failed_once(started, message),
     }
 }
 

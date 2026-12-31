@@ -4,7 +4,7 @@
 Usage: run.py DIRECTORY RESTATE_SERVER VERSION: where the executables of the examples are, the server, and
 the version of the protocol it speaks, or `actors` for the example with those. That takes a server that knows them. What they write stays in a temporary directory.
 """
-import base64, collections, concurrent.futures, http.server, json, os, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, collections, concurrent.futures, http.server, json, os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = sys.argv[3]
@@ -36,12 +36,17 @@ def start_example(name, key=None, port=None):
     guarded = {} if name == "app" else {KEYS: key or id_in_log("server", r"(publickeyv1_\w+)")}
     return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded)
 
+CROWD = 400
+# For all of them, here and in the programs that are started. A Mac gives 256.
+few, many = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (4_096 if many == resource.RLIM_INFINITY else min(many, max(few, 4_096)), many))
+
 class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
     whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund.
-    The refunds for `crowd` have an answer when all hundred are there."""
+    The refunds for `crowd` have an answer when all of them are there: more than there can be threads."""
     asked, done, lock = collections.Counter(), {}, threading.Lock()
-    crowd = threading.Barrier(100, timeout=20)
+    crowd = threading.Barrier(CROWD, timeout=20)
 
     def do_POST(self):
         key, what = self.headers["idempotency-key"], json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -158,8 +163,8 @@ def shop(process):
     began = time.time()
     expect("one handler makes ten slow refunds, all at the same time", (call("Shop/recall", ids)[0], time.time() - began < 5), (200, True))
     expect("each of them once", [refunded(id) for id in ids], [[id] for id in ids])
-    ids = [f"crowd{n}" for n in range(100)]
-    expect("a hundred wait for each other", (call("Shop/recall", ids)[0], Bank.crowd.broken, [len(refunded(id)) for id in ids]), (200, False, [1] * 100))
+    ids = [f"crowd{n}" for n in range(CROWD)]
+    expect("four hundred wait for each other", (call("Shop/recall", ids)[0], Bank.crowd.broken, [len(refunded(id)) for id in ids]), (200, False, [1] * CROWD))
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")
@@ -382,7 +387,7 @@ def main():
     # Its key is made here, as `openssl genpkey -algorithm ed25519` makes one. The server says what the public half is.
     with open(os.path.join(work, "private.pem"), "w") as pem:
         pem.write("-----BEGIN PRIVATE KEY-----\n" + base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + os.urandom(32)).decode() + "\n-----END PRIVATE KEY-----\n")
-    http.server.ThreadingHTTPServer.request_queue_size = 200
+    http.server.ThreadingHTTPServer.request_queue_size = 1_000
     bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
     threading.Thread(target=bank.serve_forever, daemon=True).start()
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
@@ -413,7 +418,8 @@ finally:
     # With whatever they started: `restate-server` from npm is a script that starts the real one.
     for process in running:
         try: os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
+        # It has ended by itself. A Mac calls that not permitted.
+        except (ProcessLookupError, PermissionError): pass
         process.wait()
     # The logs stay if something went wrong. What the server stored is large.
     shutil.rmtree(work if not failed else os.path.join(work, "data"), ignore_errors=True)

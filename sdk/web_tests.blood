@@ -1,32 +1,34 @@
-/// Actions over HTTP, against a server that isn't there.
+/// Actions over HTTP. Nothing is sent: see `courier_tests.blood` for that.
 namespace durable;
 
 test "a request says what, and that it is the same as before" {
-    let asked = try request_of("http://bank/charges", "five", "inv/1")
-    let .Ok(request) = move asked else { assert false; return }
-    assert request.method == .Post && request.url == "http://bank/charges"
-    assert request.headers.get("idempotency-key") == .Some("inv/1") && request.body.default_content_type() == .Some("application/json")
+    let r: Request<str> = post("http://bank/charges", "five", "inv/1")
+    assert r.asks.method == .Post && r.asks.url == "http://bank/charges" && r.asks.body == .Json("\"five\"")
+    assert r.asks.headers.get("idempotency-key") == .Some("inv/1") && r.asks.timeout.total_ms == 60_000
+    // Whatever an actor calls it.
+    let odd: Request<str> = post("http://bank/charges", "five", "a\nb")
+    assert odd.asks.headers.get("idempotency-key") == .Some("a%0Ab") && odd.within(5).asks.timeout.total_ms == 5
+}
+
+test "a header that can't be one is a mistake, and nobody hears its value" {
+    let r: Request<str> = post<u64, str>("http://bank", 5, "once").header("authorization", "Bearer key")?
+    assert r.asks.headers.get("authorization") == .Some("Bearer key")
+    assert (try r.header("x-key", "secret\n")) is .Err(.ForGood(why)) && why.message == "`x-key` can't be a header with that value"
 }
 
 test "who says no means it, and who can't tell is asked again" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        http.ClientStubCtrl.on_post("/ok", 201, "\"paid\"")
-        assert (try post<u64, str>("http://bank/ok", 5, "once")) == .Ok("paid")
-        for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .None), (500, .None), (503, .None)] {
-            http.ClientStubCtrl.on_post("/$status", status, "no")
-            let found = try post<u64, str>("http://bank/$status", 5, "once")
-            assert if found is .Err(.ForGood(why)) { code == .Some(why.code) && why.message == "http://bank/$status says $status: no" } else { found is .Err(.Retry(_)) && code.is_none() }
-        }
-        http.ClientStubCtrl.on_post("/garbage", 200, "<html>")
-        assert (try post<u64, str>("http://bank/garbage", 5, "once")) is .Err(.Retry(_))
-        for status in [200u16, 204] {
-            http.ClientStubCtrl.on_post("/silent$status", status, "")
-            assert (try post<u64, Nothing>("http://bank/silent$status", 5, "once")) == .Ok(Nothing {})
-            assert (try post<u64, str>("http://bank/silent$status", 5, "once")) == .Err(.Retry("http://bank/silent$status says $status, and nothing else"))
-        }
-        http.ClientStubCtrl.on_error(.Post, .Exact { path: "/slow" }, .Timeout { phase: .Header })
-        assert (try post<u64, str>("http://bank/slow", 5, "once")) is .Err(.Retry(_))
-        // Nothing that a header can have.
-        assert (try post<u64, str>("http://bank/ok", 5, "a\nb")) is .Err(.ForGood(_))
+    let r: Request<str> = post("http://bank", 5u64, "once")
+    assert (try r.answered(201, "\"paid\"")) == .Ok("paid")
+    for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .None), (500, .None), (503, .None)] {
+        let found = try r.answered(status, "no")
+        assert if found is .Err(.ForGood(why)) { code == .Some(why.code) && why.message == "http://bank says $status: no" } else { found is .Err(.Retry(_)) && code.is_none() }
     }
+    for says in ["<html>", "", "5"] { assert (try r.answered(200, says)) == .Err(.Retry("http://bank says 200, and not what it should: $says")) }
+    let nothing: Request<Nothing> = post("http://bank", 5u64, "once")
+    for status in [200u16, 204] { assert (try nothing.answered(status, "")) == .Ok(Nothing {}) }
+}
+
+test "a status may mean something" {
+    let r: Request<str> = post<u64, str>("http://bank", 5, "once").or(402, "closed")
+    assert (try r.answered(402, "{}")) == .Ok("closed") && (try r.answered(404, "{}")) is .Err(.ForGood(_))
 }

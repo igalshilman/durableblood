@@ -37,7 +37,7 @@ Run the tests of a lesson with `make lesson N=3`.
 | `check` | steps and values that no law covers, and answers that nobody listens to | a misunderstanding of the task. The laws have to come from the task |
 | `beside` | races between callers | races that take more callers than you gave it |
 | `cancellations`, `dropped` | things that aren't undone after a cancellation | |
-| Tests of actions, with `http.Client.Stub` | a wrong address, body or key, and a refusal that is retried | whether the other service agrees with you |
+| Tests of actions, that look at the request | a wrong address, body or key, and a refusal that is retried | whether the other service agrees with you |
 | `make try` | handlers and actions that no test reaches, and names that are used twice | |
 
 For each handler, start with `check` and one or two laws. Add a protocol where the order matters, as with money. Use `beside` for everything

@@ -29,28 +29,23 @@ test "a customer has either paid or been refunded" {
     }
 }
 
-// The actions in main.blood are tested one by one. The stub answers in place of the bank.
+// An action in main.blood returns its request, and the SDK sends it. So these tests need no bank.
 
 test "the bank gets the right requests" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Actions } {
-        http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
-        http.ClientStubCtrl.on_post("/refunds", 204, "")
-        assert (try charge_action.perform(an_order(), "key-1")) == .Ok("payment-7")
-        assert (try refund_action.perform("1", "key-2")) is .Ok(_)
-        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
-        assert sent.len() == 2 && sent[0].url.ends_with("/charges") && sent[1].url.ends_with("/refunds")
-        assert sent[0].body == .Json("{\"id\":\"1\",\"cents\":1500}") && sent[1].body == .Json("\"1\"")
-        assert sent[0].headers.get("idempotency-key") == .Some("key-1") && sent[1].headers.get("idempotency-key") == .Some("key-2")
+    provide { durable.Settings.Of([]) } {
+        let charged = charge(an_order(), "key-1").asks
+        assert charged.url.ends_with("/charges") && charged.body == .Json("{\"id\":\"1\",\"cents\":1500}") && charged.headers.get("idempotency-key") == .Some("key-1")
+        let refunded = refund("1", "key-2").asks
+        assert refunded.url.ends_with("/refunds") && refunded.body == .Json("\"1\"") && refunded.headers.get("idempotency-key") == .Some("key-2")
     }
 }
 
 test "a refused charge is final, and a busy bank is asked again" {
-    // 402 means that the customer can't pay, and 503 that the bank is busy.
-    for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Actions } {
-            http.ClientStubCtrl.on_post("/charges", status, "")
-            let answer = try charge_action.perform(an_order())
-            assert if is_final { answer is .Err(.ForGood(_)) } else { answer is .Err(.Retry(_)) }
-        }
+    provide { durable.Settings.Of([]) } {
+        let asked = charge(an_order(), "key-1")
+        assert (try asked.answered(200, "\"payment-7\"")) == .Ok("payment-7")
+        // 402 means that the customer can't pay, and 503 that the bank is busy.
+        assert (try asked.answered(402, "")) is .Err(.ForGood(_))
+        assert (try asked.answered(503, "")) is .Err(.Retry(_))
     }
 }

@@ -118,23 +118,16 @@ test "the stock counts right" {
 
 test "the real shop has all the actions" {
     let stories: durable.Stories<str> = provide { Test } { durable.explore(Shop.checkout_handler, book("1", LARGE), one_book()) }
-    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Shop.Actions } {
-        http.ClientStubCtrl.on_post("/charges", 200, "\"payment\"")
-        http.ClientStubCtrl.on_post("/refunds", 200, "null")
-        stories.expect_performed_by_actions()
-        assert (try charge_action.perform(book("1", 5))) == .Ok("payment")
-        assert (try refund_action.perform("1", "again")) is .Ok(_)
-        let sent: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
-        assert sent.len() == 2 && sent[1].url.ends_with("/refunds") && sent[1].body == .Json("\"1\"") && sent[1].headers.get("idempotency-key") == .Some("again")
-    }
+    provide { std.sys.Stdio.Capture, durable.Settings.Of([]), Shop.Actions } { stories.expect_performed_by_actions() }
 }
 
-test "the real shop refuses who doesn't pay, and asks again when the bank is down" {
-    for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Shop.Actions } {
-            http.ClientStubCtrl.on_post("/charges", status, "")
-            let refused = try charge_action.perform(book("1", 5))
-            assert if is_final { refused is .Err(.ForGood(_)) } else { refused is .Err(.Retry(_)) }
-        }
+test "the bank gets the right requests, and what it says is understood" {
+    provide { durable.Settings.Of([]) } {
+        let (pays, back) = (charge(book("1", 5), "once"), refund("1", "again"))
+        assert pays.asks.url.ends_with("/charges") && pays.asks.body == .Json(std.json.encode(book("1", 5)))
+        assert back.asks.url.ends_with("/refunds") && back.asks.body == .Json("\"1\"") && back.asks.headers.get("idempotency-key") == .Some("again")
+        assert (try pays.answered(200, "\"payment\"")) == .Ok("payment") && (try back.answered(200, "null")) is .Ok(_)
+        // Who doesn't pay is refused, and a bank that is down is asked again.
+        assert (try pays.answered(402, "")) is .Err(.ForGood(_)) && (try pays.answered(503, "")) is .Err(.Retry(_))
     }
 }

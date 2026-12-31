@@ -2,7 +2,7 @@
 namespace durable;
 
 test "actions leave threads for the handlers" {
-    assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 249 && most_actions(8, 254, 4) == 8
+    assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 248 && most_actions(8, 254, 4) == 8
     // Where there can hardly be any threads, and for who asks for none.
     assert most_actions(AS_MANY_AS_CAN_BE, 3, 4) == 1 && most_actions(0, 254, 4) == 1
 }
@@ -27,7 +27,7 @@ priv layer Seller.Slow: Seller {
 test "an action has tasks of its own, that wait at the same time" {
     provide { std.sys.Clock.Test, Seller.Slow, std.tasks.PoolTasks, Nobody.Acts, cheapest.Acts } {
         let asked = Try { slot: Slot { raw: 1 }, name: "cheapest", input: "[\"ann\",\"bob\"]", once: "inv_1/1" }
-        assert asked.result() is .Success(cents) && std.text.from_utf8_lossy(cents.view_of()) == "5"
+        assert asked.go() is .Over(.Success(cents)) && std.text.from_utf8_lossy(cents.view_of()) == "5"
     }
 }
 
@@ -36,7 +36,7 @@ test "an action that is over makes room for the next, and a service that stops b
         let sockets: pulse.Loop = pulse.Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?, [.Term])?
         defer sockets.close()
         let one: Try = Try { slot: Slot { raw: 1 }, name: "carry", input: "", once: "" }
-        let desk = Desk { orders: Orders.new(1) }
+        let desk = Desk { orders: Orders.new(1, 1) }
         for stream in 1u32..4 { desk.orders.tries.add(Job { peer: 1, stream, work: .Perform(one.clone()) }) }
         let is_over: Done = Done { peer: 1, stream: 1, came: .Performed(one, .Success([])) }
         assert desk.orders.tries.next() is .Some(_) && desk.orders.tries.next() is .None
@@ -49,6 +49,28 @@ test "an action that is over makes room for the next, and a service that stops b
     }
 }
 
+test "a service that stops waits for the answers it asked for, and asks for no more" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
+        let sockets: pulse.Loop = pulse.Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?, [.Term])?
+        defer sockets.close()
+        let one: Try = Try { slot: Slot { raw: 1 }, name: "carry", input: "", once: "" }
+        let sent = Sent { asks: http.ClientRequest.get("http://bank"), means: [] }
+        let letter = Letter { peer: 1, stream: 1, one, sent, addresses: [], since: 0 }
+        let desk = Desk { orders: Orders.new(1, 2) }
+        for _ in 0..4 { desk.orders.letters.add(letter.clone()) }
+        assert desk.orders.letters.next() is .Some(_) && desk.orders.letters.next() is .Some(_) && desk.orders.letters.next() is .None
+        desk.take(letter.over(.Answered(letter.one.clone(), .Success([]))))
+        assert desk.orders.letters.next() is .Some(_)
+        // Whoever had no connection makes no room for another.
+        desk.take(letter.over(.NoRoom(letter.clone())))
+        assert desk.orders.letters.next() is .None
+        desk.note(.Signal(.Term), [], mut sockets)
+        assert desk.goes_on(sockets)
+        desk.take(letter.over(.Again(letter.one.clone())))
+        assert desk.orders.letters.next() is .None && !desk.goes_on(sockets)
+    }
+}
+
 test "a service that stops says first what it still has to say" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
         std.sim.Env.seed(1)
@@ -58,7 +80,7 @@ test "a service that stops says first what it still has to say" {
         defer sockets.close()
         let caller: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
         defer std.sys.Net.close_quiet(move caller)
-        let desk = Desk { orders: Orders.new(1) }
+        let desk = Desk { orders: Orders.new(1, 1) }
         for event in sockets.wait()? { desk.note(event, [], mut sockets) }
         desk.note(.Signal(.Term), [], mut sockets)
         // There is no room for it.

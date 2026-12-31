@@ -40,8 +40,7 @@ pub fn Pool.crew<J: std.Portable + std.Storable, D: std.Portable>(p: Pool<J, D>,
     loop {
         let next = try p.steps.recv()
         let .Ok(job) = move next else { return }
-        let _told = p.done.send((0, does(move job)))
-        p.waker.wake()
+        p.tell(does(move job))
     }
 }
 
@@ -52,6 +51,9 @@ pub fn Pool.task<J: std.Portable + std.Storable, D: std.Portable>(p: Pool<J, D>,
     let _told = p.done.send((ticket, does(move job)))
     p.waker.wake()
 }
+
+/// Tells the loop of something that is done, by whoever does it.
+pub fn Pool.tell<J: std.Portable, D: std.Portable>(p: Pool<J, D>, move came: D) { let _told = p.done.send((0, move came)); p.waker.wake() }
 
 /// The tasks that go on. Only the loop knows them.
 pub linear struct Tasks { priv going_on: Vec<Task>, priv begun: u64 }

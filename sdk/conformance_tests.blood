@@ -440,7 +440,7 @@ priv fn live_through(mut t: std.Tape, input: str, version: restate.Version) -> O
             // It crashes. What it did is done, and nobody hears of it.
             is_lost = true
             is_behind = true
-            for one in r.visit.going_on { if t.bool() { let _ = one.result() } }
+            for one in r.visit.going_on { if t.bool() { let _ = one.go() } }
             r.visit = Visit.over()
             r.proposed = []
             r.retries += 1

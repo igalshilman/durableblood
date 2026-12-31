@@ -86,9 +86,7 @@ Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durab
 
 ```blood
 @derive(durable.Act)
-pub fn charge(order: Order, once: str) -> str needs { http.Client } fails { durable.Trouble } {
-    durable.post<Order, str>("https://bank/charges", order, once)?
-}
+pub fn charge(order: Order, once: str) -> durable.Request<str> { durable.post("https://bank/charges", order, once) }
 
 @derive(durable.Service)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
@@ -138,8 +136,10 @@ that old code started. Restate avoids that by finishing a run on the version it 
 **Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited.
 
 A service talks HTTP/2 with Restate, on an event loop. A handler is like a future in Rust: a thread runs it until it has to wait, and is
-then free for another one, so thousands can wait at the same time in one process. An action is a task with a stack of its own. It can
-wait anywhere, and start more tasks. About 250 actions run at once, each on a thread, and they never take the threads of the handlers.
+then free for another one, so thousands can wait at the same time in one process. An action that asks another
+service over HTTP returns the request, and one thread waits for the answers to all of them, so thousands can go on at once. Any other
+action is a task with a stack and a thread of its own. It can wait anywhere, and start more tasks. About 250 of those run at once, and
+they never take the threads of the handlers.
 Each result is stored as soon as it's there, and a handler can go on with the first one.
 When you stop a service it finishes the actions that are running. When it crashes it ends, so have whatever runs it start it again.
 An actor performs one action at a time. HTTP/1.1 isn't supported.

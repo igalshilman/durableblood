@@ -41,8 +41,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
      looks at that again. Listen once more, or declare it, with a comment that says why: `too_late: ["leave while charge"]`;
    - `no test gets to Shop.cancel`: a handler or an action that isn't in any story. It may be green and do nothing right;
    - rules that are never used, functions that are in no bundle, names that are used twice, and finally style.
-5. **The bodies of the actions**, with a test of their own. `durable.post` asks a server over HTTP, and `make try` tells
-   which of these no test performs.
+5. **The bodies of the actions**, with a test of their own. One that asks a server over HTTP returns the request, made with
+   `durable.post`, and the SDK sends it. A test looks at the request, and `make try` tells which of them no test looks at.
 6. **Look for what you missed.** Does the task say something that no law does? What if somebody cancels, or comes back, or two come at once?
    When you are done, say what you decided where the task didn't, and what no test here can tell: see below.
 
@@ -115,7 +115,7 @@ again for each mistake it plants. So:
 | `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
 | `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
 | `expected durable.Nothing, found ()` | an answer without a value is `durable.Nothing {}` |
-| `syntax_error` in a bundle | a layer with arguments, such as `http.Client.Stub(..)`, goes in each `provide` |
+| `syntax_error` in a bundle | a layer with arguments, such as `durable.Settings.Of([])`, goes in each `provide` |
 
 `blood guide language` is the reference of the language, and `blood guide std` of its library. Larger services, with their tests, are the
 [examples of the SDK](https://github.com/igalshilman/durableblood/tree/main/examples): stock and payments, escrow, a lock, an AI agent.
@@ -144,14 +144,18 @@ Anyone else then gets a 401, and only `/health` stays open. A value that isn't a
 shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
 traffic, put something with TLS in front of the service.
 
-Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored. Each action has a thread while it runs, and can wait in it. About 250 run at once, of all handlers together, and more
-wait for their turn: `durable.serve(9080, 8)` makes it 8, if whoever they ask can't take more.
+Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored.
+
+An action that returns a `durable.Request` takes a connection while the server thinks, and no thread. So thousands can go on at once: as
+many as the system lets a process have connections (`ulimit -n`), and more wait for their turn. Any other action has a thread while it
+runs, and can wait in it. About 250 of those run at once, of all handlers together. `durable.serve(9080, 8)` makes it 8 of each, if
+whoever they ask can't take more.
 
 An action can do several things at the same time, in tasks of its own. With `needs { std.tasks.Tasks }` it has all of `std.tasks`, such as `scope`, `fork` and `race`:
 
     @derive(durable.Act)
-    pub fn cheapest(sellers: Vec<str>, once: str) -> u64 needs { http.Client, std.tasks.Tasks } fails { durable.Trouble } {
-        let prices: [Result<u64, durable.Trouble>] = std.tasks.par_map(sellers) { seller => try durable.post<durable.Nothing, u64>("$seller/price", durable.Nothing {}, once) }
+    pub fn widest(photos: Vec<str>, _once: str) -> u64 needs { Store, std.tasks.Tasks } fails { durable.Trouble } {
+        let widths: [Result<u64, durable.Trouble>] = std.tasks.par_map(photos) { photo => try width(Store.load(photo)?) }
         ..
     }
 
@@ -250,8 +254,11 @@ the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` cou
 | | |
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
-| `durable.post<In, Out>(url, input, once)?` | JSON there and back: a 4xx is `.ForGood`, busy (408, 409, 425, 429), broken, away or silent for 20 s is `.Retry`. For an answer without a body `Out` is `durable.Nothing`. It `needs { http.Client }` |
-| `ACTION.perform(input, once)` | in a test: performs one. `http.Client.Stub` is a server that isn't there, and `std.sys.Stdio.Capture` a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
+| `durable.post(url, input, once)` | a request to return, `-> durable.Request<Out>`, with JSON there and back: a 4xx is `.ForGood`; busy (408, 409, 425, 429), broken, away or silent for a minute is tried again. Without an answer to read, `Out` is `durable.Nothing` |
+| `durable.request(http.ClientRequest.get(url), once)` | any other request |
+| `.header("authorization", "Bearer $key")?`, `.within(ms)`, `.or(404, value)` | what goes along (then it `fails { durable.Trouble }`), how long the server has, and what a status means |
+| `charge(order, "key").asks`, `.answered(status, body)` | in a test: what is sent (`url`, `body`, `headers`), and what comes of an answer |
+| `ACTION.perform(input, once)` | in a test: performs one that has a thread. `std.sys.Stdio.Capture` is a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 
 ## In the world of a test

@@ -102,7 +102,7 @@ def unreached(home, said):
     derived, performed = DERIVED.findall(sources(home)), code_of(files(home))
     found = [f"{of(home)}no test gets to {function}" for _, function, _ in derived if function not in reached]
     for _, function, signature in derived:
-        if "http.Client" in signature and f"{function}_action.perform(" not in performed: found.append(f"{of(home)}no test looks at what {function} asks the server: `{function}_action.perform(..)`, with `http.Client.Stub`")
+        if "durable.Request" in signature and not re.search(rf"(?<![\w.]){re.escape(function)}\(", performed): found.append(f"{of(home)}no test looks at what {function} asks the server: `{function}(..).asks`")
     return found
 
 def test(paths):

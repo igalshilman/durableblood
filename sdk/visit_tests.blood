@@ -11,7 +11,7 @@ struct Visit {
 }
 
 fn Visit.to(path: str, content_type: str) -> Visit needs { Handlers } {
-    let (exchange, reply): (Exchange, Reply) = open_exchange(Request { path: path.clone(), content_type: content_type.clone() })
+    let (exchange, reply): (Exchange, Reply) = open_exchange(Door { path: path.clone(), content_type: content_type.clone() })
     let v = Visit { exchange: .Over }
     v.note(exchange, reply)
     v
@@ -28,7 +28,7 @@ fn Visit.hear(mut v: Visit, move said: Vec<u8>, is_all: bool) needs { Runtime } 
 /// Has one of its actions performed, and hears of it.
 fn Visit.perform(mut v: Visit, at: u64) needs { Actions, Runtime } {
     let .Some(one) = v.going_on.try_remove(at) else { return }
-    let result: restate.RunExitResult = one.result()
+    let .Over(result) = one.go() else { assert false; return }
     let (exchange, reply): (Exchange, Reply) = std.mem.replace(mut v.exchange, .Over).go_on(.Performed(one, result))
     v.note(exchange, reply)
 }

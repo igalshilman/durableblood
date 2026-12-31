@@ -1,0 +1,178 @@
+/// The courier and a server, on a network that isn't there: it cuts what is sent into pieces, comes late, and breaks. A seed says when.
+namespace durable;
+
+priv fn says(status: str, body: str) -> str { "HTTP/1.1 $status\r\ncontent-length: ${body.len()}\r\n\r\n$body" }
+
+/// The path says what the server does.
+priv fn answer_of(path: str) -> Option<str> {
+    match path {
+        "/pay" => .Some(says("200 OK", "\"paid\"")),
+        "/closed" => .Some(says("402 Payment Required", "{}")),
+        "/busy" => .Some(says("503 Service Unavailable", "later")),
+        "/pieces" => .Some("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\n\"pa\r\n3\r\nid\"\r\n0\r\n\r\n"),
+        "/half" => .Some("HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\n\"pa"),
+        "/long" => .Some(says("200 OK", "x".repeat(MAX_ANSWER + 1))),
+        // It says nothing.
+        _ => .None,
+    }
+}
+
+priv struct Line { priv fd: std.os.Fd, priv heard: std.bytes.Bytes, priv says: std.bytes.Bytes, priv said: u64 = 0, priv is_cut: bool = false }
+
+/// Keeps what it was asked.
+priv struct Server { priv listener: std.os.Fd, priv lines: Vec<Line> = [], priv asked: Vec<str> = [], priv met: u64 = 0 }
+
+priv fn Server.open() -> (Server, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+    let _set = try std.sys.Net.set_nonblocking(listener, true)
+    let port: u16 = std.sys.Net.local_port(listener) ?? 0
+    (Server { listener: move listener }, port)
+}
+
+/// Reads and writes some more. Gives back what it is asked, once it has heard all of that.
+priv fn Line.goes_on(mut l: Line) -> Option<str> needs { std.sys.Net } {
+    let came = try std.sys.Net.recv_upto(l.fd, mut l.heard, 4_096)
+    match came { .Ok(count) => if count == 0 { l.is_cut = true }, .Err(why) => if why.kind != .WouldBlock { l.is_cut = true } }
+    let text: str = std.text.from_utf8_lossy(l.heard.view_of())
+    let is_all: bool = text.ends_with("}")
+    if is_all { l.heard = std.bytes.Bytes.new(); l.says.push_str(answer_of(std.text.split(text, " ")[1]) ?? "") }
+    let went = try std.sys.Net.send_from(l.fd, l.says, l.said)
+    match went { .Ok(count) => l.said += count, .Err(why) => if why.kind != .WouldBlock { l.is_cut = true } }
+    // It hangs up in the middle.
+    if l.said > 0 && l.said == l.says.len() && std.text.from_utf8_lossy(l.says.view_of()).ends_with("\"pa") { l.is_cut = true }
+    if is_all { .Some(text) } else { .None }
+}
+
+priv fn Server.goes_on(mut s: Server) needs { std.sys.Net } {
+    loop {
+        let next = try std.sys.Net.accept_nonblocking(s.listener)
+        let .Ok(fd) = move next else { break }
+        s.met += 1
+        s.lines.push(Line { fd: move fd, heard: std.bytes.Bytes.new(), says: std.bytes.Bytes.new() })
+    }
+    for line in mut s.lines { if !line.is_cut && line.goes_on() is .Some(text) { s.asked.push(text) } }
+    let lines: Vec<Line> = std.mem.take(mut s.lines)
+    for line in move lines { if line.is_cut { let Line { fd, .. } = move line; std.sys.Net.close_quiet(move fd) } else { s.lines.push(move line) } }
+}
+
+/// Whether it has said all it is going to say to so many.
+priv fn Server.is_quiet(s: Server, asks: u64) -> bool { s.asked.len() == asks && s.lines.all { line => line.said == line.says.len() } }
+
+priv fn Server.close(move s: Server) needs { std.sys.Net } {
+    let Server { listener, lines, .. } = move s
+    for line in move lines { let Line { fd, .. } = move line; std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move listener)
+}
+
+@derive(std.Json, Copy)
+struct Order { id: u64 }
+
+@derive(Act)
+fn asks_for(url: str, once: str) -> Request<str> fails { Trouble } { post<Order, str>(url, Order { id: 1 }, once).header("authorization", "Bearer key")?.or(402, "closed").within(2_000) }
+
+/// Every host is its own address.
+layer IsItself: http.HostLookup { fn resolve(host: str) -> Vec<str> fails { http.FetchError } { [host.clone()] } }
+
+/// A network that isn't there.
+priv bundle Away = { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom, tls.Disabled, IsItself, std.sys.TlsRoots.Live, std.sys.SystemProcess, asks_for.Acts, Nobody.Acts }
+
+priv const AN_HOUR: u64 = 3_600_000_000_000
+
+/// What came of each, in the order in which they were sent, and what the server was asked.
+priv struct Seen { priv came: Vec<str>, priv asked: Vec<str>, priv met: u64 }
+
+/// Those of a round are sent at once, and the next when all have an answer. In between the server hangs up on everybody, if it `forgets`.
+priv fn exchange(rounds: [[str]], seed: u64 = 0, faults: std.sim.NetFaults = std.sim.NetFaults.none(), forgets: bool = false) -> Seen needs { Actions, Web, std.sim.TapeCtrl, std.sim.ClockCtrl, std.sim.NetCtrl, std.test.Asserts } fails { std.sys.IoError } {
+    std.sim.Env.seed(seed)
+    let (server, port): (Server, u16) = Server.open()?
+    defer server.close()
+    let courier: Courier = Courier.open()?
+    defer courier.release()
+    let .Some(round) = courier.sets_out() else { assert false; return Seen { came: [], asked: [], met: 0 } }
+    defer round.end()
+    std.sim.Env.set_net_faults(faults)
+    let came: Vec<str> = []
+    for paths in rounds {
+        let first: u64 = came.len()
+        for path in paths {
+            let one = Try { slot: Slot { raw: 0 }, name: "asks_for", input: std.json.encode("http://127.0.0.1:$port$path"), once: "inv/${came.len()}" }
+            let .Asks(sent) = one.go() else { assert false; continue }
+            courier.send(Letter { peer: 1, stream: came.len().to_u32(), one, sent, addresses: ["127.0.0.1"], since: std.sys.Clock.now() })
+            came.push("")
+        }
+        for _ in 0u64..100_000 {
+            if came.all({ one => !one.is_empty() }) { break }
+            server.goes_on()
+            let done: Vec<Done> = []
+            // Whatever there is to know wakes the courier, however long it would sleep.
+            assert round.turn(courier, .Some(if server.is_quiet(came.len()) { AN_HOUR } else { 1_000_000 })) { move one => done.push(one) }?
+            for one in done {
+                assert one.peer == 1 && came[one.stream.to_u64()].is_empty()
+                came[one.stream.to_u64()] = match one.came {
+                    .Answered(_, .Success(value)) => std.text.from_utf8_lossy(value),
+                    .Answered(_, .TerminalFailure(why)) => "for good: ${why.message}",
+                    .Answered(_, .RetryableFailure { error, .. }) => "again: ${error.message}",
+                    .Again(_) => "again: it never got it",
+                    _ => "something else",
+                }
+            }
+        }
+        assert came.len() == first + paths.len() && std.sys.Clock.now() < AN_HOUR
+        if forgets { for line in mut server.lines { line.is_cut = true }; server.goes_on() }
+    }
+    Seen { came, asked: server.asked.clone(), met: server.met }
+}
+
+test "everybody gets the answer to their own request, however the network cuts it" {
+    provide { Away } {
+        for seed in 0u64..30 {
+            let faults = if seed == 0 { std.sim.NetFaults.none() } else { std.sim.NetFaults { short_io: true, eagain_one_in: 3, max_jitter_ns: 5_000_000 } }
+            let seen: Seen = exchange([["/pay", "/closed", "/pieces", "/busy"]], seed, faults)?
+            assert seen.came[0] == "\"paid\"" && seen.came[1] == "\"closed\"" && seen.came[2] == "\"paid\""
+            assert seen.came[3].starts_with("again: http://127.0.0.1:") && seen.came[3].ends_with("says 503: later")
+            assert seen.asked.len() == 4 && seen.asked.all { one => one.starts_with("POST /") && one.ends_with("{\"id\":1}") && std.text.contains(one, "Bearer key\r") }
+            for i in 0u64..4 { assert seen.asked.count({ one => std.text.contains(std.text.ascii_lower_str(one), "idempotency-key: inv/$i\r") }) == 1 }
+        }
+    }
+}
+
+test "a server that breaks off, says nothing or goes on for ever is no reason to wait for ever" {
+    provide { Away } {
+        let seen: Seen = exchange([["/half", "/nothing", "/long", "/pay"]])?
+        assert seen.came[0].starts_with("again: ") && seen.came[1].starts_with("again: ")
+        assert seen.came[2].starts_with("for good: ") && seen.came[2].ends_with("says more than 8 MB") && seen.came[3] == "\"paid\""
+    }
+}
+
+test "a connection is used again, and if the server hung up the request is sent again" {
+    provide { Away } {
+        let seen: Seen = exchange([["/pay"], ["/pay"], ["/pay"]])?
+        assert seen.met == 1 && seen.asked.len() == 3 && seen.came.all { one => one == "\"paid\"" }
+        for seed in 0u64..10 {
+            let cut: Seen = exchange([["/pay"], ["/pay"]], seed, std.sim.NetFaults.none(), true)?
+            assert cut.came[0] == "\"paid\"" && (cut.came[1] == "\"paid\"" || cut.came[1] == "again: it never got it")
+        }
+    }
+}
+
+test "whatever breaks, each request comes to one end" {
+    provide { Away } {
+        let broken: u64 = 0
+        for seed in 1u64..60 {
+            let seen: Seen = exchange([["/pay", "/pay", "/pieces"], ["/pay", "/closed"]], seed, std.sim.NetFaults { short_io: true, eagain_one_in: 3, reset_one_in: 30 })?
+            for one in seen.came { assert one == "\"paid\"" || one == "\"closed\"" || one.starts_with("again: "); if one.starts_with("again: ") { broken += 1 } }
+        }
+        assert broken > 0
+    }
+}
+
+test "who gets no connection waits for one, and that is no failure" {
+    provide { std.sys.Clock.Test } {
+        let one = Try { slot: Slot { raw: 0 }, name: "asks_for", input: "", once: "" }
+        let letter = Letter { peer: 1, stream: 1, one, sent: Sent { asks: http.ClientRequest.get("http://bank"), means: [] }, addresses: [], since: 0 }
+        let says: fn(i32) -> http.ClientError = { code => http.ClientError.Request { method: .Get, url: "http://bank", kind: .Connect { detail: std.text.show(std.sys.io_of(code, "connect")) } } }
+        for code in [std.os.EMFILE, std.os.ENFILE, std.os.EADDRNOTAVAIL] { assert letter.unanswered(says(code), false).came is .NoRoom(_) }
+        assert letter.unanswered(says(std.os.ECONNREFUSED), false).came is .Answered(_, .RetryableFailure { .. })
+        assert letter.unanswered(says(std.os.ECONNRESET), true).came is .Again(_)
+    }
+}

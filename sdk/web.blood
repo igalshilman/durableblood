@@ -1,37 +1,74 @@
 /// Actions that ask a server over HTTP.
 namespace durable;
 
-/// Plain `http://` is fine, and so are addresses in your own network. The real network goes before your `Actions`, that
-/// have `needs { http.Client }`:
-///
-///     provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { .. }
-pub const ANY_SERVER: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+/// A request to a server, as a value: whoever makes it sends nothing. An action that returns one takes a thread only until then. The SDK sends
+/// it and waits for the answer, for thousands of them on one thread. A test looks at what it `asks`, and at what `answered` makes of an answer.
+pub struct Request<Out> { pub asks: http.ClientRequest, priv means: Vec<Meaning> = [] }
 
-/// How long a server has: whoever else wants something waits as well.
-priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 5_000, headers_ms: 20_000, total_ms: 20_000, idle_ms: 20_000 }
+/// What a status means, as JSON.
+struct Meaning { priv status: u16, priv value: str }
 
-/// Posts it as JSON, and gives back the JSON of the answer. `once` goes along as `idempotency-key`, for the server
-/// to do it once however often it is asked. When it says that the request is wrong (4xx) it fails for good, with that
-/// as the code; when it is busy, broken or away it is worth another try. An answer without a body, such as a 204, is `null`: enough
-/// for `durable.Nothing`.
-pub fn post<In: std.Json, Out: std.Json>(url: str, input: In, once: str) -> Out needs { http.Client } fails { Trouble } {
-    let request: http.ClientRequest = request_of(url, input, once) catch { why => fail .ForGood(Failure { message: "$why" }) }
-    let response: http.ClientResponse = http.Client.execute(request) catch { why => fail .Retry(why.describe()) }
-    if response.status < 200 || response.status >= 300 { fail trouble_of(url, response.status, response.bytes()) }
-    if response.bytes().is_empty() { return std.json.decode<Out>("null") catch { _ => fail .Retry("$url says ${response.status}, and nothing else") } }
-    response.json<Out>() catch { why => fail .Retry(why.describe()) }
-}
+/// Posts it as JSON. `once` goes along as `idempotency-key`, for the server to do it once however often it is asked.
+pub fn post<In: std.Json, Out: std.Json>(url: str, input: In, once: str) -> Request<Out> { request<Out>(http.ClientRequest.post(url).with_json(input), once) }
 
-priv fn request_of<In: std.Json>(url: str, input: In, once: str) -> http.ClientRequest fails { http.InvalidHeader } {
-    http.ClientRequest.post(url).with_json(input).with_timeout(TIMEOUT).with_header("idempotency-key", once)?
-}
-
-priv fn trouble_of(url: str, status: u16, says: [u8]) -> Trouble {
-    let message: str = "$url says $status: ${std.text.from_utf8_lossy(says[..std.num.min(says.len(), 200)])}"
-    match status {
-        // Timeout, already at it, too early, too many.
-        408 | 409 | 425 | 429 => .Retry(message),
-        _ if status >= 400 && status < 500 => .ForGood(Failure { message, code: status }),
-        _ => .Retry(message),
+/// Any other request, such as `http.ClientRequest.get(url)`.
+pub fn request<Out: std.Json>(move asks: http.ClientRequest, once: str) -> Request<Out> {
+    // An actor names it as it likes, and a header can't have everything. Encoded it can.
+    if (try asks.headers.set("idempotency-key", once)) is .Err(_) {
+        let key: str = ""
+        std.url.encode_component(mut key, once)
+        return request<Out>(move asks, key)
     }
+    asks.timeout = within(60_000)
+    Request<Out> { asks }
+}
+
+/// With a header, such as `("authorization", "Bearer $key")`. Fails for good if it can't be one, as with a line break in it.
+pub fn Request.header<Out>(move r: Request<Out>, name: str, value: str) -> Request<Out> fails { Trouble } {
+    // Not the value, which may be a secret.
+    r.asks.headers.set(name, value) catch { _ => fail .ForGood(Failure { message: "`$name` can't be a header with that value" }) }
+    r
+}
+
+/// How many milliseconds the server has, instead of a minute. Then it is asked again.
+pub fn Request.within<Out>(move r: Request<Out>, ms: u64) -> Request<Out> { r.asks.timeout = within(ms); r }
+
+/// What it means when the server answers with this status: `.or(402, Payout.Closed)`, or `.or(404, durable.Nothing {})`.
+pub fn Request.or<Out: std.Json>(move r: Request<Out>, status: u16, value: Out) -> Request<Out> { r.means.push(Meaning { status, value: std.json.encode(value) }); r }
+
+/// What comes of it when this is the answer, which is JSON. When the server says that the request is wrong (4xx) it fails for good, with that
+/// as the code; when it is busy (408, 409, 425, 429), broken or away it is worth another try. No answer, such as with a 204, is enough for
+/// `durable.Nothing`.
+pub fn Request.answered<Out: std.Json>(r: Request<Out>, status: u16, says: str) -> Out fails { Trouble } {
+    if r.means.find({ one => one.status == status }) is .Some(meant) { return std.json.decode<Out>(meant.value) catch { _ => fail .Retry("not itself as JSON: ${meant.value}") } }
+    let url: str = r.asks.url
+    if status < 200 || status >= 300 {
+        let message: str = "$url says $status: ${start_of(says)}"
+        match status {
+            // Timeout, already at it, too early, too many.
+            408 | 409 | 425 | 429 => fail .Retry(message),
+            _ if status >= 400 && status < 500 => fail .ForGood(Failure { message, code: status }),
+            _ => fail .Retry(message),
+        }
+    }
+    std.json.decode<Out>(if says.is_empty() { "null" } else { says }) catch { _ => fail .Retry("$url says $status, and not what it should: ${start_of(says)}") }
+}
+
+/// A server has this long to pick up the phone.
+priv fn within(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: 5_000, headers_ms: ms, total_ms: ms, idle_ms: ms } }
+
+/// A request that the SDK sends, whatever comes of it.
+struct Sent { priv asks: http.ClientRequest, priv means: Vec<Meaning>, priv status: u16 = 0, priv says: str = "" }
+
+// The derived code uses these. A function that gives a request is called once, and later its type says how to read the answer.
+
+pub fn asks<Out>(mut call: Performing, request: Request<Out>) { call.sent = .Some(Sent { asks: request.asks.clone(), means: request.means.clone() }) }
+
+/// Whether it has an answer already, and then reads it.
+pub fn is_answered<Out: std.Json>(mut call: Performing) -> bool fails { Trouble } {
+    let .Some(sent) = call.sent else { return false }
+    let request: Request<Out> = Request<Out> { asks: sent.asks.clone(), means: sent.means.clone() }
+    // What the server says besides isn't journaled.
+    call.output = .Some(.Ok(std.json.encode(request.answered(sent.status, sent.says)?)))
+    true
 }

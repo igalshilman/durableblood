@@ -57,7 +57,7 @@ priv fn all_asked() -> Vec<Knock> needs { std.sys.Clock } {
 test "with a key, only who has the other one may ask" {
     provide { std.sys.Clock.Test, Idle, OnRestate, Guarded.Handlers } {
         for asked in all_asked() {
-            let (exchange, reply): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
+            let (exchange, reply): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Door { path: asked.path.clone() }, asked.signature)
             assert reply.head is .Some(said) && "${asked.path} ${said.status}" == "${asked.path} ${asked.status}"
             // And nothing more is heard.
             assert reply.is_last && exchange is .Over

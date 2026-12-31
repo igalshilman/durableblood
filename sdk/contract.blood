@@ -12,7 +12,7 @@ namespace durable;
     derive_act,
     attrs: ActAttrs,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.once", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered],
 )
 pub trait Act {}
 
@@ -23,7 +23,7 @@ pub struct ActAttrs { pub at_most: i64 = 0 }
 @deriver(
     derive_act_forever,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.once", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.once, Request, asks, is_answered],
 )
 pub trait ActForever {}
 
@@ -140,7 +140,7 @@ pub fn returned<Out: std.Json>(mut call: Serving, value: Out) { call.output = .S
 // --- The derivers
 
 /// What the function is, as a contract means it.
-priv struct Meant { priv name: str, priv owner: str, priv input: std.meta.Ty, priv output: std.meta.Ty, priv returns: std.meta.Ty, priv takes: bool, priv gives: bool, priv can_fail: bool, priv needs: Vec<std.meta.Def>, priv on_last: Vec<std.meta.AttrArg> }
+priv struct Meant { priv name: str, priv owner: str, priv input: std.meta.Ty, priv output: std.meta.Ty, priv returns: std.meta.Ty, priv takes: bool, priv gives: bool, priv can_fail: bool, priv is_request: bool, priv needs: Vec<std.meta.Def>, priv on_last: Vec<std.meta.AttrArg> }
 
 priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
 
@@ -154,13 +154,24 @@ priv fn meant(s: std.meta.Schema, mut b: std.meta.Builder, fault: str, has_key: 
     if inputs > 1 { fail refuse(sig.params[1].name, "it takes one value: make a struct of them") }
     let of_fault: u64 = std.meta.declared_use(s, fault)?.id
     if sig.fails.any({ one => one.id != of_fault }) { fail refuse("", "it says `fails { $fault }`, and nothing else") }
-    let gives: bool = !(std.meta.ty_node(s, sig.return_type) is .Unit)
+    // An action may give a request, and what comes of it is what the server answers.
+    let asked: Option<std.meta.Ty> = if has_key { of_request(s, sig.return_type)? } else { .None }
+    let given: std.meta.Ty = asked ?? sig.return_type
+    let nobody_knows: bool = std.meta.ty_node(s, given) is .Named { def, .. } && def.id == std.meta.declared_use(s, "durable.Nothing")?.id
+    let gives: bool = !(std.meta.ty_node(s, given) is .Unit) && !(asked.is_some() && nobody_knows)
+    let returns: std.meta.Ty = if asked.is_some() && !gives { std.meta.push_ty(mut b, .Unit) } else { given }
     let parts: Vec<str> = std.text.split(info.path, ".")
     let owner: str = if parts.len() < 2 { "" } else { parts[parts.len() - 2].clone() }
     Meant {
         name: info.name.clone(), owner: if owner.is_empty() || std.text.is_ascii_lower(std.bytes.of_str(owner)[0]) { "" } else { owner },
-        input: if inputs == 1 { sig.params[0].ty } else { nothing }, output: if gives { sig.return_type } else { nothing }, returns: sig.return_type, takes: inputs == 1, gives, can_fail: !sig.fails.is_empty(), needs: sig.needs.clone(), on_last: if params == 0 { [] } else { sig.params[params - 1].attrs.clone() },
+        input: if inputs == 1 { sig.params[0].ty } else { nothing }, output: if gives { returns } else { nothing }, returns, is_request: asked.is_some(), takes: inputs == 1, gives, can_fail: !sig.fails.is_empty(), needs: sig.needs.clone(), on_last: if params == 0 { [] } else { sig.params[params - 1].attrs.clone() },
     }
+}
+
+/// `T` of `durable.Request<T>`.
+priv fn of_request(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Ty> fails { std.meta.Refused } {
+    let .Named { def, args } = std.meta.ty_node(s, ty) else { return .None }
+    if def.id == std.meta.declared_use(s, "durable.Request")?.id { .Some(args[0]) } else { .None }
 }
 
 priv fn read(name: str, ty: std.meta.Ty) -> std.meta.ParamSig { std.meta.ParamSig { name: name.clone(), ty, convention: .Read, attrs: [], refined: .None } }
@@ -199,7 +210,9 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     args.push(std.meta.read_arg(quote { $once($call) }))
     let done: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: s.target, type_args: [], has_member: false, member: "", args })
     let made: std.meta.Expr = if it.can_fail { quote { $done? } } else { done }
-    let tell: std.meta.Expr = if it.gives { quote { $gave::<$output>(mut $call, $made) } } else { quote { { $made; $gave::<$output>(mut $call, $nothing {}) } } }
+    let ask = std.meta.declared_use(s, "durable.asks")?
+    let is_answered = std.meta.declared_use(s, "durable.is_answered")?
+    let tell: std.meta.Expr = if it.is_request { quote { { if !$is_answered::<$output>(mut $call)? { $ask::<$output>(mut $call, $made) } } } } else if it.gives { quote { $gave::<$output>(mut $call, $made) } } else { quote { { $made; $gave::<$output>(mut $call, $nothing {}) } } }
     let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: actions, type_args: [], has_member: true, member: "perform", args: [std.meta.inout_arg(call)] })
     let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $asked(mut $call, $full) { $tell } }, quote { $next? }])
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, actions)]
