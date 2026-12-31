@@ -6,7 +6,7 @@
 What it fetches is the SDK as it is here, instead of the release that template/package.blood names. DIR has the copy,
 and stays, as its next use is much quicker.
 """
-import os, re, shutil, subprocess, sys
+import hashlib, os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FETCHED = ["restate", "sdk", "workspace.blood", "package.lock"]
@@ -39,16 +39,19 @@ def main(where, *command):
     repo, copy = os.path.join(where, "sdk.git"), os.path.join(where, "template")
     os.makedirs(where, exist_ok=True)
     clone(copy)
-    made, revs = commit(repo), set()
+    made, revs, asked = commit(repo), set(), hashlib.sha256()
     for path in ("package.blood", "tutorial/package.blood"):
         with open(os.path.join(copy, path)) as file: text = file.read()
         revs.add(RELEASE.search(text)[1])
-        with open(os.path.join(copy, path), "w") as file: file.write(RELEASE.sub(f'url: "file://{repo}", rev: "{made}", path: "sdk"', text))
+        text = RELEASE.sub(f'url: "file://{repo}", rev: "{made}", path: "sdk"', text)
+        asked.update(text.encode())
+        with open(os.path.join(copy, path), "w") as file: file.write(text)
     if len(revs) != 1: sys.exit(f"template/ names several releases: {revs}")
     env = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1"}
-    lock, last = os.path.join(copy, "package.lock"), os.path.join(where, "package.lock")
+    # What was locked the last time holds for the same SDK, asked for in the same way.
+    lock, last = os.path.join(copy, "package.lock"), os.path.join(where, f"{asked.hexdigest()[:16]}.lock")
     if os.path.exists(last): shutil.copy(last, lock)
-    if made not in (open(lock).read() if os.path.exists(lock) else ""):
+    else:
         locked = subprocess.run(["blood", "pkg", "lock"], cwd=copy, env=env, capture_output=True, text=True)
         if locked.returncode: sys.exit(locked.stdout + locked.stderr)
         shutil.copy(lock, last)
