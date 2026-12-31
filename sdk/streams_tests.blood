@@ -1,0 +1,50 @@
+/// Which actions are begun when, and what an action may do in its thread. The sockets have their tests with real servers, in `sdk/e2e`.
+namespace durable;
+
+priv fn waiting(names: Vec<str>) -> Orders {
+    Orders { tries: [Job { peer: 1, stream: 1, work: .Perform(Try { slot: Slot { raw: 1 }, name: name.clone(), input: "", once: "" }) } for name in names] }
+}
+
+priv fn names_of(jobs: Vec<Job>) -> Vec<str> { [if job.work is .Perform(one) { one.name.clone() } else { "a handler" } for job in jobs] }
+
+test "actions wait for their turn, and the first comes first" {
+    let desk = Desk { most: 2, orders: waiting(["a", "b", "c"]) }
+    assert names_of(desk.next_tries()) == ["a", "b"] && desk.next_tries().is_empty()
+    desk.in_hand -= 1
+    assert names_of(desk.next_tries()) == ["c"] && desk.next_tries().is_empty() && desk.in_hand == 2
+}
+
+test "a service that is to stop begins no action" {
+    let desk = Desk { most: 2, orders: waiting(["a"]), until: .Some(5) }
+    assert desk.next_tries().is_empty() && desk.in_hand == 0
+}
+
+test "actions leave threads for the handlers" {
+    assert most_actions(AS_MANY_AS_CAN_BE, 254, 4) == 250 && most_actions(8, 254, 4) == 8
+    // Where there can hardly be any threads, and for who asks for none.
+    assert most_actions(AS_MANY_AS_CAN_BE, 3, 4) == 1 && most_actions(0, 254, 4) == 1
+}
+
+priv shareable service Seller { fn price(name: str) -> u64; }
+
+/// Asks all sellers at the same time, and takes the lowest price.
+@derive(Act)
+priv fn cheapest(names: Vec<str>, _once: str) -> u64 needs { Seller, std.tasks.Tasks } {
+    let prices: [u64] = std.tasks.par_map(names) { name => Seller.price(name) }
+    let best: u64 = prices[0]
+    for price in prices { best = std.num.min(best, price) }
+    best
+}
+
+/// Each says its price when the other one has been asked as well.
+priv layer Seller.Slow: Seller {
+    let both: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2))
+    fn price(name: str) -> u64 { let _last: bool = both.with { one => one.wait() }; if name == "ann" { 7 } else { 5 } }
+}
+
+test "an action has tasks of its own, that wait at the same time" {
+    provide { std.sys.Clock.Test, Seller.Slow, std.tasks.PoolTasks, Nobody.Acts, cheapest.Acts } {
+        let asked = Try { slot: Slot { raw: 1 }, name: "cheapest", input: "[\"ann\",\"bob\"]", once: "inv_1/1" }
+        assert asked.result() is .Success(cents) && std.text.from_utf8_lossy(cents.view_of()) == "5"
+    }
+}

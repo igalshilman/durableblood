@@ -38,8 +38,10 @@ def start_example(name, key=None, port=None):
 
 class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
-    whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund."""
+    whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund.
+    The refunds for `crowd` have an answer when all hundred are there."""
     asked, done, lock = collections.Counter(), {}, threading.Lock()
+    crowd = threading.Barrier(100, timeout=20)
 
     def do_POST(self):
         key, what = self.headers["idempotency-key"], json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -51,6 +53,9 @@ class Bank(http.server.BaseHTTPRequestHandler):
             self.done.setdefault(key, (self.path, what))
         if is_lost: return self.close_connection
         if what.get("item") == "slow" if self.path == "/charges" else what.startswith("slow"): time.sleep(1)
+        if self.path == "/refunds" and what.startswith("crowd"):
+            try: self.crowd.wait()
+            except threading.BrokenBarrierError: pass
         self.answer(200, f"payment-{what['id']}" if self.path == "/charges" else None)
 
     def answer(self, status, says):
@@ -153,6 +158,8 @@ def shop(process):
     began = time.time()
     expect("one handler makes ten slow refunds, all at the same time", (call("Shop/recall", ids)[0], time.time() - began < 5), (200, True))
     expect("each of them once", [refunded(id) for id in ids], [[id] for id in ids])
+    ids = [f"crowd{n}" for n in range(100)]
+    expect("a hundred wait for each other", (call("Shop/recall", ids)[0], Bank.crowd.broken, [len(refunded(id)) for id in ids]), (200, False, [1] * 100))
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")
@@ -372,6 +379,7 @@ def main():
     # Its key is made here, as `openssl genpkey -algorithm ed25519` makes one. The server says what the public half is.
     with open(os.path.join(work, "private.pem"), "w") as pem:
         pem.write("-----BEGIN PRIVATE KEY-----\n" + base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + os.urandom(32)).decode() + "\n-----END PRIVATE KEY-----\n")
+    http.server.ThreadingHTTPServer.request_queue_size = 200
     bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
     threading.Thread(target=bank.serve_forever, daemon=True).start()
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),

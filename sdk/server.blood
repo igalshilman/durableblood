@@ -10,19 +10,22 @@ pub bundle Live = { std.tasks.PoolTasks, OnRestate }
 /// With the public key of your Restate server in `RESTATE_IDENTITY_KEYS`, it answers that server alone.
 /// Without, it answers whoever reaches the port: only Restate should be able to.
 ///
-/// It performs as many actions at once as `actions` says, up to 64, and more wait for their turn. A handler that waits takes
-/// a little memory, and nothing else.
+/// Each action has a thread of its own while it is performed, and may wait in it. There can be about 250 at once, or as many
+/// as `actions` says when that is less, and more wait for their turn. A handler that waits takes a little memory, and nothing else.
 ///
 /// On SIGTERM or Ctrl-C it finishes the actions that go on, for up to 9 seconds, and ends. When it crashes it ends too:
 /// have whatever runs it start it again, and Restate has the handlers go on where they were.
-pub fn serve(port: u16 = 9080, actions: u64 = 64) needs { Actions, Runtime, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions, Runtime, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let at: u16 = port_of(std.sys.Env.var("PORT"), port)
     let keys: Vec<restate.IdentityKey> = keys_of(std.sys.Env.var(KEYS))?
-    let hands: u64 = if actions < 1 { 1 } else if actions > 64 { 64 } else { actions }
     let listener: std.os.Fd = http.listen_on(http.ANY_ADDR, at) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) }
     defer std.sys.Net.close_quiet(move listener)
-    serve_streams(listener, keys, hands)?
+    serve_streams(listener, keys, most_actions(actions, std.tasks.Tasks.carrier_limit(), std.tasks.Tasks.width()))?
 }
+
+/// How many actions there may be at once, of those `asked` for, when there can be so many `threads`: handlers have one for each of
+/// the `cores`.
+fn most_actions(asked: u64, threads: u64, cores: u64) -> u64 { std.num.max(1, std.num.min(asked, threads.saturating_sub(cores))) }
 
 priv fn at_port(kind: std.sys.IoKind, path: str, port: u16) -> std.sys.IoError { std.sys.io(kind, if path.is_empty() { "port $port" } else { path }) }
 
@@ -30,6 +33,9 @@ priv fn port_of(set: Option<str>, other: u16) -> u16 {
     let number: Option<u64> = try std.num.parse_u64(set ?? "")
     if number is .Some(n) && n >= 1 && n <= 65_535 { n.to_u16() } else { other }
 }
+
+/// As there are threads for: about 250 on up to 16 cores.
+pub const AS_MANY_AS_CAN_BE: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 /// How the endpoint calls itself.
 const SERVER: str = "restate-sdk-blood/0.1.0"

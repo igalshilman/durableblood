@@ -142,8 +142,20 @@ Anyone else then gets a 401, and only `/health` stays open. A value that isn't a
 shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
 traffic, put something with TLS in front of the service.
 
-Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored. Up to 64 actions run at once, on threads of their own, of all handlers together, and more wait for their turn:
-`durable.serve(9080, 8)` makes it 8, if whoever they ask can't take more.
+Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored. Each action has a thread while it runs, and can wait in it. About 250 run at once, of all handlers together, and more
+wait for their turn: `durable.serve(9080, 8)` makes it 8, if whoever they ask can't take more.
+
+An action can do several things at the same time, in tasks of its own. With `needs { std.tasks.Tasks }` it has all of `std.tasks`, such as `scope`, `fork` and `race`:
+
+    @derive(durable.Act)
+    pub fn cheapest(sellers: Vec<str>, once: str) -> u64 needs { http.Client, std.tasks.Tasks } fails { durable.Trouble } {
+        let prices: [Result<u64, durable.Trouble>] = std.tasks.par_map(sellers) { seller => try durable.post<durable.Nothing, u64>("$seller/price", durable.Nothing {}, once) }
+        ..
+    }
+
+`main` stays as it is. A test that runs such an action provides `std.tasks.PoolTasks`. Only the result of the whole action is stored, and a retry does all
+of it again. When each part should be stored by itself, `start` one action for each in the handler. These tasks have the same 250 threads as the
+actions, and when all are taken they run one after another. If yours wait for each other, set a lower limit for the actions, so that there are threads left.
 
 On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends. When it crashes it ends too. Have whatever
 runs it start it again (`Restart=always`, `restart: always` or what it is called there), and Restate has the handlers go on. So don't keep

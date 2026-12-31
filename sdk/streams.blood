@@ -1,12 +1,16 @@
-/// The endpoint over HTTP/2. One loop has all connections, and does nothing but read and write. Whatever is to be done is a job,
-/// and two crews of threads do them: one has the handlers go on, and as they never wait it needs no more threads than there are
-/// cores. The other one performs the actions, which mostly wait.
+/// The endpoint over HTTP/2, on a small runtime. One loop has all connections, and does nothing but read and write.
+///
+/// A handler is a future, as in Rust: it is asked how far it gets, says what it waits for, and is asked again when that is there. In
+/// between it has neither a thread nor a stack, so a crew of one thread for each core goes round all of them.
+///
+/// An action may wait anywhere, so each is a task, with a stack and a thread until it is over. It can start tasks of its own. However
+/// many there are, they never get the threads of the crew.
 namespace durable;
 
 /// These stand for something else than a connection, which goes by its number.
 priv const NEW_LINES: std.sys.Token = std.sys.Token { raw: 4_294_967_295 }
 priv const TO_STOP: std.sys.Token = std.sys.Token { raw: 4_294_967_294 }
-priv const PERFORMED: std.sys.Token = std.sys.Token { raw: 4_294_967_293 }
+priv const CAME: std.sys.Token = std.sys.Token { raw: 4_294_967_293 }
 
 /// How much is read before others have their turn.
 priv const A_PART: u64 = 256 * 1024
@@ -24,21 +28,23 @@ priv struct Line {
     priv awaits: std.sys.Interest = std.sys.Interest.of(.Readable),
 }
 
-/// Where the loop and the crews meet.
-priv struct Desk {
-    /// Actions stay here for lack of hands, or as the service stops.
+/// What is to be done, and what is being done.
+struct Desk {
+    /// Actions stay here when there are too many, or as the service stops.
     priv orders: Orders = Orders {},
     /// How many actions are performed, and how many there may be.
     priv in_hand: u64 = 0,
-    priv hands: u64,
+    priv most: u64,
     /// How many handlers go on.
     priv steps: u64 = 0,
+    /// How many connections there ever were.
+    priv met: u64 = 0,
     /// When to stop, whatever still goes on.
     priv until: Option<u64> = .None,
 }
 
 /// Serves on HTTP/2, without TLS, as Restate talks to who isn't told otherwise, until it is stopped or the port fails.
-fn serve_streams(listener: std.os.Fd, keys: Vec<restate.IdentityKey>, hands: u64) needs { Actions, Runtime, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve_streams(listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most: u64) needs { Actions, Runtime, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     // Before there is any other thread: one that doesn't know of it would have the signal end the process at once.
     let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Int])?
     defer forget(move signals)
@@ -46,89 +52,132 @@ fn serve_streams(listener: std.os.Fd, keys: Vec<restate.IdentityKey>, hands: u64
     let poller: std.sys.Poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), NEW_LINES, std.sys.Interest.of(.Readable))?
     if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, TO_STOP, std.sys.Interest.of(.Readable))? }
-    let waker: std.sys.Waker = poller.waker(PERFORMED)?
+    let waker: std.sys.Waker = poller.waker(CAME)?
     defer waker.release()
     let steps: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
     defer steps.release()
-    let tries: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-    defer tries.release()
-    let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
+    let begun: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
+    defer begun.release()
+    let done: std.sync.Channel<(u64, Done)> = std.sync.Channel.unbounded<(u64, Done)>()
     defer done.release()
+    let desk = Desk { most }
+    let lines: Vec<Line> = []
+    defer hang_up(move lines)
+    let count: u64 = 0
     scope {
-        let deciders = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => do_all(steps, done, waker); 0u64 } }
-        let performers = fork { let _ = std.tasks.run_workers<u64>(hands) { _ => do_all(tries, done, waker); 0u64 } }
-        let ended = try attend(mut poller, listener, signals, keys, steps, tries, done, Desk { hands })
-        // Not to wait for an action that takes longer than there is time.
-        std.sys.Process.exit(if ended is .Ok(_) { 0 } else { 1 })
-        std.tasks.Task.cancel(move deciders)
-        std.tasks.Task.cancel(move performers)
+        let crew = fork { let _ = std.tasks.run_workers<u64>(std.tasks.Tasks.width()) { _ => do_all(steps, done, waker); 0u64 } }
+        let running: Vec<Running> = []
+        while goes_on(desk, lines) {
+            let waited = try desk.wait(mut poller, listener, signals, keys, mut lines)
+            // Not to wait for an action that goes on.
+            if waited is .Err(_) { std.sys.Process.exit(1) }
+            loop {
+                let next = done.try_recv()
+                let .Ok((number, one)) = move next else { break }
+                if running.find_index({ it => it.number == number }) is .Some(at) { end(running.try_remove(at)) }
+                desk.take(one, mut poller, mut lines)
+            }
+            for job in move desk.next_tries() {
+                count += 1
+                let number: u64 = count
+                let _begun = begun.send(move job)
+                running.push(Running { number, task: fork { do_one(number, begun, done); waker.wake() } })
+            }
+            for job in move desk.next_steps() { let _begun = steps.send(move job) }
+        }
+        std.sys.Process.exit(0)
+        std.tasks.Task.cancel(move crew)
+        for one in move running { end(.Some(move one)) }
+    }
+}
+
+/// What the crew does. A handler that goes on is nobody's task, so it has no number.
+priv fn do_all(steps: std.sync.Channel<Job>, done: std.sync.Channel<(u64, Done)>, waker: std.sys.Waker) needs { Actions, Runtime } {
+    loop {
+        let next = try steps.recv()
+        if move next is .Ok(job) { let _told = done.send((0, job.do())); waker.wake() } else { return }
+    }
+}
+
+/// A task can't be handed a job as it starts, so it takes one of those begun: there is one for each.
+priv fn do_one(number: u64, begun: std.sync.Channel<Job>, done: std.sync.Channel<(u64, Done)>) needs { Actions, Runtime } {
+    let next = begun.try_recv()
+    if move next is .Ok(job) { let _told = done.send((number, job.do())) }
+}
+
+/// A job that a task is at.
+priv linear struct Running { priv number: u64, priv task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// It has said what came of it: there is next to nothing to wait for.
+priv fn end(move one: Option<Running>) needs { std.tasks.Tasks } {
+    match move one {
+        .Some(Running { number: _, task }) => std.tasks.Task.join_ok(move task),
+        .None => (),
     }
 }
 
 priv fn forget(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } { let _closed = try signals.close() }
 
-/// What each of a crew does, until there will be no more.
-priv fn do_all(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { Actions, Runtime } {
-    loop {
-        let next = try jobs.recv()
-        let .Ok(job) = move next else { return }
-        let _told = done.send(job.do())
-        waker.wake()
+/// Waits until something happens, and reads and writes what there is.
+priv fn Desk.wait(mut desk: Desk, mut poller: std.sys.Poller, listener: std.os.Fd, signals: std.sys.SignalWatcher, keys: Vec<restate.IdentityKey>, mut lines: Vec<Line>) needs { Handlers, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, if desk.until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None })?
+    for event in events {
+        if event.token == CAME { continue }
+        if event.token == NEW_LINES { desk.welcome(mut poller, listener, mut lines); continue }
+        if event.token == TO_STOP {
+            let told = try std.sys.Signals.try_recv(signals)
+            if desk.until is .None {
+                desk.until = .Some(std.sys.Clock.now() + TO_FINISH)
+                std.sys.Poll.deregister(mut poller, listener.borrow().raw_fd())?
+                for line in mut lines { line.peer.part(); let _gone = line.send(mut poller) }
+            } else if told is .Ok(.Some(.Int)) { desk.until = .Some(0) }
+            continue
+        }
+        let .Some(at) = lines.find_index({ one => one.peer.id == event.token.raw }) else { continue }
+        let goes_on: bool = lines[at].hear(keys, mut desk.orders)
+        if !(lines[at].send(mut poller) && goes_on) { drop_line(mut poller, mut lines, at, mut desk) }
     }
 }
 
-priv fn attend(mut poller: std.sys.Poller, listener: std.os.Fd, signals: std.sys.SignalWatcher, keys: Vec<restate.IdentityKey>, steps: std.sync.Channel<Job>, tries: std.sync.Channel<Job>, done: std.sync.Channel<Done>, first: Desk) needs { Handlers, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
-    let desk: Desk = first.clone()
-    let lines: Vec<Line> = []
-    defer hang_up(move lines)
-    let count: u64 = 0
-    let events: Vec<std.sys.PollEvent> = []
-    while goes_on(desk, lines) {
-        let _ = std.sys.Poll.wait(mut poller, mut events, if desk.until is .Some(at) { .Some(at.saturating_sub(std.sys.Clock.now())) } else { .None })?
-        for event in events.clone() {
-            if event.token == PERFORMED { continue }
-            if event.token == TO_STOP {
-                let told = try std.sys.Signals.try_recv(signals)
-                if desk.until is .None {
-                    desk.until = .Some(std.sys.Clock.now() + TO_FINISH)
-                    std.sys.Poll.deregister(mut poller, listener.borrow().raw_fd())?
-                    for line in mut lines { line.peer.part(); let _gone = line.send(mut poller) }
-                } else if told is .Ok(.Some(.Int)) { desk.until = .Some(0) }
-                continue
-            }
-            if event.token == NEW_LINES {
-                loop {
-                    let came = try std.sys.Net.accept_nonblocking(listener)
-                    match move came {
-                        .Ok(fd) => { count += 1; take_up(mut poller, mut lines, Line { fd: move fd, peer: Peer.meet(count) }) },
-                        .Err(why) => {
-                            // With no room for another connection it is asked again and again.
-                            if why.kind != .WouldBlock { std.sys.Clock.sleep(std.time.millis(10)) }
-                            break
-                        },
-                    }
-                }
-                continue
-            }
-            let .Some(at) = lines.find_index({ one => one.peer.id == event.token.raw }) else { continue }
-            let goes_on: bool = lines[at].hear(keys, mut desk.orders)
-            if !(lines[at].send(mut poller) && goes_on) { drop_line(mut poller, mut lines, at, mut desk) }
-        }
-        loop {
-            let next = done.try_recv()
-            let .Ok(one) = move next else { break }
-            if one.came is .Performed(_, _) { desk.in_hand -= 1 } else { desk.steps -= 1 }
-            let peer: u64 = one.peer
-            let .Some(at) = lines.find_index({ line => line.peer.id == peer }) else { continue }
-            lines[at].peer.came(one, mut desk.orders)
-            if !lines[at].send(mut poller) { drop_line(mut poller, mut lines, at, mut desk) }
-        }
-        for job in move std.mem.take(mut desk.orders.steps) { desk.steps += 1; let _taken = steps.send(job) }
-        while desk.until is .None && desk.in_hand < desk.hands && desk.orders.tries.try_remove(0) is .Some(job) {
-            desk.in_hand += 1
-            let _taken = tries.send(job)
+/// Takes up all connections that there are.
+priv fn Desk.welcome(mut desk: Desk, mut poller: std.sys.Poller, listener: std.os.Fd, mut lines: Vec<Line>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    loop {
+        let came = try std.sys.Net.accept_nonblocking(listener)
+        match move came {
+            .Ok(fd) => { desk.met += 1; take_up(mut poller, mut lines, Line { fd: move fd, peer: Peer.meet(desk.met) }) },
+            .Err(why) => {
+                // With no room for another connection it is asked again and again.
+                if why.kind != .WouldBlock { std.sys.Clock.sleep(std.time.millis(10)) }
+                return
+            },
         }
     }
+}
+
+/// Takes what came of a job, and tells Restate.
+priv fn Desk.take(mut desk: Desk, move one: Done, mut poller: std.sys.Poller, mut lines: Vec<Line>) needs { std.sys.Net, std.sys.Poll } {
+    if one.came is .Performed(_, _) { desk.in_hand -= 1 } else { desk.steps -= 1 }
+    let peer: u64 = one.peer
+    let .Some(at) = lines.find_index({ line => line.peer.id == peer }) else { return }
+    lines[at].peer.came(one, mut desk.orders)
+    if !lines[at].send(mut poller) { drop_line(mut poller, mut lines, at, mut desk) }
+}
+
+/// The handlers that can go on.
+priv fn Desk.next_steps(mut desk: Desk) -> Vec<Job> {
+    desk.steps += desk.orders.steps.len()
+    std.mem.take(mut desk.orders.steps)
+}
+
+/// The actions that can be begun now.
+fn Desk.next_tries(mut desk: Desk) -> Vec<Job> {
+    let now: Vec<Job> = []
+    while desk.until is .None && desk.in_hand < desk.most && desk.orders.tries.try_remove(0) is .Some(job) {
+        desk.in_hand += 1
+        now.push(job)
+    }
+    now
 }
 
 /// When it is to stop, actions that go on are finished, and Restate told what came of them.

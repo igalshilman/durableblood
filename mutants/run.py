@@ -199,6 +199,12 @@ MUTANTS += [
     ("a sleep with another completion id is another sleep", "restate/wire/commands.blood", "        d.aside(\"result_completion_id\"", "        d.field(\"result_completion_id\""),
     ("a mismatched sleep doesn't tell of its completion id", "restate/wire/commands.blood",
      "        d.aside(\"result_completion_id\", recorded.result_completion_id, issued.result_completion_id)\n", ""),
+    ("there are more actions at once than there may be", "sdk/streams.blood", "desk.in_hand < desk.most && ", ""),
+    ("a service that stops begins another action", "sdk/streams.blood", "while desk.until is .None && ", "while "),
+    ("the last action has its turn first", "sdk/streams.blood", "desk.orders.tries.try_remove(0)", "desk.orders.tries.try_remove(desk.orders.tries.len().saturating_sub(1))"),
+    ("nobody counts the actions that were begun", "sdk/streams.blood", "        desk.in_hand += 1\n", ""),
+    ("actions take the threads of the handlers", "sdk/server.blood", "threads.saturating_sub(cores)", "threads"),
+    ("with hardly any threads there are no actions", "sdk/server.blood", "std.num.max(1, std.num.min(asked, threads.saturating_sub(cores)))", "std.num.min(asked, threads.saturating_sub(cores))"),
     ("another handler may be called in replay", "restate/wire/commands.blood",
      "        d.field(\"handler_name\", recorded.handler_name, issued.handler_name)\n        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"key\", recorded.key, issued.key)\n        d.field(\"headers\", recorded.headers, issued.headers)\n        d.field(\"name\", recorded.name, issued.name)\n        d.field(\"idempotency_key\", recorded.idempotency_key, issued.idempotency_key)\n        d.field(\"scope\", recorded.r#scope, issued.r#scope)\n        d.field(\"limit_key\", recorded.limit_key, issued.limit_key)\n        d.field(\"affinity\", recorded.affinity, issued.affinity)\n        d.field(\"invocation_id_notification_idx\", recorded.invocation_id_notification_idx, issued.invocation_id_notification_idx)\n        d.field(\"result", 
      "        d.payload(\"parameter\", recorded.parameter, issued.parameter)\n        d.field(\"result"),
@@ -242,7 +248,7 @@ def run(original, mutant):
         for targets in targets_of(copy, path):
             out = subprocess.run(["blood", "test", *targets, "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
             text = out.stdout + out.stderr
-            if not ALL and "failed=0" not in text: break
+            if "refused=0" not in text or not ALL and "failed=0" not in text: break
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
     found = re.findall(r"^\w+\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
     caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
