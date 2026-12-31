@@ -125,6 +125,8 @@ test "what makes another Sleep" {
     expect_same(one, one)
     expect_different(one, "name", restate.pb.SleepCommandMessage { name: "other", ..one.clone() })
     expect_same(one, restate.pb.SleepCommandMessage { wake_up_time: 6, ..one.clone() })
+    expect_same(one, restate.pb.SleepCommandMessage { result_completion_id: 9, ..one.clone() })
+    assert difference_of(one, restate.pb.SleepCommandMessage { name: "other", result_completion_id: 9, ..one.clone() }, false) == .Some("\n   name:  != other\n   result_completion_id: 1 != 9")
 }
 
 test "what makes another Call" {

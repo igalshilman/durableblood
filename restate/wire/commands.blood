@@ -16,6 +16,13 @@ pub fn Difference.field<T: FieldText + std.Eq>(mut d: Difference, name: str, rec
     d.text.push("\n   $name: ${FieldText.text(recorded)} != ${FieldText.text(issued)}")
 }
 
+/// A field that may differ, and is told of when another one does as well.
+pub fn Difference.aside<T: FieldText + std.Eq>(mut d: Difference, name: str, recorded: T, issued: T) {
+    let found_before: bool = d.found
+    d.field(name, recorded, issued)
+    d.found = found_before
+}
+
 /// A field with bytes of user code. That there are some, and not a failure, has to be the same even
 /// when the bytes needn't.
 pub fn Difference.payload<T: FieldText + Payload + std.Eq>(mut d: Difference, name: str, recorded: T, issued: T) {
@@ -131,6 +138,7 @@ impl Command for restate.pb.SleepCommandMessage {
     fn compare(recorded: Self, issued: Self, mut d: Difference) {
         // The wake up time depends on when the handler ran.
         d.field("name", recorded.name, issued.name)
+        d.aside("result_completion_id", recorded.result_completion_id, issued.result_completion_id)
     }
 }
 
