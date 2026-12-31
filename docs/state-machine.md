@@ -89,7 +89,10 @@ else is in `differential/patches/`, which is applied to Rust 9.0.0 (`6037dc30`) 
 Three more can't be compared. What an error says about bytes that aren't a message are a library's words. Proposing the result of an unknown run is an error, where Rust panics; and
 `name` comes after the result in the bytes of the two eager state commands: the same protobuf message.
 
-Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `request_identity`, `tracing_pretty`, and the logs.
+`request_identity` is `restate/core/identity.blood`. It compares the path as it is, where Rust first drops what comes before `/invoke` or
+`/discover`: the SDK serves nothing below another path. A key of small order, with which anything seems signed, is refused.
+
+Left out: `sql`, `state`, `tunnel`, `cloud_keys`, `tracing_pretty`, and the logs.
 
 The state machine is ported from sdk-shared-core, and its schemas and recorded tests come from there: see its license, in
 [`restate/LICENSE-sdk-shared-core`](../restate/LICENSE-sdk-shared-core).

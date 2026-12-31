@@ -1,0 +1,99 @@
+namespace restate;
+
+/// From the tests of the Rust crate, which signed it.
+priv const KEY: str = "publickeyv1_AfQwmwfgEZhrWpvv8N52SHpRtZqGGaFr4AZN6qtYWSiY"
+priv const OTHER: str = "publickeyv1_ChjENKeMvCtRnqG2mrBK1HmPKufgFUc98K8B3ononQvp"
+priv const TOKEN: str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSIsImtpZCI6InB1YmxpY2tleXYxX0FmUXdtd2ZnRVpocldwdnY4TjUyU0hwUnRacUdHYUZyNEFaTjZxdFlXU2lZIn0.eyJhdWQiOiIvaW52b2tlL2ZvbyIsImV4cCI6MTcyMTY2MjcwOSwiaWF0IjoxNzIxNjYyNjQ5LCJuYmYiOjE3MjE2NjI1ODl9.UBReG_9cdFQ5VcaJxAV0rM8U_zaNw9kMXJZt691SiI0SWw7Ucmz5Zz3wtmVUc1jrkNsnTDhNEvOFGEZoKXTMCQ"
+priv const SIGNED_AT: u64 = 1_721_662_649
+
+priv fn key(text: str) -> IdentityKey needs { std.test.Asserts } { let found = IdentityKey.parse(text); assert found is .Some(_); found ?? IdentityKey { bytes: [0; 32] } }
+
+/// What is wrong with it.
+priv fn refused(keys: Vec<IdentityKey>, signature: Signature, path: str, now: u64) -> Option<Unidentified> {
+    let checked = try identify(keys, signature, path, now)
+    match checked { .Ok(_) => .None, .Err(why) => .Some(why) }
+}
+
+/// The same, for one that `KEY` should have signed for `/invoke/foo`.
+priv fn told(token: str, now: u64 = SIGNED_AT) -> Option<Unidentified> needs { std.test.Asserts } { refused([key(KEY)], Signature { scheme: "v1", token: token.clone() }, "/invoke/foo", now) }
+
+test "a request of the server with this key, for this path and this minute" {
+    assert told(TOKEN) == .None
+    assert refused([key(OTHER), key(KEY)], Signature { scheme: "v1", token: TOKEN }, "/invoke/foo", SIGNED_AT) == .None
+    assert refused([key(OTHER)], Signature { scheme: "v1", token: TOKEN }, "/invoke/foo", SIGNED_AT) == .Some(.OtherKey)
+    for path in ["/invoke/fo", "/invoke/foo/", "/invoke/foo/bar", "/x/invoke/foo", "/discover", ""] {
+        assert refused([key(KEY)], Signature { scheme: "v1", token: TOKEN }, path, SIGNED_AT) == .Some(.OtherPath)
+    }
+    // The first and the last second.
+    assert told(TOKEN, SIGNED_AT - 60) == .None && told(TOKEN, SIGNED_AT + 60) == .None
+    assert told(TOKEN, SIGNED_AT - 61) == .Some(.TooEarly) && told(TOKEN, SIGNED_AT + 61) == .Some(.TooLate)
+}
+
+test "nothing goes without a key" {
+    assert refused([], Signature { scheme: "v1", token: TOKEN }, "/invoke/foo", SIGNED_AT) == .Some(.OtherKey)
+}
+
+test "a request that isn't signed, or in another way" {
+    for (scheme, why) in [("", Unidentified.Unsigned), ("unsigned", .Unsigned), ("v2", .OtherScheme), ("V1", .OtherScheme)] {
+        assert refused([key(KEY)], Signature { scheme: scheme.clone(), token: TOKEN }, "/invoke/foo", SIGNED_AT) == .Some(why)
+    }
+}
+
+test "what isn't a token" {
+    for token in ["", ".", "..", "a.b.c", "$TOKEN.", ".$TOKEN", TOKEN[..TOKEN.len() - 1].clone(), TOKEN[..TOKEN.len() - 86].clone(), "${TOKEN}A", "${TOKEN}=", " $TOKEN"] { assert told(token) == .Some(.NotAToken) }
+}
+
+test "whatever letter changes, it is refused" {
+    let letters: Vec<u8> = std.bytes.of_str(TOKEN)
+    for i in 0..letters.len() {
+        let changed: Vec<u8> = letters.clone()
+        changed[i] = if letters[i] == 'A' { 'B' } else { 'A' }
+        assert told(std.text.from_utf8_lossy(changed.view_of())) is .Some(_)
+    }
+}
+
+// --- With a key of our own, for what Restate never signs
+
+priv const SEED: [u8; 32] = [7; 32]
+
+priv fn signed(header: str, claims: str) -> str {
+    let text: str = "${std.enc.base64_str(std.bytes.of_str(header).view_of(), .UrlNoPad)}.${std.enc.base64_str(std.bytes.of_str(claims).view_of(), .UrlNoPad)}"
+    let signature: [u8; 64] = std.crypto.ed25519_sign_bytes(SEED, std.bytes.of_str(text).view_of())
+    "$text.${std.enc.base64_str(signature, .UrlNoPad)}"
+}
+
+priv fn told_of(header: str, claims: str) -> Option<Unidentified> {
+    refused([IdentityKey { bytes: std.crypto.ed25519_public(SEED) }], Signature { scheme: "v1", token: signed(header, claims) }, "/discover", 100)
+}
+
+test "a token has to say all of it" {
+    let header: str = "{\"alg\":\"EdDSA\"}"
+    assert told_of(header, "{\"aud\":\"/discover\",\"exp\":100,\"iat\":100,\"nbf\":100}") == .None
+    // What newer servers add, and whatever comes next.
+    assert told_of("{\"alg\":\"EdDSA\",\"new\":1}", "{\"aud\":\"/discover\",\"exp\":100,\"iat\":1,\"nbf\":1,\"target\":{\"method\":\"GET\"}}") == .None
+    for claims in ["{\"exp\":100,\"iat\":100,\"nbf\":100}", "{\"aud\":\"/discover\",\"iat\":100,\"nbf\":100}", "{\"aud\":\"/discover\",\"exp\":100,\"nbf\":100}", "{\"aud\":\"/discover\",\"exp\":100,\"iat\":100}", "{\"aud\":\"/discover\",\"exp\":-1,\"iat\":100,\"nbf\":100}", "[]", ""] {
+        assert told_of(header, claims) == .Some(.NotAToken)
+    }
+    for other in ["{\"alg\":\"none\"}", "{\"alg\":\"HS256\"}", "{\"alg\":\"eddsa\"}", "{}", ""] {
+        assert told_of(other, "{\"aud\":\"/discover\",\"exp\":100,\"iat\":100,\"nbf\":100}") == .Some(.NotAToken)
+    }
+}
+
+test "a key with which anything seems signed" {
+    // The neutral element of the curve, for the key and for the signature: OpenSSL takes it.
+    let nothing: [u8; 32] = [0; 32]
+    nothing[0] = 1
+    let one: [u8; 64] = [0; 64]
+    one[0] = 1
+    let parts: Vec<str> = TOKEN.split(".")
+    let token: str = "${parts[0]}.${parts[1]}.${std.enc.base64_str(one, .UrlNoPad)}"
+    assert refused([IdentityKey { bytes: nothing }], Signature { scheme: "v1", token }, "/invoke/foo", SIGNED_AT) == .Some(.OtherKey)
+}
+
+test "what isn't a key" {
+    for text in ["", "publickeyv1_", KEY[12..].clone(), "publickeyv2_${KEY[12..]}", KEY[..KEY.len() - 3].clone(), "${KEY}1", "1$KEY", "publickeyv1_0fQwmwfgEZhrWpvv8N52SHpRtZqGGaFr4AZN6qtYWSiY", " $KEY", "$KEY "] {
+        assert IdentityKey.parse(text) is .None
+    }
+    // 32 zero bytes, as base58 writes them.
+    assert IdentityKey.parse("publickeyv1_11111111111111111111111111111111") == .Some(IdentityKey { bytes: [0; 32] })
+}

@@ -43,7 +43,13 @@ priv fn has_journal(request: Request) -> bool needs { restate.Wire, restate.Wire
     is_ready is .Ok(true) | .Err(_)
 }
 
-/// Somebody asks for something. An actor is told at once that it's there.
+/// Somebody asks for something, and may or may not.
+priv fn admit(keys: Vec<restate.IdentityKey>, request: Request, signature: restate.Signature) -> (Exchange, Reply) needs { Handlers, std.sys.Clock } {
+    let .Some(refused) = refusal(keys, request.path, signature) else { return open_exchange(request) }
+    (Exchange { request: request.clone(), is_over: true }, Reply { body: refused.body.clone(), head: .Some(refused), is_last: true })
+}
+
+/// Somebody who may asks for something. An actor is told at once that it's there.
 priv fn open_exchange(request: Request) -> (Exchange, Reply) needs { Handlers } {
     let parts: Vec<str> = request.path.split("/").filter { part => !part.is_empty() }
     let is_actor: bool = parts.len() == 3 && parts[0] == "invoke" && served().any({ one => one.kind.is_of_actor() && one.service == parts[1] && one.name == parts[2] })
@@ -72,7 +78,7 @@ priv const A_MOMENT: u64 = 100_000
 priv struct Peer { priv fd: i32, priv socket: http.H2Socket, priv exchanges: std.BTreeMap<u32, Exchange> }
 
 /// Serves on HTTP/2, without TLS, as Restate talks to who isn't told otherwise.
-priv fn serve_streams(port: u16) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn serve_streams(port: u16, keys: Vec<restate.IdentityKey>) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_octets([0, 0, 0, 0]), port }, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
@@ -93,7 +99,7 @@ priv fn serve_streams(port: u16) needs { Handlers, Connection, Stage, restate.Wi
             }
             let fd: i32 = event.token.raw.to_i32()
             let .Some(at) = peers.find_index({ one => one.fd == fd }) else { continue }
-            if peers[at].talk() { continue }
+            if peers[at].talk(keys) { continue }
             let _gone = try std.sys.Poll.deregister(mut poller, fd)
             let gone = try peers.swap_remove(at)
             match move gone { .Ok(peer) => hang_up([peer]), .Err(_) => () }
@@ -115,7 +121,7 @@ priv fn welcome(mut poller: std.sys.Poller, mut peers: Vec<Peer>, move accepted:
 }
 
 /// Goes on with all that the connection has to say. `false` when it is over.
-priv fn Peer.talk(mut peer: Peer) -> bool needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Peer.talk(mut peer: Peer, keys: Vec<restate.IdentityKey>) -> bool needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     loop {
         let sent = try peer.socket.flush(std.sys.Clock.now() + A_WHILE)
         if sent is .Err(_) { return false }
@@ -125,15 +131,16 @@ priv fn Peer.talk(mut peer: Peer) -> bool needs { Handlers, Connection, Stage, r
             .Eof => return false,
             .Timeout => return true,
             .Progress => (),
-            .Event(event) => { let answered = try peer.answer(move event); if answered is .Err(_) { return false } },
+            .Event(event) => { let answered = try peer.answer(keys, move event); if answered is .Err(_) { return false } },
         }
     }
 }
 
-priv fn Peer.answer(mut peer: Peer, move event: http.H2StreamEvent) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader } fails { http.H2Error } {
+priv fn Peer.answer(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: http.H2StreamEvent) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Clock } fails { http.H2Error } {
     match move event {
         .Headers { stream, headers, end_stream } => {
-            let (exchange, reply): (Exchange, Reply) = open_exchange(Request { path: header(headers, ":path"), content_type: header(headers, "content-type") })
+            let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
+            let (exchange, reply): (Exchange, Reply) = admit(keys, Request { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
             peer.reply(stream, reply)?
             peer.goes_on(stream, exchange, [], end_stream)?
         },

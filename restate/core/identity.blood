@@ -1,0 +1,115 @@
+/// Whether a request comes from Restate. A server with a key signs each request that it sends, for a minute and for one path: a
+/// token that somebody else gets hold of runs the same handler, until then. It says nothing of the body.
+namespace restate;
+
+/// The headers that tell.
+pub const SCHEME_HEADER: str = "x-restate-signature-scheme"
+pub const TOKEN_HEADER: str = "x-restate-jwt-v1"
+
+/// What a request has in them, empty for nothing.
+@derive(Eq)
+pub struct Signature { pub scheme: str = "", pub token: str = "" }
+
+/// The public half of the key of a server.
+@derive(Copy, Eq)
+pub struct IdentityKey { priv bytes: [u8; 32] }
+
+/// Why a request isn't taken for one of Restate.
+@derive(Copy, Eq, Show)
+pub enum Unidentified {
+    Unsigned
+    OtherScheme
+    NotAToken
+    /// By none of the keys.
+    OtherKey
+    OtherPath
+    TooEarly
+    TooLate
+}
+
+pub fn Unidentified.message(why: Unidentified) -> str {
+    match why {
+        .Unsigned => "the request isn't signed",
+        .OtherScheme => "the request is signed in another way than v1",
+        .NotAToken => "the signature can't be read",
+        .OtherKey => "the request is signed with another key",
+        .OtherPath => "the signature is for another path",
+        .TooEarly => "the signature isn't valid yet",
+        .TooLate => "the signature has expired",
+    }
+}
+
+priv const KEY_PREFIX: str = "publickeyv1_"
+
+/// Reads a key as Restate writes it: `publickeyv1_..`.
+pub fn IdentityKey.parse(text: str) -> Option<IdentityKey> {
+    if !text.starts_with(KEY_PREFIX) { return .None }
+    let .Some(raw) = base58(text[KEY_PREFIX.len()..]) else { return .None }
+    if raw.len() != 32 { return .None }
+    let bytes: [u8; 32] = [0; 32]
+    for i in 0..32 { bytes[i] = raw[i] }
+    .Some(IdentityKey { bytes })
+}
+
+/// Fails unless one of the keys signed it, for this path and for now, in seconds since 1970.
+pub fn identify(keys: Vec<IdentityKey>, signature: Signature, path: str, now: u64) fails { Unidentified } {
+    match signature.scheme {
+        "v1" => {},
+        "" | "unsigned" => fail .Unsigned,
+        _ => fail .OtherScheme,
+    }
+    let token: str = signature.token
+    let parts: Vec<str> = token.split(".")
+    if parts.len() != 3 { fail .NotAToken }
+    // A token says itself how it is signed. Only this way counts.
+    if json_of<TokenHeader>(parts[0])?.alg != "EdDSA" { fail .NotAToken }
+    let signed: [u8] = std.bytes.of_str(token[..parts[0].len() + 1 + parts[1].len()]).view_of()
+    let by: Vec<u8> = decoded(parts[2])?
+    if by.len() != 64 { fail .NotAToken }
+    if !keys.any({ key => std.crypto.ed25519_verify_bytes(key.bytes, signed, by.view_of()) is .Valid }) { fail .OtherKey }
+    // Whatever is in it is from Restate, from here on.
+    let claims: Claims = json_of<Claims>(parts[1])?
+    if claims.aud != path { fail .OtherPath }
+    if now < claims.nbf { fail .TooEarly }
+    if now > claims.exp { fail .TooLate }
+}
+
+@derive(std.Json)
+priv struct TokenHeader { priv alg: str }
+
+/// All four have to be there. There may be others.
+@derive(std.Json)
+priv struct Claims { priv aud: str, priv exp: u64, priv iat: u64, priv nbf: u64 }
+
+priv fn json_of<T: std.Json>(part: str) -> T fails { Unidentified } {
+    let raw: Vec<u8> = decoded(part)?
+    std.json.decode<T>(std.text.from_utf8_lossy(raw.view_of())) catch { _ => fail .NotAToken }
+}
+
+priv fn decoded(part: str) -> Vec<u8> fails { Unidentified } { std.enc.base64_decode_vec(std.bytes.of_str(part).view_of(), .UrlNoPad) catch { _ => fail .NotAToken } }
+
+priv const BASE58: str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/// Big-endian, with a zero byte for each `1` in front.
+priv fn base58(text: str) -> Option<Vec<u8>> {
+    // A key has at most 44 letters: it takes the square of that.
+    if text.len() > 64 { return .None }
+    let alphabet: Vec<u8> = std.bytes.of_str(BASE58)
+    // The lowest byte first.
+    let number: Vec<u8> = []
+    let zeros: u64 = 0
+    for letter in std.bytes.of_str(text) {
+        let .Some(digit) = alphabet.find_index({ one => one == letter }) else { return .None }
+        if digit == 0 && number.is_empty() { zeros += 1; continue }
+        let carry: u64 = digit
+        for byte in mut number {
+            carry += byte.to_u64() * 58
+            byte = (carry & 0xFF).to_u8()
+            carry = carry >> 8
+        }
+        while carry > 0 { number.push((carry & 0xFF).to_u8()); carry = carry >> 8 }
+    }
+    for _ in 0..zeros { number.push(0) }
+    number.reverse()
+    .Some(number)
+}

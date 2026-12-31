@@ -6,16 +6,18 @@ namespace durable;
 ///     provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 pub bundle Live = { Output, Journal.Live, Actor.Live }
 
-/// Listens at the port in the environment variable `PORT`, or else at `port`. On every interface, and
-/// it doesn't check who asks: only Restate should be able to reach it.
+/// Listens at the port in the environment variable `PORT`, or else at `port`, on every interface.
+/// With the public key of your Restate server in `RESTATE_IDENTITY_KEYS`, it answers that server alone.
+/// Without, it answers whoever reaches the port: only Restate should be able to.
 /// It takes one request after the other, so a slow action holds the others up.
 ///
 /// It speaks HTTP/1.1, or HTTP/2 if there are actors: Restate has to be told of the first when it is registered.
 pub fn serve(port: u16 = 9080) needs { Handlers, Connection, Stage, restate.Wire, restate.Wire.Reader, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_JOURNAL } }
     let at: u16 = port_of(std.sys.Env.var("PORT"), port)
-    if has_actors(served()) { return serve_streams(at) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) } }
-    try { provide { Endpoint } { http.serve_with(at, options, { _ms => http.TickAction.Continue })? } } catch {
+    let keys: Vec<restate.IdentityKey> = keys_of(std.sys.Env.var(KEYS))?
+    if has_actors(served()) { return serve_streams(at, keys) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) } }
+    try { provide { Endpoint(keys) } { http.serve_with(at, options, { _ms => http.TickAction.Continue })? } } catch {
         // The routes are always the same.
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
         | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => assert false,
@@ -36,7 +38,7 @@ priv const MAX_JOURNAL: u64 = 64 * 1024 * 1024
 /// How the endpoint calls itself.
 const SERVER: str = "restate-sdk-blood/0.1.0"
 
-priv layer Endpoint: http.App needs { Handlers, Connection, restate.Wire, restate.Wire.Reader } {
+priv layer Endpoint(keys: Vec<restate.IdentityKey>): http.App needs { Handlers, Connection, restate.Wire, restate.Wire.Reader, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", 0)?
         b.add(.Get, "/discover", 1)?
@@ -45,7 +47,8 @@ priv layer Endpoint: http.App needs { Handlers, Connection, restate.Wire, restat
     fn handle(mut req: http.Request) -> http.Response {
         let request = Request { path: std.text.from_utf8_lossy(req.path()), content_type: req.header("content-type") ?? "" }
         request.body.push_bytes(req.body_bytes())
-        let response: Response = respond(request)
+        let signature = restate.Signature { scheme: req.header(restate.SCHEME_HEADER) ?? "", token: req.header(restate.TOKEN_HEADER) ?? "" }
+        let response: Response = refusal(keys, request.path, signature) ?? respond(request)
         http.Response.bytes(response.status, response.body.clone()).with_header("content-type", response.content_type).with_header("x-restate-server", SERVER)
     }
 }

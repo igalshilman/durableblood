@@ -128,6 +128,17 @@ again for each mistake it plants. So:
 With actors it takes a server that knows them, and there is only an image of that yet: `ghcr.io/restatedev/restate:1.8.2-actors`,
 in place of `make restate`. The service then speaks HTTP/2, with its other handlers as well, and performs one action at a time.
 
+The service answers whoever reaches its port. Where others can, let it answer your Restate server alone: the server signs its requests, and
+the service checks that with the public key, in an environment variable.
+
+    openssl genpkey -algorithm ed25519 -out private.pem       # keep it out of git
+    export RESTATE_REQUEST_IDENTITY_PRIVATE_KEY_PEM_FILE=..   # for the server, which logs its public key: publickeyv1_..
+    export RESTATE_IDENTITY_KEYS=publickeyv1_..               # for the service, with commas between several
+
+Anyone else then gets a 401, and only `/health` stays open. A value that isn't a key stops the service at the start. Restate Cloud has a key already, and
+shows the public one under Developers > Security. A signature is good for a minute and says nothing of the body: where others can read or change the
+traffic, put something with TLS in front of the service.
+
 Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an action. Never write a key in a file here.
 
 # Reference

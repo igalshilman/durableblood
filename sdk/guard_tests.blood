@@ -1,0 +1,84 @@
+/// Who may ask, over HTTP/1.1 and HTTP/2.
+namespace durable;
+
+priv const SAY: Handler<Nothing, str> = Handler { service: "Echo", name: "say" }
+priv const LOOK_IN: Handler<Nothing, str> = Handler { service: "Tired", name: "look", kind: .View }
+
+priv layer Guarded.Handlers: Handlers needs { Journal, Actor } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(SAY) { _ => "hello" }
+        call.on(LOOK_IN) { _ => "hello" }
+    }
+}
+
+priv layer Idle: Actions { fn perform(mut call: Performing) fails { Trouble } {} }
+
+// The key of a server that isn't there.
+priv const SEED: [u8; 32] = [7; 32]
+priv const KEY: str = "publickeyv1_GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB"
+
+/// As the server with `SEED` signs, at the time of the test clock.
+priv fn signed_for(path: str, at: u64) -> restate.Signature {
+    let head: str = std.enc.base64_str(std.bytes.of_str("{\"typ\":\"JWT\",\"alg\":\"EdDSA\"}").view_of(), .UrlNoPad)
+    let claims: str = std.enc.base64_str(std.bytes.of_str("{\"aud\":\"$path\",\"exp\":${at + 60},\"iat\":$at,\"nbf\":${at.saturating_sub(60)}}").view_of(), .UrlNoPad)
+    let signature: [u8; 64] = std.crypto.ed25519_sign_bytes(SEED, std.bytes.of_str("$head.$claims").view_of())
+    restate.Signature { scheme: "v1", token: "$head.$claims.${std.enc.base64_str(signature, .UrlNoPad)}" }
+}
+
+test "the keys of the environment" {
+    assert keys_of(.None)?.is_empty()
+    assert keys_of(.Some(KEY))?.len() == 1 && keys_of(.Some("$KEY, $KEY"))?.len() == 2
+    // It was meant to have one.
+    for text in ["", " ", ",", "$KEY,", "none", "$KEY $KEY"] { let read = try keys_of(.Some(text.clone())); assert read is .Err(_) }
+}
+
+priv struct Knock { priv path: str, priv signature: restate.Signature, priv status: u16 }
+
+/// What is asked for, and what comes of it with a key.
+priv fn all_asked() -> Vec<Knock> needs { std.sys.Clock } {
+    let at: u64 = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    [
+        Knock { path: "/health", signature: restate.Signature {}, status: 200 },
+        Knock { path: "/discover", signature: signed_for("/discover", at), status: 200 },
+        Knock { path: "/discover", signature: restate.Signature {}, status: 401 },
+        Knock { path: "/discover", signature: restate.Signature { scheme: "unsigned" }, status: 401 },
+        Knock { path: "/discover", signature: signed_for("/health", at), status: 401 },
+        Knock { path: "/discover", signature: signed_for("/discover", at + 1_000), status: 401 },
+        // 415: it may ask, and then there is no journal.
+        Knock { path: "/invoke/Echo/say", signature: signed_for("/invoke/Echo/say", at), status: 415 },
+        Knock { path: "/invoke/Echo/say", signature: restate.Signature {}, status: 401 },
+        Knock { path: "/invoke/Echo/say", signature: signed_for("/invoke/Tired/look", at), status: 401 },
+        Knock { path: "/invoke/Tired/look", signature: restate.Signature {}, status: 401 },
+        // Nor does it tell what there is.
+        Knock { path: "/invoke/Nobody/there", signature: restate.Signature {}, status: 401 },
+    ]
+}
+
+test "with a key, over HTTP/1.1" {
+    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+        for asked in all_asked() {
+            let request: http.TestReq = http.TestReq.new(if asked.path.starts_with("/invoke") { .Post } else { .Get }, asked.path).header(restate.SCHEME_HEADER, asked.signature.scheme).header(restate.TOKEN_HEADER, asked.signature.token)
+            let answer: http.TestRes = provide { Endpoint(keys_of(.Some(KEY))?) } { http.call_req(request) }
+            assert "${asked.path} ${answer.status}" == "${asked.path} ${asked.status}"
+        }
+    }
+}
+
+test "with a key, over HTTP/2" {
+    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+        for asked in all_asked() {
+            let (opened, head): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
+            let exchange: Exchange = opened
+            let later: Reply = exchange.hear([], true)
+            let said: Response = head.head ?? later.head ?? Response { status: 0 }
+            assert "${asked.path} ${said.status}" == "${asked.path} ${asked.status}"
+            if asked.status == 401 { assert head.is_last && later.body.is_empty() && !later.is_last }
+        }
+    }
+}
+
+test "without a key, anybody may ask" {
+    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+        for asked in all_asked() { assert refusal([], asked.path, asked.signature) is .None }
+    }
+}

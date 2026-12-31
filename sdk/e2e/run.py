@@ -8,6 +8,7 @@ import base64, collections, concurrent.futures, http.server, json, os, random, r
 
 examples, server_binary = map(os.path.abspath, sys.argv[1:3])
 version = sys.argv[3]
+KEYS = "RESTATE_IDENTITY_KEYS"
 work = tempfile.mkdtemp(prefix="examples-e2e-")
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 running = []
@@ -30,7 +31,10 @@ def start(name, *command, **env):
     running.append(subprocess.Popen(command, stdout=log, stderr=log, cwd=work, env={**os.environ, **env}, start_new_session=True))
     return running[-1]
 
-def start_example(name): return start(name, os.path.join(examples, name), PORT=str(PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}")
+def start_example(name, key=None, port=None):
+    """All of them take requests of the server alone, but for the template, which nobody gave a key."""
+    guarded = {} if name == "app" else {KEYS: key or id_in_log("server", r"(publickeyv1_\w+)")}
+    return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded)
 
 class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, and the answer to
@@ -300,11 +304,30 @@ def wallet(process):
     expect("many at once", {answer for answer in at_once(*many)}, {(200, "Sent")})
     expect("each pays once", money(), before - 40)
 
+def guarded(name):
+    """The rest of the checks shows that the server may ask. Over HTTP/1.1, which `wallet` doesn't speak."""
+    def told(port, path="/discover", method="GET"): return request(port, path, method=method)
+    eventually(f"{name} is up", lambda: told(PORTS[name], "/health")[0] == 200)
+    expect("a request that isn't signed is refused", (told(PORTS[name]), told(PORTS[name], "/invoke/Transfer/run", "POST")), ((401, "the request isn't signed"),) * 2)
+    expect("the template takes any, without a key", told(PORTS["app"])[0], 200)
+    # The key of another server.
+    other = start_example(name, "publickeyv1_ChjENKeMvCtRnqG2mrBK1HmPKufgFUc98K8B3ononQvp", PORTS["other"])
+    eventually("another is up", lambda: told(PORTS["other"], "/health")[0] == 200)
+    status, said = request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS['other']}", "use_http_11": True})
+    expect("a server with another key is refused", (status >= 400, "401" in str(said)), (True, True))
+    other.kill()
+    broken = start_example(name, "publickeyv1_no", PORTS["broken"])
+    expect("what isn't a key stops the service", broken.wait(10) != 0, True)
+
 def main():
+    # Its key is made here, as `openssl genpkey -algorithm ed25519` makes one. The server says what the public half is.
+    with open(os.path.join(work, "private.pem"), "w") as pem:
+        pem.write("-----BEGIN PRIVATE KEY-----\n" + base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + os.urandom(32)).decode() + "\n-----END PRIVATE KEY-----\n")
     bank = http.server.ThreadingHTTPServer(("127.0.0.1", PORTS["bank"]), Bank)
     threading.Thread(target=bank.serve_forever, daemon=True).start()
     start("server", server_binary, "--node-name", "one", RESTATE_BASE_DIR=os.path.join(work, "data"),
           RESTATE_BIND_ADDRESS=f"127.0.0.1:{NODE}", RESTATE_INGRESS__BIND_ADDRESS=f"127.0.0.1:{INGRESS}", RESTATE_ADMIN__BIND_ADDRESS=f"127.0.0.1:{ADMIN}",
+          RESTATE_REQUEST_IDENTITY_PRIVATE_KEY_PEM_FILE=os.path.join(work, "private.pem"),
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version != "7").lower())
     checks = [wallet] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
@@ -314,6 +337,7 @@ def main():
     eventually("the server is ready", lambda: call("Wallet/nobody/money" if version == "actors" else "Stock/book/left")[0] == 200)
     for check, process in zip(checks, processes): check(process)
     if version == "actors": return
+    guarded("transfer")
     spoken = {"query": "select distinct pinned_service_protocol_version as version from sys_invocation where pinned_service_protocol_version is not null"}
     expect(f"all of it with V{version}", request(ADMIN, "/query", spoken)[1]["rows"], [{"version": int(version)}])
 

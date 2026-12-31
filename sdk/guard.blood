@@ -1,0 +1,24 @@
+/// Who may ask. With no keys, whoever reaches the port. With some, only a Restate server that has the other half of one.
+namespace durable;
+
+/// The environment variable with the keys, as Restate writes them: `publickeyv1_..`, with commas between several.
+priv const KEYS: str = "RESTATE_IDENTITY_KEYS"
+
+/// Fails when it's set and doesn't have keys alone: better no service than one that is open by mistake.
+fn keys_of(set: Option<str>) -> Vec<restate.IdentityKey> fails { std.sys.IoError } {
+    let keys: Vec<restate.IdentityKey> = []
+    let .Some(text) = set else { return keys }
+    for part in text.split(",") {
+        let .Some(key) = restate.IdentityKey.parse(part.trim()) else { fail std.sys.io(.Invalid, "$KEYS: \"$part\" is no key such as publickeyv1_..") }
+        keys.push(key)
+    }
+    keys
+}
+
+/// What to say to who may not ask. Whether the service is up, anybody may know.
+fn refusal(keys: Vec<restate.IdentityKey>, path: str, signature: restate.Signature) -> Option<Response> needs { std.sys.Clock } {
+    if keys.is_empty() || path == "/health" { return .None }
+    let checked = try restate.identify(keys, signature, path, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())
+    let .Err(why) = checked else { return .None }
+    .Some(Response { status: 401, body: std.bytes.of_str(why.message()) })
+}

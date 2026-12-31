@@ -1,4 +1,5 @@
 /.blood/
 /.restate/
+*.pem
 __pycache__/
 /app

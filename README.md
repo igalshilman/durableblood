@@ -132,7 +132,10 @@ that old code started. Restate avoids that by finishing a run on the version it 
 [deploy each version at its own address](https://docs.restate.dev/services/versioning).
 
 **Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited. The SDK handles one
-request at a time, and it doesn't check that a request really comes from Restate, so keep its port private.
+request at a time.
+
+A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
+it checks the signature of every request, and refuses anyone else. [The guide](template/AGENTS.md#running-it) says how to get the key.
 
 It works with Restate 1.8 and other servers that speak protocol V7 to V9. Actors need the image `ghcr.io/restatedev/restate:1.8.2-actors`.
 
