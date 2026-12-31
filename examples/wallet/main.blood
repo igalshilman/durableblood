@@ -7,11 +7,17 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
 
 /// Gives the number of the parcel. Who asks again for the same gets the same.
 @derive(durable.Act)
-pub fn ship(order: Order, once: str) -> str needs { std.sys.Stdio } fails { durable.Trouble } {
+pub fn ship(order: Order, once: str) -> str needs { std.sys.Stdio, std.sys.Clock } fails { durable.Trouble } {
     if order.item == "piano" { fail .ForGood(durable.Failure { message: "too heavy" }) }
+    // It takes two to carry it, and Restate has no more patience than a second in our end-to-end test.
+    if order.item == "anvil" { std.sys.Clock.sleep(std.time.millis(3_000)) }
     std.sys.Stdio.eprintln("ships ${order.item} as $once")
     "parcel-${order.id}"
 }
+
+/// Has the parcel come back, if there is one.
+@derive(durable.ActForever)
+pub fn call_back(order: Order, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("calls back ${order.item}") }
 
 @derive(durable.Act)
 pub fn ask_guard(text: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -19,4 +25,4 @@ pub fn ask_guard(text: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.
 @derive(durable.ActForever)
 pub fn post(text: str, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("writes $text") }
 
-pub bundle Wallet.Actions = { durable.Nobody.Acts, ship.Acts, ask_guard.Acts, post.Acts }
+pub bundle Wallet.Actions = { durable.Nobody.Acts, ship.Acts, call_back.Acts, ask_guard.Acts, post.Acts }

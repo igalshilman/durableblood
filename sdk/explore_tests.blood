@@ -109,6 +109,37 @@ test "a loop that waits for nothing never ends" {
     }
 }
 
+/// Has itself called again and again.
+priv const AGAIN: Handler<u64, Nothing> = Handler { service: "Asker", name: "again" }
+/// Longer than any test.
+priv const PATIENT_ASKER: Handler<u64, Nothing> = Handler { service: "Asker", name: "waits" }
+priv layer Again.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(AGAIN) { n => AGAIN.send(n + 1)?; Nothing {} }?
+        call.on(PATIENT_ASKER) { n => for _ in 0..n { let _ = CHARGE.run(1)? }; Nothing {} }?
+    }
+}
+
+test "when there are too many stories that is what is told, whatever the law" {
+    provide { Anything, Again.Handlers } {
+        let cut: Stories<Nothing> = every_story(AGAIN, 0, NOTHING_GOES_WRONG, .None, std.u64.MAX, 50)
+        assert cut.why_cut() == .Some("too many stories to go through: more than 50 moments. Asker/again calls itself again and again: have the test end that, such as with an answer of its world, or with `call.on_call(..)` for a handler that is called")
+        assert is_broken(mut cut, { mut stories => stories.expect_at_any_moment("never 1000") { now => now.called(AGAIN).len() < 1_000 } })
+        // Others only have much to do.
+        let many: Stories<Nothing> = every_story(PATIENT_ASKER, 40, Start {}, .None, std.u64.MAX, 50)
+        assert (many.why_cut() ?? "").ends_with("50 moments. Fewer things at the same time, a smaller input, or lower bounds in `durable.Start` make fewer")
+        assert explore(PATIENT_ASKER, 2).why_cut() == .None
+    }
+}
+
+test "of a story that is too long the limit is told" {
+    provide { Anything, Again.Handlers } {
+        assert (explore(PATIENT_ASKER, 600, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "").ends_with("WRONG: never ends, or takes more than the 500 steps that a test goes through")
+        let shorter: Stories<Nothing> = explore(PATIENT_ASKER, 100, NOTHING_GOES_WRONG)
+        shorter.expect_always("it ends") { end => end.outcome is .Returned(_) }
+    }
+}
+
 priv layer Silent.Poll: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on_any(POLL) { _ => [] } } }
 
 test "what the world has nothing to say about may be anything" {
@@ -130,7 +161,7 @@ test "mistakes that break every law" {
     for how in ["forgets the action", "waits for nobody", "never ends"] { told.push(stories_of(how, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "") }
     assert told[0].ends_with("WRONG: starts charge, and never waits for it: it doesn't happen")
     assert told[1].ends_with("STUCK: waits for what never comes")
-    assert told[2].ends_with("WRONG: never ends")
+    assert told[2].contains("WRONG: never ends")
 }
 
 test "who needs a cancellation to end hangs" {
@@ -252,4 +283,15 @@ test "what the test forgot" {
         let unserved: str = explore(PRICE, 1).counterexample({ _ => true }) ?? ""
         assert unserved.ends_with("WRONG: isn't served: the handlers here lack Shop.price.Serves")
     }
+}
+
+test "a handler that calls another, which calls a third, doesn't repeat itself" {
+    let of_three = Story {}
+    for (id, caller, name) in [("a", "", "first"), ("a/0", "a", "second"), ("a/0/0", "a/0", "third")] {
+        of_three.add(Call { id: id.clone(), caller: caller.clone(), who: name.clone(), target: Target { service: "Chain", handler: name.clone() }, input: "" })
+    }
+    assert of_three.who_repeats() == .None
+    let of_one = Story {}
+    for (id, caller) in [("a", ""), ("a/0", "a"), ("a/0/0", "a/0")] { of_one.add(Call { id: id.clone(), caller: caller.clone(), who: "", target: Target { service: "Chain", handler: "link" }, input: "" }) }
+    assert of_one.who_repeats() == .Some("Chain/link")
 }

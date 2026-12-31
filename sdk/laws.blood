@@ -179,6 +179,7 @@ pub fn Ending.story<Out: std.Show>(ending: Ending<Out>) -> str {
 /// shortest story that breaks it.
 pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
+    if stories.is_in_part() { return }
     if stories.counterexample({ ending => holds(ending) }) is .Some(story) { stories.show_broken(law, story) }
 }
 
@@ -186,6 +187,9 @@ pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str,
 /// `outcome` is `.Running` until the explored call is over. For what two do at the same time.
 pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
+    if stories.is_in_part() { return }
+    // Then it isn't known what the moments after that are.
+    for ending in stories.endings { if ending.outcome is .Wrong(_) { stories.show_broken(law, ending.story()); return } }
     for i in 0..stories.moments.len() {
         let moment = Ending<Out> { outcome: outcome_of<Out>(stories.moments[i], EXPLORED), story: stories.moments[i].clone() }
         if !holds(moment) { stories.show_broken(law, moment.story()); return }
@@ -202,10 +206,19 @@ pub fn Stories.expect_performed_by_actions<Out>(stories: Stories<Out>) needs { A
     }
 }
 
+/// Whether some stories are missing, which it tells. A law could only be asked about the others.
+fn Stories.is_in_part<Out>(mut stories: Stories<Out>) -> bool needs { std.test.Asserts } {
+    if stories.is_doubted { return false }
+    let .Some(why) = stories.why_cut() else { return false }
+    stories.fail(why)
+    true
+}
+
 fn Stories.show_broken<Out>(mut stories: Stories<Out>, law: str, story: str) needs { std.test.Asserts, std.sys.Stdio } {
     if stories.is_doubted { stories.is_broken = true; return }
     // The failure itself is cut when it is long.
     std.sys.Stdio.eprintln("not always: $law")
+    for line in stories.start { std.sys.Stdio.eprintln("  $line") }
     for line in story.split("\n") { std.sys.Stdio.eprintln(line) }
     stories.fail("not always: $law")
 }
@@ -227,5 +240,6 @@ pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Endi
 /// Checks that things can go so at all: a law about what never happens proves nothing.
 pub fn Stories.expect_sometimes<Out>(mut stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
+    if stories.is_in_part() { return }
     if !stories.is_partial && !stories.endings.any({ ending => holds(ending) }) { stories.fail("in none of ${stories.endings.len()} stories: $what") }
 }

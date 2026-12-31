@@ -33,6 +33,12 @@ fn Visit.perform(mut v: Visit, at: u64) needs { Actions, Runtime } {
     v.note(exchange, reply)
 }
 
+/// Time goes by.
+fn Visit.beat(mut v: Visit) needs { Runtime } {
+    let (exchange, reply): (Exchange, Reply) = std.mem.replace(mut v.exchange, .Over).go_on(.TimeWent)
+    v.note(exchange, reply)
+}
+
 /// Says all at once, and has every action performed.
 fn Visit.go_through(mut v: Visit, move said: Vec<u8>) needs { Actions, Runtime } {
     v.hear(said, true)

@@ -15,7 +15,9 @@ pub struct Payment { pub id: str, pub cents: u64 }
 pub enum Status { Sent, Refused }
 
 pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "money" }
-/// By the id of a payment, what it took: 0 if there was too little.
+/// The ids of the payments that filled it.
+pub const FILLED: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "filled" }
+/// By the id of a payment, what it took: 0 if there was too little, or if it was given back.
 pub const PAID: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "paid" }
 pub const STATUS: durable.Cell<Status> = durable.Cell { actor: "Shop", name: "status" }
 
@@ -24,12 +26,12 @@ pub const STATUS: durable.Cell<Status> = durable.Cell { actor: "Shop", name: "st
 @derive(durable.ActorHandler)
 pub fn Wallet.fill(payment: Payment) -> u64 needs { durable.Actor } fails { durable.Stop } {
     let money: u64 = MONEY.get()? ?? 0
-    if PAID.at(payment.id).get()?.is_some() { return money }
-    durable.Actor.commit([PAID.at(payment.id).set(0), MONEY.set(money + payment.cents)])?
+    if FILLED.at(payment.id).get()?.is_some() { return money }
+    durable.Actor.commit([FILLED.at(payment.id).set(payment.cents), MONEY.set(money + payment.cents)])?
     money + payment.cents
 }
 
-/// Takes the money, if it is there. Whoever asks again with the same id gets the same answer.
+/// Takes the money, if it is there. Whoever asks again with the same id gets the same answer, until it is given back.
 @derive(durable.ActorHandler)
 pub fn Wallet.pay(payment: Payment) -> bool needs { durable.Actor } fails { durable.Stop } {
     if PAID.at(payment.id).get()? is .Some(cents) { return cents > 0 }
@@ -62,7 +64,9 @@ pub fn Shop.buy(order: Order) -> Status needs { durable.Actor } fails { durable.
     let sent = try ship.once("ship", order)
     match sent {
         .Ok(parcel) => over(.Sent, [Letters.write.message("${order.who}: ${order.item} is on its way as $parcel")])?,
-        .Err(.Failed(_)) => over(.Refused, [Wallet.give_back.message(order.who, order.id)])?,
+        // There may be a parcel all the same: it worked, then a crash, and it failed when it was asked again. The parcel is called back only
+        // once it is settled that the order is refused, or a crash in between could end with an order that is sent, and called back.
+        .Err(.Failed(_)) => over(.Refused, [Returns.fetch.message(order), Wallet.give_back.message(order.who, order.id)])?,
         .Err(.Interrupted) => fail .Interrupted,
     }
 }
@@ -89,7 +93,10 @@ pub fn Guard.allows(order: Order) -> bool needs { durable.Journal } fails { dura
 @derive(durable.Service)
 pub fn Letters.write(text: str) needs { durable.Journal } fails { durable.Stop } { post.run(text)? }
 
+@derive(durable.Service)
+pub fn Returns.fetch(order: Order) needs { durable.Journal } fails { durable.Stop } { call_back.run(order)? }
+
 pub bundle Wallet.Handlers = {
     durable.Nobody.Serves, Wallet.fill.Serves, Wallet.pay.Serves, Wallet.give_back.Serves, Wallet.money.Serves, Wallet.payments.Serves,
-    Shop.buy.Serves, Guard.allows.Serves, Letters.write.Serves,
+    Shop.buy.Serves, Guard.allows.Serves, Letters.write.Serves, Returns.fetch.Serves,
 }

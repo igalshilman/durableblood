@@ -36,9 +36,9 @@ priv fn Caller.new() -> Caller {
     Caller { conn, output }
 }
 
-priv fn Caller.asks(mut c: Caller, path: str, body: Vec<u8>, is_all: bool = false) -> u32 needs { Runtime } fails { http.H2Error } {
+priv fn Caller.asks(mut c: Caller, path: str, body: Vec<u8>, is_all: bool = false, content_type: str = "") -> u32 needs { Runtime } fails { http.H2Error } {
     let headers: Vec<http.H2Field> = [http.H2Field { name: std.bytes.of_str(name), value: std.bytes.of_str(value) } for (name, value) in [
-        (":method", "POST"), (":scheme", "http"), (":authority", "here"), (":path", path.clone()), ("content-type", restate.Version.V9.content_type())]]
+        (":method", "POST"), (":scheme", "http"), (":authority", "here"), (":path", path.clone()), ("content-type", if content_type.is_empty() { restate.Version.V9.content_type() } else { content_type.clone() })]]
     let stream: u32 = c.conn.open_stream(headers, false, mut c.output)?
     c.conn.send_data(stream, body.view_of(), is_all, mut c.output)?
     c.talks()
@@ -236,5 +236,32 @@ test "what comes while a thread has the handler isn't lost, and it goes to the h
         c.is_busy = false
         c.talks()
         assert c.goes_on && c.orders.tries.waiting() == 0 && c.peer.talks.is_empty()
+    }
+}
+
+test "an actor whose action goes on says so, until that is over" {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        let c: Caller = Caller.new()
+        let stream: u32 = c.asks("/invoke/Tired/twice", first_start(1), false, restate.recovery.CONTENT_TYPE)?
+        let heard: Vec<u8> = c.heard.get_cloned(stream) ?? []
+        assert heard.is_empty()
+        let desk = Desk { orders: Orders.new(1) }
+        assert desk.wakes_at() is .None
+        c.peer.beat(mut c.orders)
+        c.steps()
+        c.talks()
+        assert c.heard.get_cloned(stream) == .Some([0, 4, 0, 0, 0, 0, 0, 0])
+        let .Some(job) = c.orders.tries.next() else { assert false; return }
+        desk.peers.push(c.peer)
+        assert desk.wakes_at() == .Some(BEAT)
+        desk.until = .Some(1)
+        assert desk.wakes_at() == .Some(1)
+        let result: restate.RunExitResult = .RetryableFailure { attempt_duration: restate.Duration.from_millis(1), error: restate.Error.new(500, "busy") }
+        if job.work is .Perform(one) { desk.peers[0].came(Done { peer: 7, stream, came: .Performed(one, result) }, mut desk.orders) }
+        desk.until = .None
+        assert desk.wakes_at() is .None && desk.orders.steps.len() == 1
+        desk.orders.steps = []
+        desk.peers[0].beat(mut desk.orders)
+        assert desk.orders.steps.is_empty()
     }
 }

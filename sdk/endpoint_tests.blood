@@ -81,6 +81,10 @@ test "what isn't there, and what can't be read" {
         assert invoke_with("/invoke/Echo/say", "\"hello\"").contains("\"hello\"")
         assert invoke_with("/invoke/Parrot/say", "\"hello\"").contains("\"Polly\"")
         assert invoke_with("/invoke/Echo/say", "{").contains("not an input of Echo/say")
+        // It is journaled, and whoever called gets it: so the failure shows what it was, and isn't as long as that.
+        let long: str = "[${"1,".repeat(100_000)}1]"
+        let told: str = invoke_with("/invoke/Echo/say", long)
+        assert told.contains("not an input of Echo/say: [1,1,") && told.len() < 1_000
     }
 }
 
@@ -176,5 +180,15 @@ test "two handlers at the same time, and each has its own journal" {
     provide { std.sys.Clock.Test, std.tasks.PoolTasks, Echo.Actions, OnRestate, Pair.Handlers } {
         let all: Vec<str> = std.tasks.run_workers<str>(2) { at => invoke_with("/invoke/Pair/meet", "\"${["ann", "bob"][at]}\"") }
         for (name, other) in [("ann", "bob"), ("bob", "ann")] { assert all.any({ one => one.contains("[\"$name\",\"$name came\",\"") && !one.contains(other) }) }
+    }
+}
+
+test "a result of another type is told as briefly" {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
+        let v: Visit = Visit.to("/invoke/Echo/pay", restate.Version.V9.content_type())
+        v.hear(journal_with(""), false)
+        v.said = []
+        v.hear(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: 1, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("[${"1,".repeat(100_000)}1]") })) }), false)
+        assert v.text().contains("not the type it was declared with: [1,1,") && v.said.len() < 1_000
     }
 }

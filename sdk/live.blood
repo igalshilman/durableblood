@@ -11,6 +11,8 @@ struct Session {
     priv handles: Vec<restate.NotificationHandle> = [],
     /// The actions that were ever handed out in this attempt, and those that have no result yet.
     priv tried: Vec<Slot> = [],
+    /// No entry before this one is an action that nobody began.
+    priv first_open: u64 = 0,
     priv going_on: Vec<Try> = [],
     /// Those that are to be tried again. The first one Restate hears of ends the attempt, so the others have to be over by then:
     /// else what they do is done again.
@@ -25,6 +27,8 @@ fn Session.take_note(mut s: Session, mut a: Attempt, happened: Happened) -> bool
         .Heard(said, is_all) => s.hear(mut a, said.view_of(), is_all),
         .Performed(one, result) => s.came(mut a, one.slot, result),
         .Asked => s.more(mut a),
+        // Restate knows that it may take long.
+        .TimeWent => false,
         .Ended(result) => { let _ = s.more(mut a); let _ended = try s.end(result); false },
         .Broke(why) => { let _ = s.more(mut a); s.vm.notify_error(restate.Error.new(500, why.clone())); false },
     }
@@ -137,6 +141,9 @@ priv fn Session.write(mut s: Session, mut a: Attempt, at: u64) -> restate.Notifi
 
 priv const NO_RESULT: restate.NotificationHandle = restate.NotificationHandle { raw: 0 }
 
+/// Whether it is an action that nobody began. Its result may be in the journal already, and the handler not have come to it.
+priv fn Session.is_to_perform(s: Session, a: Attempt, i: u64) -> bool { a.entries[i].command is .Run { .. } && !s.tried.contains(Slot { raw: i.to_u32() }) && s.vm.is_open_run(s.handles[i]) }
+
 /// Has the actions performed that the handler waits for, and at the same time all others that were started and have no
 /// result yet. One with a limit is alone: Restate counts the failed attempts since the last result, so a result of
 /// another one would have it start again.
@@ -144,11 +151,12 @@ priv fn Session.start_tries(mut s: Session, mut a: Attempt, slots: Vec<Slot>) {
     if s.going_on.any({ one => one.retry is .AtMost(_) }) { return }
     let together: Vec<Try> = []
     let alone: Vec<Try> = []
-    for i in 0..a.entries.len() {
+    // A handler with a long journal comes here often.
+    while s.first_open < a.entries.len() && !s.is_to_perform(a, s.first_open) { s.first_open += 1 }
+    for i in s.first_open..a.entries.len() {
         let slot = Slot { raw: i.to_u32() }
         let .Run { action, input, retry, .. } = a.entries[i].command else { continue }
-        // Its result may be in the journal already, and the handler not have come to it.
-        if s.tried.contains(slot) || !s.vm.is_open_run(s.handles[i]) { continue }
+        if !s.is_to_perform(a, i) { continue }
         let one = Try { slot, name: action.clone(), input: input.clone(), retry, once: "${a.invocation.id}/$i" }
         if retry is .AtMost(_) { if slots.contains(slot) { alone.push(one) } } else { together.push(one) }
     }
@@ -161,7 +169,16 @@ priv fn Session.start_tries(mut s: Session, mut a: Attempt, slots: Vec<Slot>) {
 }
 
 /// One try of an action.
-struct Try { priv slot: Slot, priv name: str, priv input: str, priv retry: Retry = .UntilRefused, priv once: str }
+struct Try {
+    priv slot: Slot,
+    priv name: str,
+    priv input: str,
+    priv retry: Retry = .UntilRefused,
+    priv once: str,
+    priv is_of_actor: bool = false,
+    /// How often it did before, of an actor.
+    priv failed: u32 = 0,
+}
 
 /// Performs it.
 fn Try.result(one: Try) -> restate.RunExitResult needs { Actions, std.sys.Clock } {

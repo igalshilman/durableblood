@@ -306,7 +306,10 @@ def wallet(process):
     expect("the money is gone once", money(), 199_70)
     expect("it is too heavy", call("Shop/2/buy", order("2", "piano")), (200, "Refused"))
     eventually("the money comes back", lambda: money() == 199_70)
-    expect("a view reads ids", call("Wallet/ann/payments"), (200, ["1", "2", "salary"]))
+    expect("a view reads ids", call("Wallet/ann/payments"), (200, ["1", "2"]))
+
+    expect("an actor's action may take longer than Restate waits", call("Shop/3/buy", order("3", "anvil", 10)), (200, "Sent"))
+    expect("and happens once", log_of("wallet").count("ships anvil"), 1)
 
     def asked(id): return id_in_log("wallet", rf"May ann buy {id}\? (\S+)")
     bought = send("Shop/4/buy", order("4", "bike", 100_00))
@@ -325,7 +328,7 @@ def wallet(process):
     resolve(permit, True)
     expect("it crashes, and runs again", outcome(crashed), (200, "Sent"))
     expect("and asked once", log_of("wallet").count("May ann buy ring?"), 1)
-    expect("and paid once", money(), 199_70 - 100_00 + 100_00 - 100_00)
+    expect("and paid once", money(), 199_70 - 10 - 100_00 + 100_00 - 100_00)
 
     stopped = send("Shop/7/buy", order("7", "yacht", 100_00))
     asked("yacht")

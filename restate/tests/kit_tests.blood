@@ -184,3 +184,19 @@ test "an attempt that suspended is over, and didn't fail" {
         assert later is .Err(closed) && closed.code == CLOSED
     }
 }
+
+test "a long journal that comes in one piece is read as fast as in many" {
+    let one: Vec<u8> = frame(restate.pb.SetStateCommandMessage { key: std.bytes.of_str("k") })
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..200_000 { all.push_bytes(one.view_of()) }
+    provide { std.sys.Clock.Live } {
+        let began: u64 = std.sys.Clock.now()
+        let decoder: Decoder<MessageType> = Decoder.new<MessageType>()
+        decoder.push(all.view_of())
+        let count: u64 = 0
+        while decoder.next()? is .Some(_) { count += 1 }
+        assert count == 200_000 && !decoder.has_partial_frame()
+        // It takes 50 ms. When every frame moved all the rest it was 10 seconds.
+        assert std.sys.Clock.now() - began < 3_000_000_000
+    }
+}

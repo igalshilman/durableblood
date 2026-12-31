@@ -68,7 +68,7 @@ test "a large order needs a yes" {
             stories.expect_follows(Shop.checkout_handler, approval())
             stories.expect_always("they are told what it is about") { end => end.asked(ask_action).all { question => question.order == book("1", LARGE) } }
             stories.expect_always("a book is sold, or still there") { end => sold(end) + (end.state(BOOKS) ?? 0) == 1 }
-            stories.expect_sometimes("no answer in a day") { end => end.outcome is .Failed(why) && why.code == 403 && end.time() >= 86_400_000 }
+            stories.expect_sometimes("no answer in a day") { end => end.outcome is .Failed(why) && why.code == 403 && end.time() == 86_400_000 }
         }
     }
 }

@@ -7,8 +7,9 @@ namespace durable;
 /// number or call the network: it doesn't compile. What touches the world is an `Action`.
 pub shareable service Journal {
     /// Writes a command to the journal, or repeats it. Gives back the slot of its result. `examples`: what may come there,
-    /// as JSON. A test takes it from these if it doesn't say more, and Restate has the real thing.
-    fn issue(command: Command, examples: () -> Vec<str>) -> Issued fails { Stop };
+    /// as JSON. A test takes it from these if it doesn't say more, and Restate has the real thing. `variants`: what else the handler
+    /// could say there, for `check`.
+    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop };
     /// Waits until one of the slots has its result, and tells which.
     fn first(slots: Vec<Slot>) -> u64 fails { Stop };
     /// The result in the slot, once `first` told it is there; `.None` for none.

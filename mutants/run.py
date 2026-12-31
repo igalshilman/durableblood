@@ -181,7 +181,7 @@ MUTANTS = [
      "vm.phase() == .Replaying && vm.journal.next_recorded()",
      "vm.phase() is .Replaying | .WaitingReplayEntries && vm.journal.next_recorded()"),
     ("the last frame of a chunk waits for the next chunk", "restate/wire/message.blood",
-     "    if decoder.buffer.len() < length { return .None }", "    if decoder.buffer.len() <= length && length > 0 { return .None }"),
+     "    if decoder.buffer.len() - decoder.read < length { return .None }", "    if decoder.buffer.len() - decoder.read <= length && length > 0 { return .None }"),
     ("the retry policy gives up one attempt late", "restate/core/retries.blood",
      "if max_attempts is .Some(max) && max <= info.retry_count", "if max_attempts is .Some(max) && max < info.retry_count"),
 ]

@@ -62,7 +62,7 @@ To see it on a real server, run `make restate`, `make serve` and `make register`
 at `localhost:9070`.
 
 [The template](template) is a small working service with its tests. It comes with a [guide](template/AGENTS.md), which has the steps, the reference and
-the compiler errors you may run into, and a [tutorial](template/tutorial) of sixteen short lessons, from hello world to HTTP.
+the compiler errors you may run into, and a [tutorial](template/tutorial) of sixteen short lessons, from hello world to actors.
 
 The [examples](examples) are complete services:
 
@@ -99,7 +99,8 @@ pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durabl
 }
 
 test "nobody pays for nothing" {
-    provide { durable.Anything, Invoice.Handlers } {
+    let order = Order { id: "1", cents: 1500 }
+    provide { durable.Anything, durable.Nobody.Serves, Invoice.pay.Serves } {
         durable.check(Invoice.pay_handler, order, durable.Start { cancellations: 1 }) { mut stories =>
             stories.expect_always("paid or refunded") { end => end.outcome is .Returned(_) || end.performed(charge_action).is_empty() || end.performed(refund_action).contains(order.id) }
             stories.expect_always("the right amount is charged") { end => end.asked(charge_action) == [order.clone()] }
@@ -114,6 +115,7 @@ somebody cancels the payment while the bank takes the money:
 
 ```
 not always: paid or refunded
+  handler is Invoice/pay({"id":"1","cents":1500})
   handler: charge({"id":"1","cents":1500})
   world: charge gives "b"
   world: the invocation is cancelled, before the result of charge is stored

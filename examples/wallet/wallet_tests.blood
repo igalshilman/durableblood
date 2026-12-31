@@ -11,6 +11,8 @@ test "an order is paid and sent, or neither" {
             }
             stories.expect_always("the order knows") { end => if end.outcome is .Returned(status) { end.state(STATUS.of("1")) == .Some(status) } else { true } }
             stories.expect_always("one parcel at most, and what was ordered") { end => end.asked(ship_action).len() <= 1 && end.asked(ship_action).all { order => order == BOOK } }
+            stories.expect_always("who gets the money back has no parcel") { end => end.outcome != .Returned(.Refused) || end.performed(ship_action).is_empty() || end.asked(call_back_action) == [BOOK] }
+            stories.expect_always("and nobody else has it called back") { end => end.outcome == .Returned(.Refused) || end.asked(call_back_action).is_empty() }
             stories.expect_always("a letter just when it is sent") { end => end.called(Letters.write_handler).len() == if end.outcome == .Returned(.Sent) { 1 } else { 0 } }
             stories.expect_always("which says what, and to whom") { end => end.called(Letters.write_handler).all { text => text.starts_with("ann: book is on its way as ") } }
             stories.expect_always("and is posted") { end => end.asked(post_action) == end.called(Letters.write_handler) }
@@ -52,12 +54,20 @@ test "a wallet is filled once for each payment, and paid back once" {
     provide { durable.Anything, Wallet.Handlers } {
         let start = durable.Start { state: [MONEY.of("ann").holding(5)] }
         durable.check(Wallet.fill_handler.of("ann"), Payment { id: "p", cents: 10 }, start) { mut stories =>
-            stories.expect_always("ten more") { end => end.state(MONEY.of("ann")) == .Some(15) && end.outcome == .Returned(15) && end.state(PAID.at("p").of("ann")) == .Some(0) }
+            stories.expect_always("ten more") { end => end.state(MONEY.of("ann")) == .Some(15) && end.outcome == .Returned(15) && end.state(FILLED.at("p").of("ann")) == .Some(10) }
         }
         let paid = durable.Start { state: [MONEY.of("ann").holding(5), PAID.at("p").of("ann").holding(10)], beside: [Wallet.give_back_handler.of("ann").with("p")] }
         durable.check(Wallet.give_back_handler.of("ann"), "p", paid) { mut stories =>
             stories.expect_always("ten back") { end => end.state(MONEY.of("ann")) == .Some(15) && end.state(PAID.at("p").of("ann")) == .Some(0) }
         }
+    }
+}
+
+test "a payment that filled the wallet is no order that was refused" {
+    provide { durable.Anything, Wallet.Handlers } {
+        let start = durable.Start { state: [MONEY.of("ann").holding(100), FILLED.at("1").of("ann").holding(100)], failures: 0, crashes: 0 }
+        let stories = durable.explore(Shop.buy_handler.of("1"), BOOK, start)
+        stories.expect_always("it is sent") { end => end.outcome == .Returned(.Sent) }
     }
 }
 

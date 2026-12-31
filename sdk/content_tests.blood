@@ -1,11 +1,11 @@
 /// What handlers say, taken apart and changed.
 namespace durable;
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(Value, Copy)
 priv enum Size { Small, Large }
-@derive(std.Json, Eq, Show)
+@derive(Value)
 priv struct Item { priv name: str, priv size: Size, priv is_gift: bool }
-@derive(std.Json, Eq, Show)
+@derive(Value)
 priv struct Parcel { priv to: str, priv items: Vec<Item>, priv cents: u64, priv note: Option<str> }
 
 priv const SEND: Action<Parcel, Nothing> = Action { name: "send" }
@@ -41,7 +41,7 @@ priv fn a_slip(path: str, json: str, others: Vec<str> = []) -> Slip {
     // Of somebody else, and somewhere else: no example for it.
     let all: Vec<Said> = [Said { who: "Office/other", path: path.clone(), json: "\"theirs\"" }, Said { who: "Office/run", path: "else", json: "\"elsewhere\"" }, said.clone()]
     for other in others { all.push(Said { who: "Office/run", path: path.clone(), json: other.clone() }) }
-    said.slip(all)
+    said.slip(all, [])
 }
 
 priv fn slipped(slip: Slip) -> Parcel fails { std.json.Bad } {

@@ -265,7 +265,9 @@ test "a deadline that no law would miss is told" {
     provide { Journal.Model, Waiter.Handlers, Waiter.World } {
         let start: Start = SMOOTH
         let all: Stories<Option<bool>> = explore(WAITER, true, start)
-        assert unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("no") { end => end.outcome == .Returned(.Some(false)) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
+        assert unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("nobody says") { end => end.outcome == .Returned(.None) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
+        // Then it is over at once, and every answer is too late.
+        assert !unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("no") { end => end.outcome == .Returned(.Some(false)) } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
         assert !unnoticed_omissions(WAITER, true, start, mut all, { mut stories => stories.expect_sometimes("too late") { end => end.outcome == .Returned(.None) && end.time() == 1_000 } }).contains("Waiter/wait leaves out: a timer of 1000 ms")
     }
 }

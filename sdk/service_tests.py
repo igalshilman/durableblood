@@ -12,8 +12,8 @@ durable ran: Invoice.pay, charge
 ()
 
 invoice.a thing that never is (depth 0, Direct) native
-  fail cases=1: blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
-"in none of 5 stories: it flies" != ""
+  fail cases=1: blood failure: assert failed in durable:durable.Stories.fail (sdk/laws.blood:214)
+in none of 5 stories: it flies
 
   rerun: blood test 'invoice.a thing that never is' --engine native
 invoice.it is paid (depth 0, Direct) native
@@ -21,22 +21,20 @@ invoice.it is paid (depth 0, Direct) native
 not always: it is paid
   handler: charge(5)
   => fails: no
-blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
-"not always: it is \\"paid"… (len 1631) != ""
-first diff at byte 0 (line 1, col 1)
+blood failure: assert failed in durable:durable.Stories.fail (sdk/laws.blood:214)
+not always: it is paid
 
 durable ran: Invoice.pay, charge
 not always: it is paid
   handler: charge(5)
   => fails: no
-blood failure: assert failed in std.test.fail_msg#cde#429 (std/asserts.blood:5)
-"not always: it is \\"paid"… (len 1631) != ""
-first diff at byte 0 (line 1, col 1)
 
   rerun: blood test 'invoice.it is paid' --engine native
-invoice.one is one (depth 0, Direct) native
-  fail cases=1: blood failure: assert failed in invoice:invoice.one is one#35 (examples/invoice/invoice_tests.blood:80)
-  rerun: blood test 'invoice.one is one' --engine native
+invoice.one is two (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in invoice:invoice.one is two (examples/invoice/invoice_tests.blood:80)
+1 != 2
+
+  rerun: blood test 'invoice.one is two' --engine native
 invoice.it takes for ever (depth 0, Direct) native
   timeout cases=1: case timed out after 60000 ms
   rerun: blood test 'invoice.it takes for ever' --engine native --timeout='invoice.it takes for ever=120'
@@ -46,7 +44,7 @@ listed=0 picked=5 executed=5 passed=1 failed=4 skipped=0 refused=0
 WANTED = [
     '\ntest "a thing that never is"\nin none of 5 stories: it flies',
     '\ntest "it is paid"\nnot always: it is paid\n  handler: charge(5)\n  => fails: no',
-    '\ntest "one is one"\nblood failure: assert failed in invoice:invoice.one is one#35 (examples/invoice/invoice_tests.blood:80)',
+    '\ntest "one is two"\nblood failure: assert failed in invoice:invoice.one is two (examples/invoice/invoice_tests.blood:80)\n1 != 2',
     '\ntest "it takes for ever"\ncase timed out after 60000 ms. Make the input smaller, set other bounds of `Start` to 0, or see "Long workflows" in AGENTS.md',
     "listed=0 picked=5 executed=5 passed=1 failed=4 skipped=0 refused=0",
 ]

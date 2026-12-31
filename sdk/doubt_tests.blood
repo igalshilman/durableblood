@@ -142,3 +142,75 @@ test "of a mistake that has no end somebody hears, and soon" {
         assert told.any { line => line.starts_with("no law would notice: Wheel/turn leaves out: set turns (or nobody can tell: there are too many stories") }
     }
 }
+
+// --- What is always the same, and what only takes time
+
+@derive(Value, Copy)
+priv enum Format { Small, Middle, Large }
+@derive(Value)
+priv struct Note { priv to: str, priv size: Format, priv about: Option<Format> }
+
+@derive(Act)
+priv fn Desk.post(note: Note, _once: str) -> u64 { note.to.len() }
+@derive(Service)
+priv fn Desk.file(size: Format) needs { Journal } fails { Stop } { durable.sleep(if size == .Middle { 20 } else { 10 })? }
+/// Says the same size four times, and waits for a day.
+@derive(Service)
+priv fn Desk.letter(to: str) -> Format needs { Journal } fails { Stop } {
+    durable.sleep(A_DAY)?
+    let _ = Desk.post.run(Note { to: to.clone(), size: .Middle, about: .Some(.Large) })?
+    Desk.file.call(.Middle)?
+    .Middle
+}
+priv const A_DAY: u64 = 24 * 60 * 60 * 1000
+/// Reads what it is given, as the real one does.
+priv bundle Desk.All = { Nobody.Acts, Desk.post.Acts, Journal.Model, Nobody.Serves, Desk.letter.Serves, Desk.file.Serves }
+
+priv fn missed_in_letter(laws: (mut Stories<Format>) -> ()) -> str needs { Handlers, Actions, Replay } {
+    std.text.join(missed(Desk.letter_handler, "ann", SMOOTH, laws), "\n")
+}
+
+test "a choice that is always the same is told when no law looks at it" {
+    provide { Desk.All } {
+        let told: str = missed_in_letter { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } }
+        assert told.contains("Desk/letter gets it wrong: Desk.post.to, Desk.post.size, Desk.post.about (such as")
+        assert told.contains("Desk/letter gets it wrong: Desk/file (such as \"Large\" instead of \"Middle\")")
+        assert told.contains("Desk/letter gets it wrong: returns (such as \"Large\" instead of \"Middle\")")
+    }
+}
+
+test "so is a wait, and how long it is" {
+    provide { Desk.All } {
+        let told: str = missed_in_letter { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } }
+        assert told.contains("Desk/letter leaves out: a timer of 86400000 ms") && told.contains("Desk/letter gets it wrong: timer (such as 86400001 instead of 86400000)")
+    }
+}
+
+test "with laws about them nothing is missed" {
+    provide { Desk.All } {
+        assert missed_in_letter({ mut stories =>
+            stories.expect_always("it is posted") { end => end.asked(Desk.post_action) == [Note { to: "ann", size: .Middle, about: .Some(.Large) }] }
+            stories.expect_always("and filed") { end => end.called(Desk.file_handler) == [.Middle] && end.outcome == .Returned(.Middle) }
+            stories.expect_always("the next day") { end => end.time() == A_DAY + 20 }
+        }) == ""
+    }
+}
+
+test "one variant after the other is tried, wherever it is" {
+    let all: Vec<Note> = variations<Note>()
+    for size in [Format.Small, .Middle, .Large] { assert all.any({ note => note.size == size }) && all.any({ note => note.about == .Some(size) }) }
+    assert all.any({ note => note.about.is_none() })
+}
+
+@derive(States, Copy)
+priv enum Day { Before, After }
+
+test "a rule that is never used waits until the other laws were asked" {
+    provide { Desk.All } {
+        let table = durable.protocol<Day>().on(.Before, durable.passed(5), .After).may_return([.Before])
+        let stories: Stories<Format> = explore(Desk.letter_handler, "ann", SMOOTH)
+        stories.is_patient = true
+        stories.expect_follows(Desk.letter_handler, table)
+        assert stories.unused == .Some("in none of 1 stories: a timer gives 5 ms when it is `Day.Before`")
+    }
+}

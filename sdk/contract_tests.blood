@@ -1,7 +1,7 @@
 /// What is derived from functions: the actions and handlers that somebody would write by hand.
 namespace durable;
 
-@derive(std.Json, Eq, Show)
+@derive(Value)
 priv struct Load { priv to: str, priv grams: u64 }
 
 /// What was done to the world.

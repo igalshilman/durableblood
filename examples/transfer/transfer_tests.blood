@@ -48,7 +48,7 @@ test "money is never lost or made" {
             stories.expect_always("it moves just when the transfer says so") { end => (end.outcome is .Returned(_)) == (end.state(BOB) == .Some(130)) }
             stories.expect_always("both are told of it") { end => end.outcome is .Failed(_) || end.asked(tell_action) == [Receipt { account: "ann", text: "sent 30 to bob" }, Receipt { account: "bob", text: "got 30 from ann" }] }
             stories.expect_always("it is screened") { end => end.asked(screen_action) == [order("ann", "bob", 30)] }
-            stories.expect_sometimes("the screening is slow") { end => end.outcome is .Failed(why) && why.code == 504 }
+            stories.expect_sometimes("the screening takes more than ten seconds") { end => end.outcome is .Failed(why) && why.code == 504 && end.time() == 10_000 }
         }
     }
 }

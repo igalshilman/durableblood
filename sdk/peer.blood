@@ -44,6 +44,8 @@ struct Peer {
     /// To send.
     priv output: std.bytes.Bytes,
     priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
+    /// The requests of actors with an action that goes on.
+    priv at_work: Vec<u32> = [],
 }
 
 /// A request.
@@ -105,7 +107,10 @@ priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: ht
 fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
     let Done { stream, came, .. } = move done
     match move came {
-        .Performed(one, result) => peer.tell(stream, .Performed(one, result), mut orders),
+        .Performed(one, result) => {
+            peer.at_work = peer.at_work.filter { other => other != stream }
+            peer.tell(stream, .Performed(one, result), mut orders)
+        },
         .WentOn(exchange, reply) => {
             let .Some(found) = peer.talks.remove(stream) else { return }
             let talk: Talk = found
@@ -146,6 +151,9 @@ priv fn Peer.go_on(mut peer: Peer, stream: u32, mut orders: Orders) {
     peer.talks.insert(stream, talk)
 }
 
+/// Has the actors that are at work say so.
+fn Peer.beat(mut peer: Peer, mut orders: Orders) { for stream in peer.at_work.clone() { peer.tell(stream, .TimeWent, mut orders) } }
+
 /// Has Restate make another connection for whatever it asks next.
 fn Peer.part(mut peer: Peer) { peer.conn.drain(mut peer.output) }
 
@@ -153,6 +161,7 @@ priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders
     let said = try peer.say(stream, reply)
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
     if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
+    if reply.tries.any({ one => one.is_of_actor }) { peer.at_work.push(stream) }
     for one in reply.tries { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
 }
 
@@ -170,6 +179,7 @@ priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error
 /// Nobody waits any more for what it asked for and wasn't begun.
 priv fn Peer.forget(mut peer: Peer, stream: u32, mut orders: Orders) {
     let _ = peer.talks.remove(stream)
+    peer.at_work = peer.at_work.filter { other => other != stream }
     let id: u64 = peer.id
     orders.tries.keep { job => job.peer != id || job.stream != stream }
 }

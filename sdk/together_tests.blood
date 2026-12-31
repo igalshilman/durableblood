@@ -121,6 +121,80 @@ test "what has to be done is asked for again when it was cancelled, and not when
     }
 }
 
+// --- What others see in between
+
+priv const LEFT: State<u64> = State { service: "Scale", name: "left" }
+priv const RIGHT: State<u64> = State { service: "Scale", name: "right" }
+/// Moves ten from left to right, and may tell somebody in between.
+priv const SHIFT: Handler<bool, Nothing> = Handler { service: "Scale", name: "shift", kind: .Exclusive }
+priv const SUM: Handler<Nothing, u64> = Handler { service: "Scale", name: "sum", kind: .Shared }
+
+/// Whoever is first decides.
+priv const CHOICE: Promise<u64> = Promise { service: "Vote", name: "choice" }
+priv const VOTE: Handler<Nothing, u64> = Handler { service: "Vote", name: "run", kind: .Workflow }
+priv const CHOOSE: Handler<u64, bool> = Handler { service: "Vote", name: "choose", kind: .Shared }
+
+/// Puts something in the list, or has another one do it.
+priv const ADD_NOTE: Handler<u64, Nothing> = Handler { service: "List", name: "note", kind: .Exclusive }
+priv const NOTED: State<Vec<u64>> = State { service: "List", name: "noted" }
+priv const TWICE: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "twice" }
+priv const ONE_AND_ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "one and another" }
+priv const ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "another" }
+
+priv layer Seen.Handlers: Handlers needs { Journal } {
+    fn serve(mut call: Serving) fails { Stop } {
+        call.on(SHIFT) { tells =>
+            if tells { SUM.of("a").send(Nothing {})? }
+            LEFT.set(0)?
+            RIGHT.set(10)?
+            Nothing {}
+        }?
+        call.on(SUM) { _ => (LEFT.get()? ?? 0) + (RIGHT.get()? ?? 0) }?
+        call.on(VOTE) { _ => CHOICE.future()?.wait()? }?
+        call.on(CHOOSE) { n => if CHOICE.peek()?.is_some() { false } else { CHOICE.resolve(n)?; true } }?
+        call.on(ADD_NOTE) { n => NOTED.set(with_one(NOTED.get()? ?? [], n))?; Nothing {} }?
+        call.on(TWICE) { _ => ADD_NOTE.of("a").send(1)?; ADD_NOTE.of("a").send(2)?; Nothing {} }?
+        call.on(ONE_AND_ANOTHER) { _ => ADD_NOTE.of("a").send(1)?; ANOTHER.send(Nothing {})?; Nothing {} }?
+        call.on(ANOTHER) { _ => ADD_NOTE.of("a").send(2)?; Nothing {} }?
+    }
+}
+
+priv fn with_one(noted: Vec<u64>, n: u64) -> Vec<u64> { let all: Vec<u64> = noted.clone(); all.push(n); all }
+
+test "whoever only reads may see one write and not the next" {
+    provide { Anything, Seen.Handlers } {
+        let state: Vec<Held> = [LEFT.of("a").holding(10), RIGHT.of("a").holding(0)]
+        let beside: Stories<u64> = explore(SUM.of("a"), Nothing {}, Start { state: state.clone(), beside: [SHIFT.of("a").with(false)] })
+        for sum in [10u64, 0, 20] { beside.expect_sometimes("it is $sum") { end => end.outcome == .Returned(sum) } }
+        beside.expect_always("and nothing else") { end => end.outcome is .Returned(0 | 10 | 20) }
+        // Also whoever was called before the first write.
+        let sent: Stories<Nothing> = explore(SHIFT.of("a"), true, Start { state })
+        for sum in [10u64, 0, 20] { sent.expect_sometimes("it is $sum") { end => end.outcomes(SUM.of("a")) == [.Returned(sum)] } }
+        // Alone there is nobody to see it: it comes, begins, and is over.
+        assert explore(SHIFT.of("a"), false, Start {}).moments.len() == 3
+    }
+}
+
+test "somebody else may be faster between a look and what follows from it" {
+    provide { Anything, Seen.Handlers } {
+        let stories: Stories<bool> = explore(CHOOSE.of("a"), 1, Start { beside: [CHOOSE.of("a").with(2)] })
+        stories.expect_always("one of them decides") { end => end.outcomes(CHOOSE).filter({ one => one == .Returned(true) }).len() == 1 }
+        stories.expect_sometimes("the other sees that") { end => end.outcomes(CHOOSE).contains(.Returned(false)) }
+        stories.expect_sometimes("or is told by Restate") { end => end.outcomes(CHOOSE).contains(.Failed(COMPLETED)) }
+    }
+}
+
+test "what one sends arrives in that order, and what another sends any time" {
+    provide { Anything, Seen.Handlers } {
+        let one_sender: Stories<Nothing> = explore(TWICE, Nothing {})
+        one_sender.expect_always("in order") { end => end.state(NOTED.of("a")) == .Some([1, 2]) }
+        let stories: Stories<Nothing> = explore(ONE_AND_ANOTHER, Nothing {})
+        stories.expect_sometimes("in order") { end => end.state(NOTED.of("a")) == .Some([1, 2]) }
+        stories.expect_sometimes("the other is faster") { end => end.state(NOTED.of("a")) == .Some([2, 1]) }
+        assert (stories.counterexample({ end => end.state(NOTED.of("a")) != .Some([2, 1]) }) ?? "").contains("world: List[a]/note(2) arrives before List[a]/note(1)\n")
+    }
+}
+
 /// What compiles, and Restate refuses.
 priv const WRONG: Handler<str, Nothing> = Handler { service: "Box", name: "wrong", kind: .Shared }
 priv const WRONG_SERVICE: Handler<Nothing, Option<u64>> = Handler { service: "Careless", name: "wrong" }

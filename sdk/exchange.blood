@@ -43,11 +43,11 @@ priv fn Side.open(kind: Kind, content_type: str) -> (Side, str) fails { restate.
     if kind.is_of_actor() {
         let vm: restate.recovery.RecoveryVm = restate.recovery.RecoveryVm.new(.Some(content_type.clone()))?
         let answers_in: str = vm.response_head().headers[0].value.clone()
-        (.Actor(Acting { vm }), answers_in)
+        (.Actor(Box.new(Acting { vm })), answers_in)
     } else {
         let vm: restate.CoreVm = restate.CoreVm.new(.Some(content_type.clone()))?
         let answers_in: str = vm.response_head().headers[0].value.clone()
-        (.Handler(Session { vm }), answers_in)
+        (.Handler(Box.new(Session { vm })), answers_in)
     }
 }
 
@@ -72,8 +72,8 @@ fn Exchange.go_on(move exchange: Exchange, happened: Happened) -> (Exchange, Rep
 /// Tells the side of the attempt, and gives back whether the handler knows more by that.
 priv fn Attempt.tell(mut a: Attempt, happened: Happened) -> bool needs { restate.Wire, std.sys.Clock } {
     match std.mem.take(mut a.side) {
-        .Handler(session) => { let s: Session = session; let is_more: bool = s.take_note(mut a, happened); a.is_over = s.is_over(); a.side = .Handler(s); is_more },
-        .Actor(acting) => { let s: Acting = acting; let is_more: bool = s.take_note(mut a, happened); a.is_over = s.vm.should_close_output(); a.side = .Actor(s); is_more },
+        .Handler(session) => { let s: Session = session.into_inner(); let is_more: bool = s.take_note(mut a, happened); a.is_over = s.is_over(); a.side = .Handler(Box.new(s)); is_more },
+        .Actor(acting) => { let s: Acting = acting.into_inner(); let is_more: bool = s.take_note(mut a, happened); a.is_over = s.vm.should_close_output(); a.side = .Actor(Box.new(s)); is_more },
         .Story => false,
     }
 }

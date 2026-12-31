@@ -82,13 +82,14 @@ priv const SALE: Start = Start { state: [BALANCE.of("ann").holding(100)], failur
 
 test "a call, an action and a message are made again, and happen once" {
     provide { Purses } {
-        durable.check(Shop.sell_handler.of("ann"), "book", SALE) { mut stories =>
+        durable.check(Shop.sell_handler.of("ann"), "book", Start { whatever: ["timer"], ..SALE }) { mut stories =>
             stories.expect_always("it is sold") { end => end.outcome == .Returned(end.state(BOXES.of("ann")) ?? 99) }
             stories.expect_always("it is paid once") { end => end.state(BALANCE.of("ann")) == .Some(70) }
             stories.expect_always("and it is remembered for this sale") { end => end.state(SEEN.at("inv").of("ann")) == .Some(true) }
             stories.expect_always("the call is one") { end => end.outcomes(Purse.pay_handler) == [Outcome<bool>.Returned(true)] }
             stories.expect_always("it is asked for once") { end => end.asked(Shop.wrap_action) == ["book"] }
             stories.expect_always("somebody is told") { end => end.called(Town.tell_handler).contains("book") }
+            stories.expect_always("and needs a moment for that") { end => end.time() % 1_000 > 0 }
             stories.expect_sometimes("it crashes when the action works, and it is performed again") { end => end.performed(Shop.wrap_action) == ["book", "book"] && end.story().contains("Shop.wrap works\n  world: handler crashes") }
         }
     }

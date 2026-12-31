@@ -10,6 +10,8 @@ fn has_company(entry: Entry) -> bool { entry.command is .Run { retry, .. } && !(
 struct Call {
     /// Of a call by a handler, `<id of the caller>/<slot>`: the same whatever happened before it.
     priv id: str,
+    /// Who called it, unless that is the test.
+    priv caller: str = "",
     /// For people.
     priv who: str,
     priv target: Target,
@@ -60,6 +62,8 @@ struct Story {
     priv told: Vec<Told> = [],
     /// What a handler does wrong in all of it: see `check`.
     priv doubt: Doubt = .None,
+    /// Whether to note what else the handlers could have said.
+    priv has_variants: bool = false,
     /// The services that are workflows.
     priv workflows: Vec<str> = [],
 }
@@ -146,17 +150,17 @@ fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.
 /// them. What the calls say already isn't there: which promise is completed, and which workflow ran. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early, crashes }, told: _, doubt: _, workflows: _ } = story
+    let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early, crashes }, told: _, doubt: _, has_variants: _, workflows: _ } = story
     out.push("$now $lost_answers $failures $cancellations $dropped $early $crashes")
     for call in calls {
-        let Call { id, who: _, target, input, status, entries, past, crashes, settled, performed, is_cancel_coming } = call
+        let Call { id, caller: _, who: _, target, input, status, entries, past, crashes, settled, performed, is_cancel_coming } = call
         print_text(id, mut out); print_text("$target", mut out); print_text(input, mut out)
         out.push(match status { .Coming => "c", .Later => "l", .Queued => "q", .Waits(slots) => "w$slots", .Over(.Ok(text)) => "o${text.len()}:$text", .Over(.Err(why)) => "f${why.code} ${why.message.len()}:${why.message}" })
         out.push(" $is_cancel_coming $settled $crashes ${entries.len()}")
         let all: Vec<Entry> = entries.clone()
         for entry in past { all.push(entry.clone()) }
         for entry in all {
-            let Entry { command, id: _, meant: _, result, under_way, tries, examples: _, was_waited_for, is_cancelled, is_left_out, came_while, was_heard } = entry
+            let Entry { command, id: _, meant: _, result, under_way, tries, examples: _, variants: _, was_waited_for, is_cancelled, is_left_out, came_while, was_heard } = entry
             print_text("$command", mut out)
             print_result(result, mut out)
             print_result(under_way, mut out)
@@ -230,7 +234,7 @@ fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled
     if story.doubt is .LeavesOut(omission) && omission.is_of(me, command) {
         entry.is_left_out = true
         if omission.answer is .Some(text) { entry.result = .Some(.Ok(.Some(text.clone()))) }
-        if command is .CompletePromise { .. } { entry.result = .Some(.Ok(.None)) }
+        if command is .CompletePromise { .. } | .Sleep { .. } { entry.result = .Some(.Ok(.None)) }
     } else {
         entry.result = story.at_once(at, i, command)
         // Once an actor is cancelled so is what it calls, until it hears of that. The same when it runs again.
@@ -242,6 +246,8 @@ fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled
             _ => story.tell(line),
         } }
     }
+    // It is counted beyond a crash how often it failed.
+    for old in story.calls[at].past { if old.command.is_again(command) { entry.tries = old.tries } }
     if entry.result.is_some() { story.calls[at].settled.push(Slot { raw: i.to_u32() }) }
     story.calls[at].entries[i] = entry
 }
@@ -274,6 +280,7 @@ fn Story.crash(mut story: Story, at: u64) {
     story.now += 1_000
     let call: Call = story.calls[at].clone()
     story.tell("world: ${call.who} crashes, and runs again")
+    for old in mut call.past { for entry in call.entries { if entry.command.is_again(old.command) { old.tries = entry.tries } } }
     call.past = call.steps().filter { entry => entry.command is .Run { .. } | .Call { .. } | .Send { .. } | .Set { .. } | .Clear { .. } }
     call.settled = if call.settled.contains(CANCEL) { [CANCEL] } else { [] }
     call.entries = []

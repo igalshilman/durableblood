@@ -3,6 +3,9 @@ namespace durable;
 
 /// More than these aren't tried: a type with more is better answered by hand.
 priv const MOST_EXAMPLES: u64 = 8
+/// For `check`, which says one thing for another.
+priv const MOST_VARIATIONS: u64 = 24
+priv const MOST_CHOICES: u64 = 64
 /// Where there is more to choose from than this, it's a number.
 priv const MOST_VARIANTS: u64 = 16
 
@@ -19,21 +22,51 @@ priv fn examples<T: std.Draw>() -> Vec<T> {
     while at < open.len() && found.len() < MOST_EXAMPLES {
         let choices: Vec<u64> = open[at].clone()
         at += 1
-        let probe: Vec<u64> = choices.clone()
-        probe.push(std.u64.MAX)
-        let tape: std.Tape = std.Tape.replaying_strict(probe)
-        let value: T = tape.draw<T>()
-        // Without a next choice, the value is complete. None is too large for a number of 64 bits.
-        let width: u64 = if tape.bad is .Some(drift) && drift.at == choices.len() { drift.width } else if tape.at > choices.len() { std.u64.MAX } else { 0 }
-        if width == 0 { found.push(value); continue }
-        for choice in worth_trying<T>(choices, width) {
-            let more: Vec<u64> = choices.clone()
-            more.append_cloned(choice)
-            open.push(more)
-        }
+        let ways: Vec<Vec<u64>> = ways_on<T>(choices)
+        if ways.is_empty() { found.push(value_of_choices<T>(choices)) }
+        for way in ways { open.push(both(choices, way)) }
     }
     found
 }
+
+/// Values that differ in one choice first, and then in more: so every variant is in one of them, wherever it is. For `check`, where a
+/// handler says another one than it means.
+priv fn variations<T: std.Draw>() -> Vec<T> {
+    let found: Vec<T> = []
+    let open: Vec<Vec<u64>> = [[]]
+    let at: u64 = 0
+    while at < open.len() && found.len() < MOST_VARIATIONS {
+        let choices: Vec<u64> = open[at].clone()
+        at += 1
+        loop {
+            let ways: Vec<Vec<u64>> = ways_on<T>(choices)
+            // A type that contains itself may go on forever.
+            if ways.is_empty() || choices.len() > MOST_CHOICES { break }
+            // The last has the most in it: a list isn't empty then, and an option is there.
+            for way in ways[..ways.len() - 1] { open.push(both(choices, way)) }
+            choices = both(choices, ways[ways.len() - 1])
+        }
+        found.push(value_of_choices<T>(choices))
+    }
+    found
+}
+
+priv fn json_variations<T: std.Json + std.Draw>() -> Vec<str> { variations<T>().map { value => std.json.encode(value) } }
+
+priv fn both(some: Vec<u64>, more: Vec<u64>) -> Vec<u64> { let all: Vec<u64> = some.clone(); all.append_cloned(more); all }
+
+/// What may come after these choices: nothing when the value is complete.
+priv fn ways_on<T: std.Draw>(choices: Vec<u64>) -> Vec<Vec<u64>> {
+    let probe: Vec<u64> = choices.clone()
+    probe.push(std.u64.MAX)
+    let tape: std.Tape = std.Tape.replaying_strict(probe)
+    let _one: T = tape.draw<T>()
+    // None is too large for a number of 64 bits.
+    let width: u64 = if tape.bad is .Some(drift) && drift.at == choices.len() { drift.width } else if tape.at > choices.len() { std.u64.MAX } else { return [] }
+    worth_trying<T>(choices, width)
+}
+
+priv fn value_of_choices<T: std.Draw>(choices: Vec<u64>) -> T { let tape: std.Tape = std.Tape.replaying_strict(choices); tape.draw<T>() }
 
 /// What to choose next, of so many.
 priv fn worth_trying<T: std.Draw>(choices: Vec<u64>, width: u64) -> Vec<Vec<u64>> {

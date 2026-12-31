@@ -58,18 +58,23 @@ def lint(homes):
 
 TEST = re.compile(r"(\w+)\.(.*) \(depth \d+, .*\) \w+$")
 FAILED = re.compile(r"  (fail|timeout) cases=\d+: (.*)")
-# What `std.test.fail_msg` says besides its message.
-ASSERTED = re.compile(r"blood failure: assert failed in std\.test\.fail_msg\S* \(.*?\)")
-MESSAGE = re.compile(r'^"(.*?)"(?:… \(len \d+\))? != ""$(?:\nfirst diff at .*$)?', re.S | re.M)
+# Where in the SDK a law was found broken says nothing. Where an `assert` of a test is does.
+ASSERTED = re.compile(r"blood failure: assert failed in (\S*:durable\.)?")
 # What the SDK says for `unreached`.
 REACHED = re.compile(r"durable ran: (.*)")
 PASSED = re.compile(r"\s*$|\(\)$|query-v2|  rerun: |  pass cases=")
 
 def once(lines):
-    """With `--show-output` all of it is there twice."""
-    while lines and not lines[-1]: lines = lines[:-1]
-    half = len(lines) // 2
-    return lines[:half] if lines[:half] == lines[half + 1:] and not lines[half] else lines
+    """With `--show-output` a test that failed says all of it twice: before the assertion, and after it."""
+    at = next((i for i, line in enumerate(lines) if ASSERTED.match(line)), None)
+    if at is None: return lines
+    before, after = lines[:at], lines[at + 1:]
+    while after and not after[-1]: after.pop()
+    if before and after[-len(before):] == before: after = after[:-len(before)]
+    while after and not after[-1]: after.pop()
+    # A law that is broken is told with its story, and then without.
+    if after and after[0] in before: after = []
+    return before + ([] if ASSERTED.match(lines[at])[1] else [lines[at]]) + after
 
 def told(said):
     """What matters in what `blood test` says: for each test that failed its name, and why."""
@@ -82,11 +87,7 @@ def told(said):
             if how == "timeout": why += ". Make the input smaller, set other bounds of `Start` to 0, or see \"Long workflows\" in AGENTS.md"
             failure = [f'\ntest "{test}"'] + ([] if REACHED.match(why) else [why])
         elif line.startswith("  rerun: ") and failure:
-            why = ASSERTED.sub("", "\n".join(once(failure[1:])))
-            # The message comes last, and most of the time after the same with more to it.
-            message = MESSAGE.search(why)
-            why = MESSAGE.sub("", why).strip() or (message[1] if message else "")
-            found.append(failure[0] + "\n" + why)
+            found.append("\n".join(failure[:1] + once(failure[1:])))
             failure = None
         elif failure: failure.append(line)
         elif not PASSED.match(line): found.append(line)

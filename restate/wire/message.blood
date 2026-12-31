@@ -130,34 +130,40 @@ pub fn Error.to_message(error: Error) -> restate.pb.ErrorMessage {
 /// Cuts frames out of a stream of bytes. The chunks the bytes arrive in make no difference.
 pub struct Decoder<T> {
     priv buffer: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// How much of it was read. To drop that moves all the rest, so it is done once for each chunk and not for each frame.
+    priv read: u64 = 0,
     /// The header of the frame whose payload hasn't fully arrived.
     priv pending: Option<MessageHeader<T>> = .None,
 }
 
 pub fn Decoder.new<T>() -> Decoder<T> { Decoder { buffer: std.bytes.Bytes.new() } }
 
-pub fn Decoder.push<T>(mut decoder: Decoder<T>, chunk: [u8]) { decoder.buffer.push_bytes(chunk) }
+pub fn Decoder.push<T>(mut decoder: Decoder<T>, chunk: [u8]) {
+    decoder.buffer.consume(decoder.read)
+    decoder.read = 0
+    decoder.buffer.push_bytes(chunk)
+}
 
 /// Whether part of a frame is there and the rest is not.
 pub fn Decoder.has_partial_frame<T>(decoder: Decoder<T>) -> bool {
-    decoder.buffer.len() > 0 || decoder.pending.is_some()
+    decoder.buffer.len() > decoder.read || decoder.pending.is_some()
 }
 
 /// The next frame, or `.None` until more bytes arrive. An unknown message type fails as soon as
 /// its header is there.
 pub fn Decoder.next<T: MessageRegistry + std.Copy>(mut decoder: Decoder<T>) -> Option<RawMessage<T>> fails { Fault } {
     if decoder.pending is .None {
-        if decoder.buffer.len() < 8 { return .None }
-        let wire: u64 = std.bytes.load_u64_be(decoder.buffer.view_of(), 0)
-        decoder.buffer.consume(8)
+        if decoder.buffer.len() - decoder.read < 8 { return .None }
+        let wire: u64 = std.bytes.load_u64_be(decoder.buffer.view_of(), decoder.read)
+        decoder.read += 8
         let unpacked: MessageHeader<T> = MessageHeader.unpack<T>(wire)?
         decoder.pending = .Some(unpacked)
     }
     let .Some(header) = decoder.pending else { return .None }
     let length: u64 = header.length.to_u64()
-    if decoder.buffer.len() < length { return .None }
-    let payload: Vec<u8> = decoder.buffer.view_range(0, length).to_vec()
-    decoder.buffer.consume(length)
+    if decoder.buffer.len() - decoder.read < length { return .None }
+    let payload: Vec<u8> = decoder.buffer.view_range(decoder.read, decoder.read + length).to_vec()
+    decoder.read += length
     decoder.pending = .None
     .Some(RawMessage { header, payload })
 }

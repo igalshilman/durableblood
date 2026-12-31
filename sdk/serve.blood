@@ -35,7 +35,7 @@ pub fn Serving.on<In: std.Json, Out: std.Json>(mut call: Serving, handler: Handl
     let decoded = try std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input })
     call.output = .Some(match move decoded {
         .Ok(input) => .Ok(std.json.encode(serve(input)?)),
-        .Err(_) => .Err(Failure { code: 400, message: "not an input of ${handler.service}/${handler.name}: ${call.input}" }),
+        .Err(_) => .Err(Failure { code: 400, message: "not an input of ${handler.service}/${handler.name}: ${start_of(call.input)}" }),
     })
 }
 
@@ -65,7 +65,7 @@ pub fn Performing.on<In: std.Json, Out: std.Json>(mut call: Performing, action: 
     let decoded = try std.json.decode<In>(call.input)
     call.output = .Some(match move decoded {
         .Ok(input) => .Ok(std.json.encode(perform(input, call.once)?)),
-        .Err(_) => .Err(Failure { message: "not an input of ${action.name}: ${call.input}" }),
+        .Err(_) => .Err(Failure { message: "not an input of ${action.name}: ${start_of(call.input)}" }),
     })
 }
 

@@ -24,8 +24,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 ## The steps
 
 1. **Learn what the task needs** from [`tutorial/`](tutorial/README.md): one short file for each idea, with code and tests that
-   run. Read 1 to 5 if this is new to you, and then those that are about your task: state, several callers, people and
-   deadlines, cancellation, sending for later, long chains.
+   run. Read 1 to 5 if this is new to you, and then those that are about your task: state, several callers, polling, people and
+   deadlines, cancellation, sending for later and again and again, long chains.
 2. **The signatures** of the actions and handlers, and the types, from the task. For now the body of a handler may be
    `fail .Failed(..)`, and that of an action `fail .ForGood(..)`.
 3. **The laws, before the handlers**, from the task as well: a protocol for each thing that has a life of its own, such
@@ -80,15 +80,16 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
   forever, as trying again has no end. Give such an action `at_most`, or pass it on with `.send`. No test here tells.
 - **Time passes while anything goes on**, not only in `sleep`: whatever is compared with `now()` may be over after the
   next action. A cancellation doesn't interrupt `now()`.
+- **A timer is never early, and may be late by any amount**: Restate or the service may have been down. Look at `now()` when that matters.
 
 ## Long workflows
 
 The more handlers and people take part, the more stories there are, and they multiply. `check` goes through all of them
 again for each mistake it plants. So:
 
-- **`check` each handler alone**, and answer for those it calls: `call.on_call(HANDLER) { input => answer }`. For a handler that
+- **`check` each handler alone**, with all its laws, and answer for those it calls: `call.on_call(HANDLER) { input => answer }`. For a handler that
   gets the id of an awakeable, `AWAKEABLE.example_id()` is one, and `end.resolved(AWAKEABLE)` what it was told.
-- **`explore` the whole chain once**, with little input, for what no part can promise. `stories.endings.len()` is the number of
+- **`explore` the whole chain once**, and any other situation, with little input, for what no part can promise. `stories.endings.len()` is the number of
   stories: hundreds are fast, thousands take seconds.
 - **Give the world a parameter**, such as the period in which the card is declined: `priv layer World(bad: u64): durable.Actions`.
   Check each, with a protocol that has the same parameter.
@@ -97,6 +98,7 @@ again for each mistake it plants. So:
 - **A law for several tests** is a function: `priv fn expect_fair<Out: std.Json + std.Show>(mut stories: durable.Stories<Out>) needs { std.test.Asserts, std.sys.Stdio }`,
   and `expect_fair(mut stories)` uses it.
 - **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
+- **`check` leaves out steps and changes values. It doesn't leave out an `if`**: for a guard, start a test from the state in which it has to say no.
 - **A law sees stories that can't be**, as `check` leaves steps out: don't subtract or index in it without looking first.
 
 ## When the compiler says
@@ -271,13 +273,13 @@ by an action completes it with any small value, sooner or later: but always in t
 ## What a test explores
 
 `durable.check(HANDLER, input, start) { mut stories => .. }` goes through all stories, and then again with each step left
-out and each value changed, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
+out and each value changed, also how long a timer is, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
 
 | `durable.Start` | |
 | --- | --- |
 | `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
-| `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, or `returns` |
+| `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, `timer` for how long the waits are, or `returns` |
 | `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |
 | `cancellations: 1` | somebody cancels it while it waits, or whoever is `beside`. Off unless you say so: do it for whatever has something to undo |
 | `dropped: 1` | also off: a call or a `send` is cancelled before it starts, and never does |
@@ -290,19 +292,20 @@ out and each value changed, and once with answers of people that come at a bad t
 | --- | --- |
 | `stories.expect_follows(HANDLER, protocol)` | each invocation of it follows the protocol |
 | `stories.expect_always("..") { end => .. }` | at each ending. Also fails for a handler that hangs, never ends, isn't deterministic, or never waits for an action it started |
-| `stories.expect_at_any_moment("..") { now => .. }` | while things go on: "one at a time". It doesn't mind who waits forever |
+| `stories.expect_at_any_moment("..") { now => .. }` | while things go on: "one at a time". Also between two writes, if a `Shared` handler could look. It doesn't mind who waits forever |
 | `stories.expect_sometimes("..") { end => .. }` | the test gets where it matters |
 
 | A law asks | |
 | --- | --- |
-| `end.outcome` | `.Returned(value)` or `.Failed(failure)`; a `match` needs `_ => ..` as well |
+| `end.outcome` | `.Returned(value)`, `.Failed(failure)`, or `.Running` at a moment before the end; a `match` needs `_ => ..` as well |
 | `end.asked(ACTION)`, `end.called(HANDLER)` | the inputs the handlers decided on, once each: for "at most once", and "with this" |
 | `end.performed(ACTION)` | the inputs the world saw: twice when it ran again after a crash, none when it failed before it did anything |
 | `end.gave(ACTION)`, `end.failed(ACTION)` | the answers that came back, and the inputs of those that failed for good |
 | `end.answers(AWAKEABLE)` | what people said, and the handler heard |
 | `end.resolved(AWAKEABLE)`, `end.rejected(AWAKEABLE)` | what handlers told whoever waits for it |
 | `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what callers got, and how every invocation ended: only this has those `beside` |
-| `end.state(STATE.of(key))`, `end.was_cancelled()`, `end.story()` | |
+| `end.state(STATE.of(key))`, `end.promise(PROMISE.of(key))` | what an object holds, and what a promise was resolved with, if it was |
+| `end.was_cancelled()`, `end.story()` | |
 | `end.time()` | milliseconds since the start, which is 0: only timers that are over move the clock |
 
 Prefer evidence (`performed`, `state`) to what the handler says of itself. A law that needs a loop, or `all` with something

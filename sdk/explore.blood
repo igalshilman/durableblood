@@ -99,16 +99,23 @@ pub struct Stories<Out> {
     priv is_broken: bool = false,
     /// Whether `tell_functions` said it already.
     priv is_told: bool = false,
+    /// What a shown story starts from: who the handlers are, and what the objects hold.
+    priv start: Vec<str> = [],
+    /// Whether another law may tell more than a rule that no story uses, which then is in `unused`: see `check`.
+    priv is_patient: bool = false,
+    priv unused: Option<str> = .None,
     /// Whether there are more: what isn't in these may be in one of the others.
     priv is_partial: bool = false,
-    /// With a handler that does something wrong: whether there were too many to go on.
+    /// Whether there were too many to go on, which is more than so many.
     priv is_cut: bool = false,
+    priv most: u64 = MOST_MOMENTS,
 }
 
 /// More than this need a smaller input to be tested with, or lower bounds.
 const MOST_MOMENTS: u64 = 100_000
-/// One story as long as this never ends.
+/// One story as long as this never ends, or nobody waits for it.
 const LONGEST_STORY: u64 = 500
+fn never_ends() -> str { "never ends, or takes more than the $LONGEST_STORY steps that a test goes through" }
 
 /// The id of the call that is explored.
 priv const EXPLORED: str = "inv"
@@ -118,8 +125,9 @@ pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In
 }
 
 /// `enough`: so many endings will do, and then the stories are only some of them. `most`: moments to go through.
-priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS) -> Stories<Out> needs { Handlers, Actions, Replay } {
-    let first = Story { doubt: doubt.clone() }
+/// `has_variants`: also notes what else the handlers could have said, which takes time.
+priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS, has_variants: bool = false) -> Stories<Out> needs { Handlers, Actions, Replay } {
+    let first = Story { doubt: doubt.clone(), has_variants }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
     first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
     for i in 0..start.beside.len() {
@@ -136,6 +144,8 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             return Stories<Out> { endings: [Ending<Out> { outcome, story: first }], moments: [] }
         }
     }
+    let begins: Vec<str> = ["${held.at} is ${held.value} at the start" for held in start.state]
+    for call in first.calls { begins.push("${call.who} is ${call.target}(${call.input})") }
     let endings: Vec<Ending<Out>> = []
     // The moments are gone through in the order they are found, so the first way to one is a short one.
     let moments: Vec<Story> = [first]
@@ -145,9 +155,12 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
     while at < moments.len() && endings.len() < enough {
         let story: Story = moments[at].clone()
         at += 1
-        if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong("never ends"), story }); continue }
-        if moments.len() > most && doubt != .None { is_cut = true; break }
-        if moments.len() > most { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }); break }
+        if story.told.len() > LONGEST_STORY { endings.push(Ending<Out> { outcome: .Wrong(never_ends()), story }); continue }
+        if moments.len() > most {
+            is_cut = true
+            if doubt == .None { endings.push(Ending<Out> { outcome: .Wrong("has too many stories to go through"), story }) }
+            break
+        }
         let nexts = try every_next(story, start.bounds())
         match nexts {
             .Err(mistake) => endings.push(Ending<Out> { outcome: .Wrong(mistake.why.clone()), story }),
@@ -166,7 +179,27 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             },
         }
     }
-    Stories<Out> { is_partial: at < moments.len() && (is_cut || endings.len() >= enough), is_cut, endings, moments }
+    Stories<Out> { is_partial: at < moments.len() && (is_cut || endings.len() >= enough), is_cut, most, start: begins, endings, moments }
+}
+
+/// If there were too many: that, and what to do. The laws would only speak of some of the stories.
+fn Stories.why_cut<Out>(stories: Stories<Out>) -> Option<str> {
+    if !stories.is_cut { return .None }
+    let last: Story = stories.moments[stories.moments.len() - 1]
+    let advice: str = if last.who_repeats() is .Some(name) { "$name calls itself again and again: have the test end that, such as with an answer of its world, or with `call.on_call(..)` for a handler that is called" }
+        else { "Fewer things at the same time, a smaller input, or lower bounds in `durable.Start` make fewer" }
+    .Some("too many stories to go through: more than ${stories.most} moments. $advice")
+}
+
+/// A handler that was called by itself, which was too.
+fn Story.who_repeats(story: Story) -> Option<str> {
+    for call in story.calls {
+        let times: u64 = 1
+        let caller: Option<u64> = story.find(call.caller)
+        while caller is .Some(at) { if story.calls[at].target.name() == call.target.name() { times += 1 }; caller = story.find(story.calls[at].caller) }
+        if times > 2 { return .Some(call.target.name()) }
+    }
+    .None
 }
 
 /// What Restate would refuse to serve.
@@ -243,6 +276,7 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
         let attempt = Attempt {
             target: target.clone(), input: input.clone(), invocation: Invocation { id: id.clone(), key: target.key.clone() }, kind,
             entries: std.mem.take(mut story.calls[at].entries), settled: story.calls[at].settled.clone(),
+            has_variants: story.has_variants,
             // Any numbers will do, as long as they are the same ones, and others for another invocation.
             seed: std.crypto.siphash13(0, 0, std.bytes.of_str(id).view_of()),
         }
@@ -250,7 +284,12 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
         let came: u64 = attempt.settled.len()
         let Attempt { entries, rest, is_cancelled, .. } = attempt.run()
         story.calls[at].entries = entries
-        for i in known..story.calls[at].entries.len() { story.write(at, i, kind, is_cancelled)? }
+        let is_seen: bool = for i in known..story.calls[at].entries.len() {
+            if story.is_seen_before(at, before.len(), i, kind, handlers) { story.calls[at].entries.truncate(i); break true }
+            story.write(at, i, kind, is_cancelled)?
+        } else { false }
+        // It goes on as soon as nobody else is faster.
+        if is_seen { story.calls[at].status = .Waits([]); break }
         match rest {
             .Wrong(why) => fail Mistake { why: why.clone() },
             .Ended(result) => { story.end(at, if result is .Ok(text) && id == EXPLORED { .Ok(retold(text, RESULT) { path, json => story.said(target, path, json) }) } else { result }); break },
@@ -260,6 +299,25 @@ fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers,
         }
     }
     for i in before.len()..story.calls[at].entries.len() { story.place(id, i, handlers)? }
+}
+
+/// Whether somebody else can do something after what the handler did since `from`, and before what it does now, so that it makes a
+/// difference. It takes a handler that runs beside the others of the object: who sees what is in between, or changes a promise.
+priv fn Story.is_seen_before(story: Story, at: u64, from: u64, i: u64, kind: Kind, handlers: Vec<Served>) -> bool {
+    let call: Call = story.calls[at]
+    if !is_open_to_others(call.entries[i].command, kind) || !handlers.any({ one => one.service == call.target.service && one.kind is .Shared | .View }) { return false }
+    if call.entries[from..i].any({ entry => entry.command is .Call { .. } | .Send { .. } | .Complete { .. } }) { return true }
+    call.entries[from..i].any({ entry => is_open_to_others(entry.command, kind) }) && story.calls.any({ other => other.id != call.id && !(other.status is .Over(_)) })
+}
+
+/// Whether it matters what others of the object do right before it, or see right after. The commits of an actor are one thing.
+priv fn is_open_to_others(command: Command, kind: Kind) -> bool {
+    match command {
+        .Set { .. } | .Clear { .. } => kind != .Actor,
+        .CompletePromise { .. } | .PeekPromise { .. } => true,
+        .Get { .. } | .Keys { .. } => kind is .Shared | .View,
+        _ => false,
+    }
 }
 
 /// Whoever is next with the object has it now.
@@ -311,9 +369,9 @@ fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) 
     }
     if !handlers.any({ one => one.service == target.service && one.name == target.handler }) { return }
     if delay_ms > 0 { story.timers.push(Timer { call: id.clone(), slot: NOWHERE, due: story.now.saturating_add(delay_ms) }) }
-    let called = Call { id, who: "$target", target, input, status: if delay_ms > 0 { .Later } else { .Coming } }
+    let called = Call { id, caller: caller.clone(), who: "$target", target, input, status: if delay_ms > 0 { .Later } else { .Coming } }
     called.is_cancel_coming = story.calls[at].entries[slot].is_cancelled
-    // What it calls gets there in this order: a caller sends one after the other.
+    // What it sends to an object gets there in this order. What another one sends may still be faster: see `Story.overtakes`.
     if delay_ms == 0 { called.arrive(mut story) }
     story.add(called)
 }
@@ -357,7 +415,8 @@ priv fn every_next(story: Story, bounds: Bounds) -> Vec<Move> needs { Actions } 
             },
             .Queued => if story.has_turn(at) {
                 next.push(Move { story: story.with { s => s.calls[at].status = .Waits([]) }, call: id.clone() })
-            },
+            } else if story.overtakes(at) is .Some(faster) { next.push(Move { story: faster, call: id.clone() }) },
+            .Waits(slots) if slots.is_empty() => next.push(Move { story: story.clone(), call: id.clone() }),
             .Waits(slots) => {
                 let results: Vec<Story> = []
                 story.every_result(at, slots, bounds, mut results)?
@@ -389,6 +448,23 @@ fn Story.has_turn(story: Story, at: u64) -> bool {
     let call: Call = story.calls[at]
     if !call.target.kind.is_exclusive() { return true }
     story.queues.get_cloned(call.target.object()) is .Some(queue) && queue[0] == call.id
+}
+
+/// The story, if the call gets to the object before the one that is ahead of it, which hasn't begun either. Restate keeps the
+/// order of what one invocation sends to an object, and of nothing else.
+priv fn Story.overtakes(story: Story, at: u64) -> Option<Story> {
+    let call: Call = story.calls[at]
+    let queue: Vec<str> = story.queues.get_cloned(call.target.object()) ?? []
+    let .Some(place) = queue.find_index({ id => id == call.id }) else { return .None }
+    let .Some(other) = story.find(queue[place - 1]) else { return .None }
+    let slower: Call = story.calls[other]
+    if !(slower.status is .Queued) || slower.caller == call.caller { return .None }
+    .Some(story.with { s =>
+        let changed: Vec<str> = queue.clone()
+        changed.swap(place - 1, place)
+        s.queues.insert(call.target.object(), changed)
+        s.tell("world: ${call.who}(${call.input}) arrives before ${slower.who}(${slower.input})")
+    })
 }
 
 /// An invocation is cancelled. Its calls will be too, but they go on until they hear of it.
@@ -572,8 +648,13 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
             next.push(done)
         },
         .Err(.Retry(why)) => {
+            if is_actor && story.spent.crashes < bounds.crashes { next.push(story.with { s => s.spent.crashes += 1; s.calls[at].performed = done.calls[at].performed.clone(); s.tell("world: $action fails"); s.crash(at) }) }
             if retry is .AtMost(most) && entry.tries + 1 >= most {
                 done.end_action(at, i, is_alone, .Err(Failure { message: why.clone() }), "world: $action fails the last time: $why")
+            } else if is_actor {
+                // It has no journal to go on from.
+                done.tell("world: $action fails: $why")
+                done.crash(at)
             } else { done.tell("world: $action fails, and is tried again: $why") }
             next.push(done)
         },
@@ -581,7 +662,8 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
             said => for answer in if said is .Some(.Ok(output)) { every_answer(output, call.others) } else { entry.examples.clone() } {
                 if is_actor && done.spent.crashes < bounds.crashes {
-                    next.push(done.with { s => s.spent.crashes += 1; s.tell("world: $action works"); s.crash(at) })
+                    // That is no failure of it.
+                    next.push(done.with { s => s.spent.crashes += 1; s.calls[at].entries[i].tries = entry.tries; s.tell("world: $action works"); s.crash(at) })
                 }
                 if !is_actor && is_first && done.spent.lost_answers < bounds.lost_answers {
                     next.push(done.with { s => s.spent.lost_answers += 1; s.tell("world: $action works, then the service crashes before the result is journaled, so it runs again") })

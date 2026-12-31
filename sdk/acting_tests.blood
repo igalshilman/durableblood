@@ -14,6 +14,8 @@ priv enum Deed {
     /// Calls, by one of two names.
     Ask(u64)
     Work(u64)
+    /// Something that never works, and is tried twice.
+    Strain
 }
 
 priv const NOTE_KEPT: Cell<u64> = Cell { actor: "Actor", name: "kept" }
@@ -36,6 +38,7 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Clock => { let _ = Actor.now()? },
             .Ask(n) => seen.push(heard(try PEER.of("k").once("ask $i", n))?),
             .Work(n) => seen.push(heard(try WORK.once("work $i", n))?),
+            .Strain => seen.push(heard(try WORK_TWICE.once("strain $i", 1))?),
         }
     }
     seen
@@ -51,6 +54,7 @@ priv layer Actor.Handlers: Handlers needs { Actor } { fn serve(mut call: Serving
 priv layer Actor.World: Actions {
     fn perform(mut call: Performing) fails { Trouble } {
         call.on(WORK) { n, _ => if n % 2 == 1 { fail .ForGood(Failure { message: "odd" }) }; n + 1 }?
+        call.on(WORK_TWICE) { _, _ => fail .Retry("busy") }?
         call.on_call(PEER) { n => n + 1 }
     }
 }
@@ -61,6 +65,7 @@ priv layer Actor.World: Actions {
 priv struct Asked { priv id: str = "", priv input: u64, priv is_cancelled: bool = false, priv result: Option<Result<str, Failure>> = .None }
 
 priv struct Keeper {
+    priv path: str = "/invoke/Actor/acts",
     /// What was committed.
     priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
     priv sent: Vec<str> = [],
@@ -79,6 +84,8 @@ priv struct Keeper {
     priv waits: Vec<(u32, str)> = [],
     /// How often it was asked to cancel a call.
     priv cancels: u64 = 0,
+    /// What it did to the world: the names of the actions.
+    priv performed: Vec<str> = [],
 }
 
 priv fn Keeper.new() -> Keeper {
@@ -93,11 +100,11 @@ priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails
     k.news = []
     k.waits = []
     k.awaited = .None
-    k.visit = Visit.to("/invoke/Actor/acts", restate.recovery.CONTENT_TYPE)
+    k.visit = Visit.to(k.path, restate.recovery.CONTENT_TYPE)
     assert k.visit.head.status == 200 && k.visit.head.content_type == restate.recovery.CONTENT_TYPE
     let start = restate.pb.recovery.StartMessage {
         id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
-        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true,
+        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
     }
     k.tell(restate.recovery.frame(start), false)?
 }
@@ -105,7 +112,7 @@ priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails
 /// `is_lost`: it dies, and nothing it says to that arrives.
 priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     k.visit.hear(said.clone(), false)
-    while !k.visit.going_on.is_empty() { k.visit.perform(0) }
+    while !k.visit.going_on.is_empty() { k.performed.push(k.visit.going_on[0].name.clone()); k.visit.perform(0) }
     if is_lost { k.is_down = true; return }
     let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
     decoder.push(std.mem.take(mut k.visit.said).view_of())
@@ -124,10 +131,18 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
         .GetStateAction => {
             let get: restate.pb.recovery.GetStateActionMessage = restate.recovery.decode<restate.pb.recovery.GetStateActionMessage>(raw)?
             k.awaited = .Some(get.result_id)
-            k.answer(get.result_id, if k.state.get_cloned(std.text.from_utf8_lossy(get.key.view_of())) is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
+            k.answer(get.result_id, if k.state.get_cloned("${if get.r#scope is .SystemInvocation { "its own " } else { "" }}${std.text.from_utf8_lossy(get.key.view_of())}") is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
         },
+        // Of its own, and outside of a commit.
+        .SetStateAction => {
+            let set: restate.pb.recovery.SetStateActionMessage = restate.recovery.decode<restate.pb.recovery.SetStateActionMessage>(raw)?
+            assert set.r#scope is .SystemInvocation
+            k.state.insert("its own ${std.text.from_utf8_lossy(set.key.view_of())}", (set.value ?? restate.pb.recovery.Value {}).content.view_of().to_vec())
+        },
+        // It runs again.
+        .Error => k.is_down = true,
         .GetStateKeysAction => {
-            let keys: Vec<Vec<u8>> = k.state.keys_cloned().map { key => std.bytes.of_str(key) }
+            let keys: Vec<Vec<u8>> = k.state.keys_cloned().filter({ key => !key.starts_with("its own ") }).map { key => std.bytes.of_str(key) }
             let id: u32 = restate.recovery.decode<restate.pb.recovery.GetStateKeysActionMessage>(raw)?.result_id
             k.awaited = .Some(id)
             k.answer(id, .StateKeys(restate.pb.recovery.StateKeys { keys }))
@@ -225,8 +240,8 @@ priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runt
 priv fn some_deeds(mut t: std.Tape, most: u64) -> Vec<Deed> {
     let deeds: Vec<Deed> = []
     for _ in 0..t.uint_span(1, most) {
-        deeds.push(match t.pick(10) {
-            0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), _ => .Work(t.pick(2)),
+        deeds.push(match t.pick(11) {
+            0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, _ => .Work(t.pick(2)),
         })
     }
     deeds
@@ -247,6 +262,9 @@ priv fn called_in(story: Story) -> Vec<str> {
     called
 }
 
+/// How often it did what never works.
+priv fn strained(names: Vec<str>) -> u64 { names.filter({ name => name == WORK_TWICE.name }).len() }
+
 test "whatever happens to an actor on the real state machine is one of the stories" {
     verify.property(.{ name: "an actor is foretold", trials: 1_000 }) { mut t =>
         let deeds: Vec<Deed> = some_deeds(mut t, 5)
@@ -261,8 +279,9 @@ test "whatever happens to an actor on the real state machine is one of the stori
                 .None => false,
             }
             is_same && ending.story.state.get_cloned("Actor/key kept") == kept && sent_in(ending.story) == there.sent && called_in(ending.story) == there.called()
+                && strained(ending.story.calls[0].performed.map({ one => one.action.clone() })) == strained(there.performed)
         }
-        if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, and called ${there.called()}") }
+        if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, called ${there.called()}, and did ${there.performed}") }
         is_told
     }
 }
@@ -334,7 +353,7 @@ priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", nam
 priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
-priv layer Tired.Handlers: Handlers needs { Actor, Journal } {
+layer Tired.Handlers: Handlers needs { Actor, Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(TIRED) { _ => WORK_TWICE.once("work", 1)? }?
         // Goes on as if nothing was, when it is to wait.
@@ -344,9 +363,9 @@ priv layer Tired.Handlers: Handlers needs { Actor, Journal } {
     }
 }
 
-priv layer Busy.World: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("busy") } }
+layer Busy.World: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("busy") } }
 
-priv fn first_start(attempt: u32) -> Vec<u8> {
+fn first_start(attempt: u32) -> Vec<u8> {
     restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt, next_result_id: 1, is_user_object_scope_partial_state: true })
 }
 
@@ -357,15 +376,39 @@ priv fn opening(path: str, attempt: u32) -> Visit needs { Runtime } {
     v
 }
 
-test "an actor's action is tried in the next attempt, as often as it says" {
+test "an actor's action is tried as often as it says, whatever else failed before" {
     provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
-        // An error is 0x0002, and the end 0x0003.
-        for (attempt, what) in [(1u32, "\0\u{2}"), (2, "\0\u{3}")] {
-            let v: Visit = opening("/invoke/Tired/twice", attempt)
-            assert v.said.is_empty() && v.going_on.len() == 1 && !v.is_over
-            v.perform(0)
-            assert v.text().starts_with(what) && v.text().contains("busy")
+        // It crashed three times, for whatever reason, and does this for the first time.
+        let k: Keeper = Keeper.new()
+        k.path = "/invoke/Tired/twice"
+        k.attempts = 3
+        for _ in 0..2 {
+            assert k.output.is_none()
+            k.begin("null")?
+            while !k.news.is_empty() { k.tell_next(false)? }
         }
+        assert k.performed.len() == 2 && k.output == .Some(.Err(Failure { message: "busy" }))
+    }
+}
+
+test "while an actor's action goes on Restate hears that somebody is there" {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        let v: Visit = opening("/invoke/Tired/twice", 1)
+        assert v.said.is_empty() && v.going_on.len() == 1
+        v.beat()
+        // A heartbeat, which says nothing else.
+        assert v.said == [0, 4, 0, 0, 0, 0, 0, 0]
+        v.said = []
+        v.perform(0)
+        assert !v.said.is_empty()
+        v.said = []
+        v.beat()
+        assert v.said.is_empty()
+        // One that waits for Restate says nothing: it may well be stopped for as long as that takes.
+        let waits: Visit = opening("/invoke/Tired/look", 1)
+        waits.said = []
+        waits.beat()
+        assert waits.said.is_empty()
     }
 }
 

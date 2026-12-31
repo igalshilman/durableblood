@@ -7,8 +7,8 @@ struct Acting {
     priv vm: restate.recovery.RecoveryVm,
     /// Whether Restate said what is to be done.
     priv has_begun: bool = false,
-    /// 1 for the first.
-    priv number: u32 = 1,
+    /// Whether it ran before.
+    priv is_again: bool = false,
     /// How many of the entries Restate was told of.
     priv written: u64 = 0,
     /// `.None` when the handler can go on.
@@ -17,13 +17,15 @@ struct Acting {
 
 /// What it waits for.
 priv struct Awaits {
-    /// `.None` for an action, which somebody performs.
+    /// `.None` for an action that somebody performs.
     priv result: Option<restate.NotificationHandle> = .None,
     /// Of a call: where its id comes, and the id once it did, until it is cancelled by that.
     priv callee: Option<restate.NotificationHandle> = .None,
     priv callee_id: str = "",
     /// Of keys: what they start with.
     priv prefix: str = "",
+    /// Of how often an action failed: the action.
+    priv to_try: Option<Try> = .None,
 }
 
 /// Whether the handler knows more by that.
@@ -31,6 +33,8 @@ fn Acting.take_note(mut s: Acting, mut a: Attempt, happened: Happened) -> bool n
     match happened {
         .Heard(said, is_all) => s.hear(mut a, said.view_of(), is_all),
         .Performed(one, result) => s.came(mut a, one, result),
+        // Restate can't see an action, and has whoever is silent for long start again.
+        .TimeWent => { if s.waits is .Some(waits) && waits.result.is_none() { let _said = try s.vm.heartbeat() }; false },
         .Asked => s.more(mut a),
         // If it fails Restate was told, or it was before.
         .Ended(result) => { let _ = s.more(mut a); let _ended = try s.vm.end(value_of(result)); false },
@@ -51,7 +55,7 @@ priv fn Acting.begin(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire
     let .Ok(input) = read else { return false }
     a.invocation = Invocation { id: input.invocation_id.clone(), key: input.key.clone() }
     a.input = std.text.from_utf8_lossy(input.input.view_of())
-    s.number = input.attempt
+    s.is_again = input.attempt > 1
     if s.vm.is_cancelled() { a.settled.push(CANCEL) }
     s.has_begun = true
     true
@@ -65,7 +69,16 @@ priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.Run
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
         .TerminalFailure(why) => .Err(failure_of(why)),
         // Restate has it run again, after a while.
-        .RetryableFailure { error, .. } => if one.retry is .AtMost(most) && s.number >= most { .Err(Failure { message: error.message.clone() }) } else { s.vm.notify_error(restate.Error.new(500, error.message.clone())); return false },
+        .RetryableFailure { error, .. } => {
+            let failed: u32 = one.failed + 1
+            if one.retry is .AtMost(most) {
+                if failed >= most { a.settle(one.slot.index(), .Err(Failure { message: error.message.clone() })); return true }
+                // There is no journal that knows. If this fails Restate was told.
+                let _noted = try s.vm.state_set(.SystemInvocation, failures_of(one), std.bytes.of_str("$failed"))
+            }
+            s.vm.notify_error(restate.Error.new(500, error.message.clone()))
+            return false
+        },
     })
     true
 }
@@ -98,6 +111,12 @@ priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notifi
     let .Some(waits) = s.waits.clone() else { return }
     if waits.callee == .Some(news.handle) && news.value is .InvocationId(id) { s.waits = .Some(Awaits { callee_id: id.clone(), ..waits.clone() }) }
     if waits.result != .Some(news.handle) { return }
+    if waits.to_try is .Some(one) {
+        let failed: Option<u64> = if news.value is .Success(count) { try std.num.parse_u64(std.text.from_utf8_lossy(count.view_of())) } else { .None }
+        a.tries.push(Try { failed: (failed ?? 0).to_u32(), ..one.clone() })
+        s.waits = .Some(Awaits {})
+        return
+    }
     s.waits = .None
     a.settle(s.written - 1, match news.value {
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
@@ -127,13 +146,17 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { restate.Wir
         },
         .Now => a.settle(at, .Ok(.Some("${now_ms()}"))),
         .Run { action, input, retry, once } => {
-            a.tries.push(Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once) })
-            s.waits = .Some(Awaits {})
+            let one = Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once), is_of_actor: true }
+            if retry is .AtMost(_) && s.is_again { s.waits = .Some(Awaits { result: .Some(s.vm.state_get(.SystemInvocation, failures_of(one))?), to_try: .Some(one) }) }
+            else { a.tries.push(one); s.waits = .Some(Awaits {}) }
         },
         // They need a journal, and so don't compile in an actor.
         .Sleep { .. } | .Awakeable { .. } | .Complete { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .CompletePromise { .. } => return,
     }
 }
+
+/// Where it is kept how often the action failed. It is gone when the invocation is over.
+priv fn failures_of(one: Try) -> str { "failures of ${one.once}" }
 
 /// The other side knows it by this, whenever it is done again.
 priv fn known_as(a: Attempt, once: str) -> str { "${a.invocation.id}/$once" }

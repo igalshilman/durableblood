@@ -115,7 +115,7 @@ pub fn is_asked(mut call: Performing, name: str) -> bool {
 }
 
 pub fn given<In: std.Json>(call: Performing) -> In fails { Trouble } {
-    std.json.decode<In>(call.input) catch { _ => fail .ForGood(Failure { message: "not an input of ${call.name}: ${call.input}" }) }
+    std.json.decode<In>(call.input) catch { _ => fail .ForGood(Failure { message: "not an input of ${call.name}: ${start_of(call.input)}" }) }
 }
 
 pub fn once_of(call: Performing) -> str { call.once.clone() }
@@ -131,7 +131,7 @@ priv fn is_called(mut call: Serving, service: str, name: str, kind: Kind) -> boo
 
 pub fn taken<In: std.Json>(call: Serving) -> In fails { Stop } {
     std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input }) catch {
-        _ => fail .Failed(Failure { code: 400, message: "not an input of ${call.target.service}/${call.target.handler}: ${call.input}" })
+        _ => fail .Failed(Failure { code: 400, message: "not an input of ${call.target.service}/${call.target.handler}: ${start_of(call.input)}" })
     }
 }
 

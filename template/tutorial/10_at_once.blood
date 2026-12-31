@@ -61,7 +61,7 @@ test "the first offer gets the ride" {
             }
 
             stories.expect_sometimes("the near company answers at once") { end => went_to(end, "near") && end.time() == 0 }
-            stories.expect_sometimes("the near company is late, and still first") { end => went_to(end, "near") && end.time() >= TWO_SECONDS }
+            stories.expect_sometimes("the near company is late, and still first") { end => went_to(end, "near") && end.time() == TWO_SECONDS }
             stories.expect_sometimes("the far company is faster") { end => went_to(end, "far") }
         }
     }

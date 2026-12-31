@@ -22,6 +22,8 @@ struct Entry {
 
     /// The JSON of what may come, if the world of the test says nothing.
     priv examples: Vec<str> = [],
+    /// The JSON of what else could be said there: one variant after the other. Only if the story wants them.
+    priv variants: Vec<str> = [],
     /// What the handler did, if the story has it do another thing: see `check`.
     priv meant: Option<Command> = .None,
     /// It didn't happen, and the handler believes that it did: see `check`.
@@ -45,6 +47,7 @@ struct Attempt {
     priv invocation: Invocation = Invocation {},
     priv kind: Kind = .Service,
     priv side: Side = .Story,
+    priv has_variants: bool = false,
     priv entries: Vec<Entry> = [],
     /// The entries that have a result, in the order these came, and `CANCEL`.
     priv settled: Vec<Slot> = [],
@@ -76,8 +79,9 @@ struct Attempt {
 enum Side {
     @std.Default(default)
     Story
-    Handler(Session)
-    Actor(Acting)
+    /// These are large, and an attempt is handed over whenever the handler does something.
+    Handler(Box<Session>)
+    Actor(Box<Acting>)
 }
 
 /// What a side is told.
@@ -85,6 +89,8 @@ enum Happened {
     /// Restate said this, and whether that is all.
     Heard(Vec<u8>, bool)
     Performed(Try, restate.RunExitResult)
+    /// A while since anything else.
+    TimeWent
     /// The handler got to know all there was.
     Asked
     Ended(Result<str, Failure>)
@@ -117,29 +123,38 @@ pub layer News.Never: News { fn more(mut _a: Attempt) -> bool { false } }
 
 /// Each thread has an attempt of its own.
 pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
-    let all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>> = std.sync.Shared.new_mutex<std.BTreeMap<u64, Attempt>>(std.BTreeMap.new())
+    let all: std.sync.Shared<Mutex<Vec<Place>>> = std.sync.Shared.new_mutex<Vec<Place>>([])
     fn enter(move attempt: Attempt) { put_back(all, attempt) }
     fn leave() -> Attempt { lift(all) }
-    fn issue(command: Command, examples: () -> Vec<str>) -> Issued fails { Stop } { let a: Attempt = lift(all); let came = try a.issue(command, examples); put_back(all, a); came? }
+    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { let a: Attempt = lift(all); let came = try a.issue(command, examples, variants); put_back(all, a); came? }
     fn first(slots: Vec<Slot>) -> u64 fails { Stop } { let a: Attempt = lift(all); let came = try a.first(slots); put_back(all, a); came? }
     fn take(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.take(slot); put_back(all, a); came? }
-    fn does(commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.does(commands, examples); put_back(all, a); came? }
+    fn does(commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.does(commands, examples, variants); put_back(all, a); came? }
     fn is_awakeable(id: str) -> bool { let a: Attempt = lift(all); let is_one: bool = if a.side is .Story { id.starts_with("awakeable ") } else { is_awakeable_id(id) }; put_back(all, a); is_one }
     fn invocation() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
     fn running() -> Invocation { let a: Attempt = lift(all); let one: Invocation = a.invocation.clone(); put_back(all, a); one }
     fn random() -> u64 { let a: Attempt = lift(all); let drawn: u64 = splitmix(mut a.random); put_back(all, a); drawn }
 }
 
+/// Where a thread has its attempt. There are only a few threads that run handlers, and a place stays when it is empty.
+priv struct Place { priv thread: u64, priv attempt: Option<Attempt> = .None }
+
 /// Nobody else asks for the one of this thread. So the others aren't held up while it is out.
-priv fn lift(all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>>) -> Attempt {
+priv fn lift(all: std.sync.Shared<Mutex<Vec<Place>>>) -> Attempt {
     let me: u64 = this_thread()
-    std.sync.Shared.with_mutex<std.BTreeMap<u64, Attempt>, Attempt>(all, { mut all: std.BTreeMap<u64, Attempt> => all.remove(me) ?? nobody() })
+    std.sync.Shared.with_mutex<Vec<Place>, Attempt>(all, { mut all: Vec<Place> =>
+        for i in 0..all.len() { if all[i].thread == me { return std.mem.take(mut all[i].attempt) ?? nobody() } }
+        nobody()
+    })
 }
 
-priv fn put_back(all: std.sync.Shared<Mutex<std.BTreeMap<u64, Attempt>>>, move attempt: Attempt) {
+priv fn put_back(all: std.sync.Shared<Mutex<Vec<Place>>>, move attempt: Attempt) {
     let me: u64 = this_thread()
     let one: Option<Attempt> = .Some(attempt)
-    std.sync.Shared.with_mutex<std.BTreeMap<u64, Attempt>, ()>(all, { mut all: std.BTreeMap<u64, Attempt> => if std.mem.take(mut one) is .Some(a) { all.insert(me, a) } })
+    std.sync.Shared.with_mutex<Vec<Place>, ()>(all, { mut all: Vec<Place> =>
+        for i in 0..all.len() { if all[i].thread == me { all[i].attempt = std.mem.take(mut one); return } }
+        all.push(Place { thread: me, attempt: std.mem.take(mut one) })
+    })
 }
 
 /// As many handlers run at the same time as there are threads, and each has what is its own under this.
@@ -170,18 +185,19 @@ priv fn Attempt.end_of(a: Attempt, served: Result<(), Stop>, output: Option<Resu
     .Ended(output.clone() ?? .Err(Failure { message: "the handler gave no result" }))
 }
 
-priv fn Attempt.issue(mut a: Attempt, command: Command, examples: () -> Vec<str>) -> Issued needs { News } fails { Stop } {
+priv fn Attempt.issue(mut a: Attempt, command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued needs { News } fails { Stop } {
     // It didn't care that it was interrupted.
     if !(a.rest is .Runs) { fail .Interrupted }
     let is_story: bool = a.side is .Story
     // It may do so without ever waiting for anything.
-    if is_story && a.at >= LONGEST_STORY { a.rest = .Wrong("never ends"); fail .Interrupted }
+    if is_story && a.at >= LONGEST_STORY { a.rest = .Wrong(never_ends()); fail .Interrupted }
     let at: u64 = a.at
     a.at += 1
     a.is_there.push(false)
     if at == a.entries.len() {
         let entry = Entry { command: command.clone() }
         if is_story { entry.examples = examples() }
+        if a.has_variants { entry.variants = variants() }
         if is_story && command is .Awakeable { name } { entry.id = awakeable_id(name, a.invocation.id, at) }
         a.entries.push(entry)
         // Restate gives it its id.
@@ -251,9 +267,9 @@ priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
 fn Attempt.is_to_be_cancelled(a: Attempt) -> bool { a.is_cancelled || a.settled[a.seen..].any({ came => came == CANCEL }) }
 
 /// For an actor.
-priv fn Attempt.does(mut a: Attempt, commands: Vec<Command>, examples: () -> Vec<str>) -> Option<str> needs { News } fails { Stop } {
+priv fn Attempt.does(mut a: Attempt, commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> needs { News } fails { Stop } {
     let last: Slot = CANCEL
-    for command in commands { last = a.issue(command, examples)?.slot }
+    for command in commands { last = a.issue(command, examples, variants)?.slot }
     let _ = a.first([last])?
     a.take(last)?
 }
