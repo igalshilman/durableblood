@@ -53,6 +53,9 @@ pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
 /// The key of the actor.
 pub fn Actor.key() -> str needs { Actor } { Actor.running().key.clone() }
 
+/// See `durable.header`.
+pub fn Actor.header(name: str) -> Option<str> needs { Actor } { Actor.running().header(name) }
+
 /// The same whenever this invocation runs again, and never that of another: for remembering that it did something.
 pub fn Actor.id() -> str needs { Actor } { Actor.running().id.clone() }
 

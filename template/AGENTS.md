@@ -231,6 +231,7 @@ pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", n
 | `future.wait()?`, `future.wait_for(ms)?` | the result; `.None` when it takes longer. Both use the future up |
 | `durable.first([a.slot(), b.slot(), durable.timer(ms)?])?` | the index of the first to come. The futures stay, and a timer runs from when it is made |
 | `durable.sleep(ms)?`, `durable.now()?`, `durable.random()`, `durable.key()` | |
+| `durable.header("x-tenant")` | of the request that began this, `.None` if there is none. Whom a handler calls gets no headers: say it in the input |
 | `fail .Failed(durable.Failure { message, code })` | ends the invocation for good. Nothing else in a handler is a failure, and only actions are tried again |
 
 Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is for none.
@@ -250,7 +251,7 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 | `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
 | `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
 | `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. In a handler with a journal it is `call` and `run` instead |
-| `durable.Actor.key()`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
+| `durable.Actor.key()`, `.header("..")`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, a header of the request, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
 
 - **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
   id of the request, or with `Actor.id()` for this invocation, written by the same commit.
@@ -301,6 +302,7 @@ out and each value changed, also how long a timer is, and once with answers of p
 | `durable.Start` | |
 | --- | --- |
 | `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
+| `headers: [("x-tenant", "acme")]` | what the request says beside its input |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, `timer` for how long the waits are, or `returns` |
 | `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |

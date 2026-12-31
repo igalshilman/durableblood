@@ -126,8 +126,8 @@ fn Peer.hear(mut peer: Peer, bytes: [u8], keys: Vec<restate.IdentityKey>, mut or
 priv fn Peer.note(mut peer: Peer, keys: Vec<restate.IdentityKey>, move event: http.H2StreamEvent, mut orders: Orders) needs { Handlers, std.sys.Clock } {
     match move event {
         .Headers { stream, headers, end_stream } => {
-            let signature = restate.Signature { scheme: header(headers, restate.SCHEME_HEADER), token: header(headers, restate.TOKEN_HEADER) }
-            let (exchange, head): (Exchange, Reply) = admit(keys, Door { path: header(headers, ":path"), content_type: header(headers, "content-type") }, signature)
+            let signature = restate.Signature { scheme: said_in(headers, restate.SCHEME_HEADER), token: said_in(headers, restate.TOKEN_HEADER) }
+            let (exchange, head): (Exchange, Reply) = admit(keys, Door { path: said_in(headers, ":path"), content_type: said_in(headers, "content-type") }, signature)
             peer.talks.insert(stream, Talk { exchange: pulse.Strand.new<Exchange, Happened>(exchange) })
             peer.reply(stream, head, mut orders)
             if end_stream { peer.tell(stream, .Heard([], true), mut orders) }
@@ -282,7 +282,7 @@ priv fn Peer.forget(mut peer: Peer, stream: u32, mut orders: Orders) {
     orders.letters.keep { letter => letter.peer != id || letter.stream != stream }
 }
 
-priv fn header(headers: Vec<http.H2Field>, name: str) -> str {
+priv fn said_in(headers: Vec<http.H2Field>, name: str) -> str {
     for one in headers { if std.text.from_utf8_lossy(one.name.view_of()) == name { return std.text.from_utf8_lossy(one.value.view_of()) } }
     ""
 }

@@ -65,7 +65,14 @@ pub struct Slot { pub raw: u32 }
 pub struct Issued { pub slot: Slot, pub id: str = "" }
 
 @derive(Eq, Show)
-pub struct Invocation { pub id: str = "", pub key: str = "" }
+pub struct Invocation { pub id: str = "", pub key: str = "", pub headers: Vec<(str, str)> = [] }
+
+/// `.None` when it has none of that name, in upper or lower case. The first of several.
+fn Invocation.header(invocation: Invocation, name: str) -> Option<str> {
+    let wanted: str = std.text.ascii_lower_str(name)
+    for (key, value) in invocation.headers { if std.text.ascii_lower_str(key) == wanted { return .Some(value.clone()) } }
+    .None
+}
 
 /// A handler of a service. `key`: the object it is of, empty for a service without.
 @derive(Eq)

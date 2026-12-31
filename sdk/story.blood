@@ -16,6 +16,8 @@ struct Call {
     priv who: str,
     priv target: Target,
     priv input: str,
+    /// Of the one that the test makes.
+    priv headers: Vec<(str, str)> = [],
     priv status: Status = .Coming,
     /// Of an actor, only what it did since it last started.
     priv entries: Vec<Entry> = [],
@@ -153,7 +155,7 @@ fn Story.fingerprint(story: Story) -> str {
     let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early, crashes }, told: _, doubt: _, has_variants: _, workflows: _ } = story
     out.push("$now $lost_answers $failures $cancellations $dropped $early $crashes")
     for call in calls {
-        let Call { id, caller: _, who: _, target, input, status, entries, past, crashes, settled, performed, is_cancel_coming } = call
+        let Call { id, caller: _, who: _, target, input, headers: _, status, entries, past, crashes, settled, performed, is_cancel_coming } = call
         print_text(id, mut out); print_text("$target", mut out); print_text(input, mut out)
         out.push(match status { .Coming => "c", .Later => "l", .Queued => "q", .Waits(slots) => "w$slots", .Over(.Ok(text)) => "o${text.len()}:$text", .Over(.Err(why)) => "f${why.code} ${why.message.len()}:${why.message}" })
         out.push(" $is_cancel_coming $settled $crashes ${entries.len()}")

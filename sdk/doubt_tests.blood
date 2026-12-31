@@ -44,6 +44,17 @@ test "an answer that nobody looks at again is told, with a story" {
     assert told[0].contains("handler: Guest.clean(null)\n  world: awakeable leaving inv/0 is completed with null\n  world: Guest.clean gives null\n  => returns stayed")
 }
 
+/// Whoever is in a hurry stays without a word of leaving.
+@derive(Service)
+priv fn Guest.drops_in() -> str needs { Journal } fails { Stop } { if header("x-hurry").is_some() { "stayed" } else { Guest.stay.call(.None)? } }
+
+test "and only if it can be in a request with such headers" {
+    provide { Anything, Nobody.Serves, Guest.stay.Serves, Guest.drops_in.Serves } {
+        assert unheard_answers(Guest.drops_in_handler, Nothing {}, Start {}).len() == 1
+        assert unheard_answers(Guest.drops_in_handler, Nothing {}, Start { headers: [("x-hurry", "very")] }).is_empty()
+    }
+}
+
 test "one that is heard later isn't" {
     assert unheard(.LooksOnce).is_empty() && unheard(.Listens).is_empty()
 }

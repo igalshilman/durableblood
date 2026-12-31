@@ -203,6 +203,10 @@ pub fn durable.random() -> u64 needs { Journal } { Journal.random() }
 /// The key of the object the handler is of.
 pub fn durable.key() -> str needs { Journal } { Journal.invocation().key.clone() }
 
+/// A header of the request that began this, such as who is asking: whoever let the request in has to vouch for it. Restate keeps it, so it is
+/// the same in a replay. Who is called by a handler gets none of them: say it in the input.
+pub fn durable.header(name: str) -> Option<str> needs { Journal } { Journal.invocation().header(name) }
+
 /// Does it, and doesn't wait for a result.
 priv fn issue(command: Command) -> Slot needs { Journal } fails { Stop } { say(command, nothing_to_say)? }
 

@@ -1,6 +1,11 @@
 """Bugs in the SDK: in the model of the tests, and in what runs on Restate."""
 
 MUTANTS = [
+    ("live: a handler gets no headers", "sdk/live.blood", "[(one.key.clone(), one.value.clone()) for one in input.headers]", "[]"),
+    ("acting: an actor gets no headers", "sdk/acting.blood", "[(one.key.clone(), one.value.clone()) for one in input.headers]", "[]"),
+    ("journal: a header is known only as it was written", "sdk/journal.blood", "if std.text.ascii_lower_str(key) == wanted", "if key == wanted"),
+    ("model: the first request has no headers", "sdk/explore.blood", "headers: start.headers.clone() })", "headers: [] })"),
+    ("check: answers come early to a request without headers", "sdk/doubt.blood", "headers: start.headers.clone(), beside", "beside"),
     # What runs on Restate
     ('sdk: a cancellation is swallowed', 'sdk/live.blood',
      '.Ok(.CancelSignalReceived) => { a.settled.push(CANCEL); return true },', '.Ok(.CancelSignalReceived) => (),'),

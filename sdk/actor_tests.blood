@@ -242,3 +242,21 @@ test "a message can take its time" {
         stories.expect_always("not at once") { end => end.time() == 5_001 && end.called(Town.tell_handler) == ["book"] }
     }
 }
+
+@derive(Service)
+priv fn Porch.asks() -> str needs { Journal } { durable.header("x-who") ?? "nobody" }
+
+@derive(ActorHandler)
+priv fn Office.greets() -> str needs { Actor } fails { Stop } { "${Actor.header("X-Who") ?? "nobody"}, and ${Porch.asks.call_as("ask")?}" }
+
+test "a header is for whom the request is, and not for whom that calls" {
+    provide { Anything, Nobody.Serves, Porch.asks.Serves, Office.greets.Serves } {
+        let start = Start { headers: [("X-Who", "ann")] }
+        let told = explore(Porch.asks_handler, Nothing {}, start)
+        told.expect_always("told") { end => end.outcome == .Returned("ann") }
+        let not_told = explore(Porch.asks_handler, Nothing {})
+        not_told.expect_always("not told") { end => end.outcome == .Returned("nobody") }
+        let both = explore(Office.greets_handler.of("k"), Nothing {}, start)
+        both.expect_always("the actor is, the other isn't") { end => end.outcome == .Returned("ann, and nobody") }
+    }
+}

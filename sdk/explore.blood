@@ -20,6 +20,8 @@ pub bundle durable.Journal.Model = { News.Never, Journal.Replayed, std.sys.Syste
 pub struct Start {
     /// What objects hold, such as `COUNT.of("book").holding(5)`.
     pub state: Vec<Held> = [],
+    /// What the request says beside its input, such as `("x-tenant", "acme")`: see `durable.header`.
+    pub headers: Vec<(str, str)> = [],
     /// Who else calls at the same time, such as `CHECKOUT.with(another)`.
     pub beside: Vec<Beside> = [],
     /// An action works, and the service crashes before the result is journaled: it runs again.
@@ -129,7 +131,7 @@ pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In
 priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS, has_variants: bool = false) -> Stories<Out> needs { Handlers, Actions, Replay } {
     let first = Story { doubt: doubt.clone(), has_variants }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
-    first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input) })
+    first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input), headers: start.headers.clone() })
     for i in 0..start.beside.len() {
         let one: Beside = start.beside[i].clone()
         first.add(Call { id: "$EXPLORED${i + 2}", who: "handler ${i + 2}", target: one.target.clone(), input: one.input.clone() })
@@ -268,13 +270,13 @@ priv fn outcome_of<Out: std.Json>(story: Story, id: str) -> Outcome<Out> {
 /// Runs the handler of the call as far as it gets.
 fn Story.run(mut story: Story, id: str, handlers: Vec<Served>) needs { Handlers, Actions, Replay } fails { Mistake } {
     let .Some(at) = story.find(id) else { return }
-    let Call { target, input, status, entries: before, .. } = story.calls[at].clone()
+    let Call { target, input, headers, status, entries: before, .. } = story.calls[at].clone()
     if status is .Over(_) | .Coming | .Queued | .Later { return }
     let .Some(one) = handlers.find_index({ h => h.service == target.service && h.name == target.handler }) else { fail Mistake { why: "isn't served: the handlers here lack ${target.service}.${target.handler}.Serves" } }
     let kind: Kind = handlers[one].kind
     loop {
         let attempt = Attempt {
-            target: target.clone(), input: input.clone(), invocation: Invocation { id: id.clone(), key: target.key.clone() }, kind,
+            target: target.clone(), input: input.clone(), invocation: Invocation { id: id.clone(), key: target.key.clone(), headers: headers.clone() }, kind,
             entries: std.mem.take(mut story.calls[at].entries), settled: story.calls[at].settled.clone(),
             has_variants: story.has_variants,
             // Any numbers will do, as long as they are the same ones, and others for another invocation.

@@ -354,6 +354,7 @@ test "the id of a call that is over already changes nothing" {
 priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
 priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "stubborn", kind: .Actor }
 priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
+priv const WHOSE: Handler<Nothing, str> = Handler { service: "Tired", name: "whose", kind: .Actor }
 priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
@@ -363,14 +364,15 @@ layer Tired.Handlers: Handlers needs { Actor, Journal } {
         // Goes on as if nothing was, when it is to wait.
         call.on(STUBBORN) { _ => let _ = try TIRES.get(); let _ = try Actor.commit([TIRES.set(1)]); Nothing {} }
         call.on(GAZE) { _ => TIRES.ids()? }?
+        call.on(WHOSE) { _ => Actor.header("x-who") ?? "nobody" }
         call.on(SPEAK) { words => "$words!" }
     }
 }
 
 layer Busy.World: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("busy") } }
 
-fn first_start(attempt: u32) -> Vec<u8> {
-    restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt, next_result_id: 1, is_user_object_scope_partial_state: true })
+fn first_start(attempt: u32, headers: Vec<restate.pb.recovery.Header> = []) -> Vec<u8> {
+    restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt, next_result_id: 1, is_user_object_scope_partial_state: true, headers: headers.clone() })
 }
 
 /// Its attempt, with what it says to the start.
@@ -413,6 +415,14 @@ test "while an actor's action goes on Restate hears that somebody is there" {
         waits.said = []
         waits.beat()
         assert waits.said.is_empty()
+    }
+}
+
+test "an actor reads the headers of its request" {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        let v: Visit = Visit.to("/invoke/Tired/whose", restate.recovery.CONTENT_TYPE)
+        v.hear(first_start(1, [restate.pb.recovery.Header { key: "X-Who", value: "ann" }]), false)
+        assert v.text().contains("\"ann\"") && opening("/invoke/Tired/whose", 1).text().contains("\"nobody\"")
     }
 }
 

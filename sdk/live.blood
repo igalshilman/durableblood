@@ -42,7 +42,7 @@ priv fn Session.hear(mut s: Session, mut a: Attempt, said: [u8], is_all: bool) -
     if !(is_ready is .Ok(true)) { return false }
     let read = try s.vm.sys_input()
     let .Ok(input) = read else { return false }
-    a.invocation = Invocation { id: input.invocation_id.clone(), key: input.key.clone() }
+    a.invocation = Invocation { id: input.invocation_id.clone(), key: input.key.clone(), headers: [(one.key.clone(), one.value.clone()) for one in input.headers] }
     a.input = std.text.from_utf8_lossy(input.input.view_of())
     a.seed = input.random_seed
     s.has_begun = true

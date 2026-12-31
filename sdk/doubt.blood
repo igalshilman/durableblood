@@ -53,7 +53,7 @@ priv fn Unheard.is_in(one: Unheard, too_late: str) -> bool { too_late == one.nam
 priv fn unheard_answers<In: std.Json, Out: std.Json + std.Show>(handler: Handler<In, Out>, input: In, start: Start) -> Vec<str> needs { Handlers, Actions, Replay } {
     let found: Vec<Unheard> = []
     let lines: Vec<str> = []
-    let calm = Start { state: start.state.clone(), beside: start.beside.clone(), lost_answers: 0, failures: 0, early: 1, crashes: 0 }
+    let calm = Start { state: start.state.clone(), headers: start.headers.clone(), beside: start.beside.clone(), lost_answers: 0, failures: 0, early: 1, crashes: 0 }
     for ending in every_story(handler, input, calm, .None).endings {
         if ending.outcome is .Wrong(_) && lines.is_empty() { lines.push("when an answer comes early it goes wrong:\n${ending.story()}") }
         for call in ending.story.calls {

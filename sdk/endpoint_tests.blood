@@ -14,6 +14,8 @@ priv const SMELL: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "s
 priv const HEAR: Handler<Nothing, u64> = Handler { service: "Echo", name: "hear" }
 priv const PAYMENT: Action<Nothing, str> = Action { name: "payment" }
 
+priv const TENANT: Handler<Nothing, str> = Handler { service: "Echo", name: "tenant" }
+
 priv layer Echo.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(ECHO) { words => words.clone() }
@@ -23,6 +25,7 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
         // Goes on as if nothing was, when it is to wait.
         call.on(HURRY) { _ => let _ = try PAYMENT.run(Nothing {}); let _ = try NAMESAKE.send("paid"); Nothing {} }
         call.on(PEEK) { _ => durable.key() }
+        call.on(TENANT) { _ => durable.header("X-Tenant") ?? "nobody" }
         call.on(FORGET) { _ => let _ = PAYMENT.start(Nothing {})?; Nothing {} }?
         call.on(SMELL) { _ => Nothing {} }
         call.on(BREW) { _ => Nothing {} }
@@ -46,17 +49,17 @@ priv layer Notes.Handlers: Handlers needs { Journal } {
 priv layer Echo.Actions: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(PAYMENT) { _, once => once.clone() } } }
 
 /// The first frames of the response to an invocation with the input.
-priv fn invoke_with(path: str, input: str) -> str needs { Actions, Runtime } {
+priv fn invoke_with(path: str, input: str, headers: Vec<restate.pb.Header> = []) -> str needs { Actions, Runtime } {
     let v: Visit = Visit.to(path, restate.Version.V9.content_type())
     if v.head.status != 200 { return "${v.head.status}" }
-    v.go_through(journal_with(input))
+    v.go_through(journal_with(input, headers))
     assert v.is_over
     v.text()
 }
 
-priv fn journal_with(input: str) -> Vec<u8> {
+priv fn journal_with(input: str, headers: Vec<restate.pb.Header> = []) -> Vec<u8> {
     let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv_1", key: "a key", known_entries: 1, random_seed: 5 })
-    body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str(input) }) }).view_of())
+    body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str(input) }), headers: headers.clone() }).view_of())
     body
 }
 
@@ -148,6 +151,14 @@ priv layer Thief.Handlers: Handlers needs { Journal } { fn serve(mut call: Servi
 test "nobody gets at the state of another service by mistake" {
     provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Thief.Handlers } {
         assert invoke_with("/invoke/Thief/steal", "").contains("does `read money`, and that is of Bank: only its handlers can")
+    }
+}
+
+test "a handler reads the headers of its request" {
+    provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Echo.Handlers } {
+        let said: Vec<restate.pb.Header> = [restate.pb.Header { key: "accept", value: "all" }, restate.pb.Header { key: "x-tenant", value: "acme" }]
+        assert invoke_with("/invoke/Echo/tenant", "", said).contains("\"acme\"")
+        assert invoke_with("/invoke/Echo/tenant", "").contains("\"nobody\"")
     }
 }
 
