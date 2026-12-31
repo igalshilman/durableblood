@@ -4,8 +4,8 @@ Lock {
       name: "durable"
       url: "https://github.com/igalshilman/durableblood.git"
       version: "0.1.0"
-      commit: "2dcddccd4737b0618822d7bfa0b30ee21de78e62"
-      hash: "blake3:0a3b4575263b4c3ac899c8d692d8ac89767b711bdb0ff95bb39e24fd63bb24c2"
+      commit: "e4a3f61c1159e0f1608247b8998b8e1512f7def4"
+      hash: "blake3:d03e8814f22e3a7c43ed4475b98fb89ce71e9aa5989421937b63a0689f06940d"
       path: "sdk"
       deps: ["http", "restate"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -35,7 +35,7 @@ Lock {
       name: "restate"
       url: "https://github.com/igalshilman/durableblood.git"
       version: "9.0.0"
-      commit: "2dcddccd4737b0618822d7bfa0b30ee21de78e62"
+      commit: "e4a3f61c1159e0f1608247b8998b8e1512f7def4"
       hash: "blake3:69fd9b49e9ced84dcf893443b859c86363838dabd707453d2c4f1ae0b7d254d5"
       path: "restate"
       deps: ["proto"]

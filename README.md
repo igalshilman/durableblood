@@ -78,7 +78,7 @@ To use the SDK in a project you already have, add this dependency. A commit is a
 [`template/workspace.blood`](template/workspace.blood) shows the permissions it needs.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "2dcddccd4737b0618822d7bfa0b30ee21de78e62", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "e4a3f61c1159e0f1608247b8998b8e1512f7def4", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
 `allow_ffi` lets the SDK, and not your code, call one function of the system, `fcntl`. It needs that to hand its port to the process that does the work.
