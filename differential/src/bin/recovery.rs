@@ -774,13 +774,11 @@ fn script(rng: &mut Rng) -> String {
             }
             Err(e) => {
                 let invalid = if e.is_invalid_input() { "i" } else { "" };
-                format!(
-                    "E{}{invalid} {}",
-                    e.code(),
-                    e.message().replace('\n', "\\n")
-                )
+                format!("E{}{invalid} {}", e.code(), e.message())
             }
         };
+        // It is one line, whatever is in it, such as the name of a key.
+        let answer = answer.replace('\n', "\\n").replace('\r', "\\r");
         let output = vm.take_output();
         let (state, cancelled, close) = (vm.state(), vm.is_cancelled(), vm.should_close_output());
         writeln!(log, "{line}\n= {answer}\n@ {state:?} {cancelled} {close}").unwrap();

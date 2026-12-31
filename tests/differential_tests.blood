@@ -341,10 +341,12 @@ priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs
         at += 1
         while at + 2 < lines.len() && !lines[at].is_empty() {
             let outcome = try call(mut vm, words(lines[at]))
-            let answer: str = match outcome {
+            let said: str = match outcome {
                 .Ok(text) => text.clone(),
-                .Err(error) => "E${error.code} ${std.text.replace(error.message, "\n", "\\n")}",
+                .Err(error) => "E${error.code} ${error.message}",
             }
+            // One line, whatever is in it, such as the name of a key.
+            let answer: str = std.text.replace(std.text.replace(said, "\n", "\\n"), "\r", "\\r")
             let bytes: Vec<u8> = Wire.Reader.take()
             let output: str = hex(bytes.view_of())
             calls += 1

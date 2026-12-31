@@ -226,7 +226,7 @@ fn policy(s: &str) -> RetryPolicy {
 }
 
 fn show_error(e: &Error) -> String {
-    format!("E{} {}", e.code(), e.message().replace('\n', "\\n"))
+    format!("E{} {}", e.code(), e.message())
 }
 
 fn show_value(v: Option<Value>) -> String {
@@ -511,6 +511,7 @@ impl Attempt {
     fn act(&mut self, op: Op) -> String {
         let result = apply(&mut self.vm, &op);
         let out = self.vm.take_output();
+        let result = result.replace('\n', "\\n").replace('\r', "\\r");
         writeln!(self.log, "{}\n= {}\n> {}", op.join(" "), result, hex(&out)).unwrap();
         self.observe(&op, &result);
         self.read_output(out);

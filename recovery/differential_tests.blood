@@ -202,10 +202,12 @@ priv fn compare(corpus: str, mut scripts: u64, mut calls: u64) -> Vec<str> needs
         at += 1
         while at + 3 < lines.len() && !lines[at].is_empty() {
             let outcome = try repeat(mut vm, std.text.split(lines[at], " "))
-            let answer: str = match outcome {
+            let said: str = match outcome {
                 .Ok(text) => text.clone(),
-                .Err(error) => "E${error.code}${if error.invalid_input { "i" } else { "" }} ${std.text.replace(error.message, "\n", "\\n")}",
+                .Err(error) => "E${error.code}${if error.invalid_input { "i" } else { "" }} ${error.message}",
             }
+            // One line, whatever is in it, such as the name of a key.
+            let answer: str = std.text.replace(std.text.replace(said, "\n", "\\n"), "\r", "\\r")
             let bytes: Vec<u8> = restate.Wire.Reader.take()
             let state: str = match vm.state() { .Starting => "Starting", .Running => "Running", .Closed => "Closed" }
             let after: str = "@ $state ${vm.is_cancelled()} ${vm.should_close_output()}"
