@@ -3,6 +3,8 @@
 **Test every way your service can go, in milliseconds, without any IO.** An SDK for [Restate](https://restate.dev) in
 [Blood](https://github.com/anomalyco/blood), for services that survive crashes, lost answers and people who take a week.
 
+[![A service that charges an invoice. Of the 6 ways that can go, 2 lose the money: the charge works, its answer gets lost, and then it fails or is cancelled. With a refund there are 8 ways, and in each it is paid, or the money is back.](docs/film/every_way.gif)](docs/film/every_way.mp4)
+
 - ⚡ **[Model checking](template/tutorial/02_actions.blood) in milliseconds.** Every order of results, lost answer, failure and retry. For
   the service below that takes 0.5 ms, and `make try` 3.5 s, with compiling.
 - 🔌 **No IO.** No server, no containers, no network, no sleeping: a [deadline in two days](template/tutorial/09_people.blood) is over at once.

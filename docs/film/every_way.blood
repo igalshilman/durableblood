@@ -1,0 +1,229 @@
+/// Every Way It Can Go. The stories of an invoice that is paid: 6 without the refund, of which 2 lose the money, and 8 with it.
+/// The trees are what `durable.explore` finds for `Invoice.pay`, with one cancellation. Stage: 960 x 540 points.
+///
+/// A film for https://github.com/anomalyco/bloodshot (bc67988), with the fonts Inter and JetBrains Mono, as Ubuntu installs them. In a checkout
+/// of that, copy this file to `src/examples/flagship/`, then `./scripts/bloodshot render every_way every_way.mp4`. The GIF of the README:
+/// `ffmpeg -i every_way.mp4 -vf "fps=20,scale=1280:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" every_way.gif`
+namespace bloodshot.every_way
+
+priv const NIGHT: ui.Color = ui.Color.srgb(20u8, 15u8, 17u8, 1.0)
+priv const CARD: ui.Color = ui.Color.srgb(31u8, 24u8, 26u8, 1.0)
+priv const BONE: ui.Color = ui.Color.srgb(243u8, 235u8, 224u8, 1.0)
+priv const ASH: ui.Color = ui.Color.srgb(168u8, 152u8, 145u8, 1.0)
+priv const LINE: ui.Color = ui.Color.srgb(122u8, 106u8, 102u8, 1.0)
+priv const BLOOD: ui.Color = ui.Color.srgb(255u8, 82u8, 78u8, 1.0)
+
+priv const SANS: u8 = 16u8
+priv const SANS_BOLD: u8 = 17u8
+priv const MONO: u8 = 18u8
+
+priv const LEFT: f32 = 56.0
+priv const CODE_PT: f32 = 13.5
+priv const CODE_TOP: f32 = 138.0
+priv const CODE_STEP: f32 = 21.0
+
+// The cut, in milliseconds.
+priv const LAW: u64 = 1_300
+priv const GROW: u64 = 3_300
+priv const FOUND: u64 = 7_000
+priv const FIX: u64 = 10_900
+priv const TYPED: u64 = 2_000
+priv const REGROW: u64 = 13_700
+priv const WHOLE: u64 = 17_300
+priv const CLOSE: u64 = 20_600
+priv const OVER: u64 = 25_600
+
+/// Something that happens, after its parent. The first of a tree has none.
+priv struct Node { parent: Option<u64>, x: f32, y: f32, label: str, depth: u64, is_end: bool, is_lost: bool }
+
+priv fn start_of(label: str, y: f32) -> Node { Node { parent: .None, x: 482.0, y, label: label.clone(), depth: 0, is_end: false, is_lost: false } }
+priv fn step(parent: u64, depth: u64, x: f32, y: f32, label: str) -> Node { Node { parent: .Some(parent), x, y, label: label.clone(), depth, is_end: false, is_lost: false } }
+priv fn end(parent: u64, depth: u64, y: f32, label: str) -> Node { Node { parent: .Some(parent), x: 822.0, y, label: label.clone(), depth, is_end: true, is_lost: label == "money gone" } }
+priv fn lost(node: Node) -> Node { Node { parent: node.parent, x: node.x, y: node.y, label: node.label.clone(), depth: node.depth, is_end: node.is_end, is_lost: true } }
+
+/// What `charge.run(order)?` alone can come to.
+priv fn without_refund() -> Vec<Node> {
+    let row: f32 = 50.0
+    let y: f32 = 156.0
+    [
+        lost(start_of("charge", y + 2.2 * row)),
+        step(0, 1, 610.0, y, "works"), end(1, 2, y, "paid"),
+        step(0, 1, 610.0, y + row, "fails"), end(3, 2, y + row, "not paid"),
+        step(0, 1, 610.0, y + 2.0 * row, "cancelled"), end(5, 2, y + 2.0 * row, "not paid"),
+        lost(step(0, 1, 610.0, y + 4.0 * row, "answer lost")),
+        step(7, 2, 734.0, y + 3.0 * row, "works"), end(8, 3, y + 3.0 * row, "paid"),
+        lost(step(7, 2, 734.0, y + 4.0 * row, "then fails")), end(10, 3, y + 4.0 * row, "money gone"),
+        lost(step(7, 2, 734.0, y + 5.0 * row, "cancelled")), end(12, 3, y + 5.0 * row, "money gone"),
+    ]
+}
+
+/// And with the refund. "Twice": its answer got lost, and it was tried again.
+priv fn with_refund() -> Vec<Node> {
+    let row: f32 = 38.0
+    let y: f32 = 142.0
+    [
+        start_of("charge", y + 2.6 * row),
+        step(0, 1, 582.0, y, "works"), end(1, 2, y, "paid"),
+        step(0, 1, 582.0, y + 1.5 * row, "fails"),
+        step(3, 2, 782.0, y + row, "refund"), end(4, 3, y + row, "back"),
+        step(3, 2, 782.0, y + 2.0 * row, "refund, twice"), end(6, 3, y + 2.0 * row, "back"),
+        step(0, 1, 582.0, y + 3.5 * row, "cancelled"),
+        step(8, 2, 782.0, y + 3.0 * row, "refund"), end(9, 3, y + 3.0 * row, "back"),
+        step(8, 2, 782.0, y + 4.0 * row, "refund, twice"), end(11, 3, y + 4.0 * row, "back"),
+        step(0, 1, 582.0, y + 6.0 * row, "answer lost"),
+        step(13, 2, 686.0, y + 5.0 * row, "works"), end(14, 3, y + 5.0 * row, "paid"),
+        step(13, 2, 686.0, y + 6.0 * row, "then fails"),
+        step(16, 3, 782.0, y + 6.0 * row, "refund"), end(17, 4, y + 6.0 * row, "back"),
+        step(13, 2, 686.0, y + 7.0 * row, "cancelled"),
+        step(19, 3, 782.0, y + 7.0 * row, "refund"), end(20, 4, y + 7.0 * row, "back"),
+    ]
+}
+
+priv const OPENING: [str; 4] = ["@derive(durable.Service)", "pub fn Invoice.pay(order: Order) -> str", "    needs { durable.Journal }", "    fails { durable.Stop } {"]
+priv const BEFORE: str = "    charge.run(order)?"
+priv const AFTER: [str; 7] = ["    charge.run(order) catch {", "        durable.Stop.Failed(why) => {", "            refund.run(order.id)?", "            fail .Failed(why.clone())", "        },", "        _ => ?,", "    }"]
+
+priv fn after(t: u64, start_ms: u64, length_ms: u64) -> f32 { bloodshot.ramp(t, bloodshot.ms(start_ms), bloodshot.ms(length_ms)) }
+/// 1 from the first moment to the second, with soft ends.
+priv fn during(t: u64, from_ms: u64, to_ms: u64) -> f32 {
+    let comes: f32 = if from_ms == 0 { 1.0 } else { after(t, from_ms, 260) }
+    bloodshot.smoother(comes) * (1.0 - bloodshot.smoother(after(t, to_ms - 260, 240)))
+}
+priv fn shown(ink: ui.Color, much: f32) -> ui.Color { ui.Color { a: ink.a * much, ..ink } }
+
+priv fn say(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, much: f32, spec: bloodshot.TextSpec) {
+    if much < 0.02 || text.is_empty() { return }
+    bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { ink: shown(spec.ink, much), ..spec })
+}
+
+/// Grows from the first on, level by level. `found` turns red what loses the money, and dims the others.
+priv fn draw_tree(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, name: str, tree: [Node], t: u64, start_ms: u64, much: f32, found: f32) {
+    if much < 0.02 || t < bloodshot.ms(start_ms) { return }
+    let lines = bloodshot.Sketch.new()
+    // What is lost goes on top of the others.
+    for is_lost in [false, true] {
+        for i in 0..tree.len {
+            let node = tree[i]
+            if node.is_lost != is_lost { continue }
+            let .Some(p) = node.parent else { continue }
+            let from = tree[p]
+            let u: f32 = bloodshot.ease_at(.CubicOut, after(t, start_ms + 200 + node.depth * 520 + i * 28, 480))
+            let ink: ui.Color = if is_lost { bloodshot.mix_color(LINE, BLOOD, found) } else { bloodshot.mix_color(LINE, CARD, found * 0.75) }
+            let bend: f32 = from.x + 14.0
+            let pts: [ui.canvas.Pt; 4] = [ui.canvas.Pt.new(from.x, from.y), ui.canvas.Pt.new(bend, from.y), ui.canvas.Pt.new(bend, node.y), ui.canvas.Pt.new(node.x, node.y)]
+            lines.path(pts, bloodshot.PathTrimOptions { fillet_radius: 8.0, end: u }, ui.canvas.StrokeStyle { width: if is_lost { 1.4 + found * 0.8 } else { 1.4 }, ink: shown(ink, much) })
+        }
+    }
+    v.canvas("$name-lines", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ => let _ = bloodshot.paint_sketch(lines, mut c) })
+    for i in 0..tree.len {
+        let node = tree[i]
+        let here: f32 = after(t, start_ms + 520 + node.depth * 520 + i * 28, 240)
+        if here < 0.02 { continue }
+        let plain: ui.Color = if node.is_end || node.parent.is_none() { BONE } else { ASH }
+        let ink: ui.Color = if node.is_lost { bloodshot.mix_color(plain, BLOOD, found) } else { bloodshot.mix_color(plain, LINE, found * 0.6) }
+        let r: f32 = if node.is_end { 4.0 } else { 2.6 }
+        let _ = bloodshot.draw_panel(mut v, "$name-dot$i", ui.Rect.new(node.x - r, node.y - r, 2.0 * r, 2.0 * r), bloodshot.PanelSpec { radius: r, fill: shown(ink, much * here) })
+        // On the line that leads to it; an end stands beside its dot, and the first before it.
+        let (x, y): (f32, f32) = if node.is_end { (node.x + 11.0, node.y - 8.5) } else if node.parent is .Some(p) { (tree[p].x + 24.0, node.y - 18.0) } else { (node.x - 48.0, node.y - 8.5) }
+        say(mut v, mut stage, "$name-$i", node.label, much * here, bloodshot.TextSpec { x, y, size_pt: if node.is_end { 13.0 } else { 12.0 }, face: if node.is_end { SANS_BOLD } else { SANS }, ink })
+    }
+}
+
+priv fn draw_code(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, much: f32) {
+    for i in 0..OPENING.len { say(mut v, mut stage, "open$i", OPENING[i], much, at_row(i.to_f32(), ASH)) }
+    let top: f32 = OPENING.len.to_f32()
+    // The brace makes room, and then what is new is typed, at one speed, on from what is there.
+    let room: f32 = bloodshot.ease_at(.CubicInOut, after(t, FIX, 420))
+    let settling: f32 = if room > 0.0 && room < 1.0 { 1.0 } else { 0.0 }
+    say(mut v, mut stage, "end", "}", much, bloodshot.TextSpec { loose: settling, ..at_row(top + 1.0 + (AFTER.len.to_f32() - 1.0) * room, ASH) })
+    let is_new: bool = t >= bloodshot.ms(FIX + 420)
+    if !is_new { say(mut v, mut stage, "body0", BEFORE, much, at_row(top, BONE)); return }
+    let there: u64 = BEFORE.trim().len() - 1
+    let all: u64 = 0
+    for line in AFTER { all += line.trim().len() }
+    let typed: f32 = there.to_f32() + after(t, FIX + 420, TYPED) * (all - there + 6).to_f32()
+    let before: u64 = 0
+    for i in 0..AFTER.len {
+        let words: str = AFTER[i].trim()
+        let margin: u64 = AFTER[i].len() - words.len()
+        let mine: f32 = typed - before.to_f32()
+        if mine <= 0.0 { break }
+        let n: u64 = std.num.min<u64>(mine.to_u64() + 1, words.len())
+        // A line comes with its first letters.
+        let comes: f32 = if i == 0 { 1.0 } else { ui.clamp01(mine / 6.0) }
+        say(mut v, mut stage, "body$i", AFTER[i][..margin + n].clone(), much * comes, at_row(top + i.to_f32(), if i == 0 || i == 2 { BONE } else { ASH }))
+        before += words.len()
+    }
+}
+priv fn at_row(row: f32, ink: ui.Color) -> bloodshot.TextSpec { bloodshot.TextSpec { x: LEFT, y: CODE_TOP + row * CODE_STEP, size_pt: CODE_PT, face: MONO, ink } }
+
+pub struct EveryWay { priv before: Vec<Node>, priv after: Vec<Node>, priv title_w: f32 }
+
+impl bloodshot.Painter for EveryWay {
+    fn draw(film: EveryWay, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t: u64 = sample.t_ns
+        let ground = v.style(ui.Style { bg: .Some(NIGHT) })
+        v.stack("root", ui.Box { style: ground, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let head = bloodshot.TextSpec { x: LEFT, y: 48.0, size_pt: 30.0, face: SANS_BOLD, ink: BONE }
+            say(mut v, mut stage, "h1", "Can this lose somebody's money?", during(t, 0, GROW), head)
+            say(mut v, mut stage, "h2", "Every way it can go: 6 stories", during(t, GROW, FOUND), head)
+            say(mut v, mut stage, "h3", "Two of them lose it", during(t, FOUND, FIX), bloodshot.TextSpec { ink: BLOOD, ..head })
+            say(mut v, mut stage, "h4", "So give it back", during(t, FIX, REGROW), head)
+            say(mut v, mut stage, "h5", "Every way it can go: 8 stories", during(t, REGROW, WHOLE), head)
+            say(mut v, mut stage, "h6", "Paid, or back. In all of them", during(t, WHOLE, CLOSE), head)
+
+            let scene: f32 = 1.0 - bloodshot.smoother(after(t, CLOSE - 260, 240))
+            draw_code(mut v, mut stage, t, scene)
+            let law: f32 = after(t, LAW, 300) * scene
+            say(mut v, mut stage, "law-name", "What always has to hold", law, bloodshot.TextSpec { x: LEFT, y: 414.0, size_pt: 12.0, face: SANS, ink: ASH })
+            say(mut v, mut stage, "law", "expect_always(\"paid, or back\")", law, bloodshot.TextSpec { x: LEFT, y: 434.0, size_pt: CODE_PT, face: MONO, ink: bloodshot.mix_color(BONE, BLOOD, after(t, FOUND, 300) * (1.0 - after(t, FIX, 300))) })
+
+            draw_tree(mut v, mut stage, "before", film.before.view_of(), t, GROW, 1.0 - bloodshot.smoother(after(t, FIX - 260, 240)), bloodshot.smoother(after(t, FOUND, 400)))
+            draw_tree(mut v, mut stage, "after", film.after.view_of(), t, REGROW, scene, 0.0)
+            say(mut v, mut stage, "io", "No server, no network, no waiting: a model, in under a millisecond", after(t, GROW + 1_800, 400) * scene, bloodshot.TextSpec { x: LEFT, y: 480.0, size_pt: 14.0, face: SANS, ink: ASH })
+
+            let last: f32 = during(t, CLOSE, OVER)
+            let drop: f32 = bloodshot.ramp(t, bloodshot.ms(CLOSE + 100), bloodshot.ms(500))
+            if last > 0.02 { let _ = bloodshot.draw_panel(mut v, "mark", ui.Rect.new(LEFT, 318.0, film.title_w * bloodshot.ease_at(.QuintOut, drop), 3.0), bloodshot.PanelSpec { fill: shown(BLOOD, last) }) }
+            say(mut v, mut stage, "name", "durableblood", last, bloodshot.TextSpec { x: LEFT, y: 128.0, size_pt: 84.0, face: SANS_BOLD, ink: BONE })
+            say(mut v, mut stage, "what", "Test every way your service can go,", last, bloodshot.TextSpec { x: LEFT, y: 240.0, size_pt: 24.0, face: SANS, ink: BONE })
+            say(mut v, mut stage, "what2", "in milliseconds, without any IO", last, bloodshot.TextSpec { x: LEFT, y: 272.0, size_pt: 24.0, face: SANS, ink: BONE })
+            say(mut v, mut stage, "get", "npx degit igalshilman/durableblood/template my-service", last * after(t, CLOSE + 500, 300), bloodshot.TextSpec { x: LEFT, y: 352.0, size_pt: 17.0, face: MONO, ink: BONE })
+            say(mut v, mut stage, "for", "An SDK for Restate, in Blood", last * after(t, CLOSE + 500, 300), bloodshot.TextSpec { x: LEFT, y: 386.0, size_pt: 15.0, face: SANS, ink: ASH })
+        }
+    }
+}
+
+priv fn build_scene() -> bloodshot.Scene<EveryWay> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let fonts: Vec<bloodshot.FontSpec> = [
+        bloodshot.FontSpec { slot: SANS, spec: "/usr/share/fonts/opentype/inter/Inter-Medium.otf" },
+        bloodshot.FontSpec { slot: SANS_BOLD, spec: "/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf" },
+        bloodshot.FontSpec { slot: MONO, spec: "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf" },
+    ]
+    for font in fonts { let _ = bloodshot.register_font_file(font.spec, font.slot) }
+    let seq = bloodshot.Seq.new()
+    for (name, at) in [("Question", 0u64), ("Grow", GROW), ("Found", FOUND), ("Fix", FIX), ("Regrow", REGROW), ("Whole", WHOLE), ("Close", CLOSE)] {
+        seq.seek(bloodshot.ms(at))
+        let _ = seq.beat(name)
+    }
+    seq.seek(bloodshot.ms(OVER))
+    bloodshot.Scene<EveryWay> {
+        title: "Every Way It Can Go", duration_ns: bloodshot.ms(OVER), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: EveryWay { before: without_refund(), after: with_refund(), title_w: bloodshot.exact_advance("durableblood", 84.0, SANS_BOLD) }
+        audio: [], fonts
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Every Way: ${e.detail}"); 1u8 }
+        }
+    }
+}
