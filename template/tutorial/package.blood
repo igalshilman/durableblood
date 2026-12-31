@@ -2,6 +2,6 @@ Package {
     name: "tutorial"
     entry: "tutorial.main"
     deps: [
-        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "36c41af026ee205abd9057b26a5e9942187dbc9d", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "e165b974bedd445ad5cfef56be50c96961f3b4c1", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }
