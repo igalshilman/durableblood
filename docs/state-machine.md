@@ -47,9 +47,9 @@ The behavior is Rust's; the design leans on what Blood can prove:
 ## Checking it
 
     make toolchain    # Blood 0.0.28, in ~/.blood
-    make fast         # type check, lint, and all tests but the simulations: seconds, while you work
-    make verify       # and the simulations, if what they run changed: before every push
-    make hooks        # has git do both by itself, when you commit and when you push
+    make fast         # type check, lint, and all tests but the simulations: while you work, and before every push
+    make verify       # and the simulations, if what they run changed: before you push something big
+    make hooks        # has git run `make fast` by itself, when you commit
     make template     # template/ alone, with the SDK fetched by Git, as whoever clones it has it
     make bench        # how fast the runtime is by itself, without a server
     make e2e          # the template, its tutorial and the examples, on a real restate-server from npm
@@ -69,7 +69,7 @@ repository if it isn't there.
 `template/` depends on a commit of this repository, as anybody's service does. Packages that are fetched have their own rules, such
 as no `dbg` and no paths outside: `make template` finds what breaks them. For a new version:
 
-1. Write it in `sdk/package.blood`, `make verify`, commit, and push.
+1. Write it in `sdk/package.blood`, `make fast`, commit, and push.
 2. Name that commit in `template/package.blood`, `template/tutorial/package.blood` and `README.md`, run `blood pkg lock` in `template/`,
    and commit that. CI tests `template/` as it is, with the release.
 

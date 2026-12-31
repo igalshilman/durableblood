@@ -1,6 +1,5 @@
-# `make fast` while you work and before a commit: seconds. `make verify` before a push: it adds the
-# simulations, when what they run changed. CI does the rest: `e2e`, `e2e-actors`, `differential` and `recorded` for every
-# push, and `mutants` once a week.
+# `make fast` while you work, and before a push. `make verify`, which adds the simulations, before a big one.
+# CI does that for every push, with `e2e`, `e2e-actors`, `differential` and `recorded`. And `mutants` once a week.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -37,7 +36,7 @@ fast: lint test template
 
 verify: fast slow
 
-# Has git run `make fast` before a commit, and `make verify` before a push.
+# Has git run `make fast` before a commit.
 hooks:
 	git config core.hooksPath .githooks
 
