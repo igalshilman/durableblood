@@ -66,6 +66,7 @@ durable ran: Stock.add, refund
 UNREACHED = [
     "examples/shop: no test gets to refund",
     "examples/shop: no test gets to Stock.add",
+    "examples/shop: no test gets to Shop.recall",
     "examples/shop: no test gets to Stock.left",
 ]
 

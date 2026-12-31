@@ -1,0 +1,27 @@
+/// What an action has to know that isn't in the code: the address of the bank, a key.
+namespace durable;
+
+/// As several actions run at the same time, they can't use `std.sys.Env`, which is for one alone.
+pub shareable service Settings {
+    /// `.None` if nobody set it.
+    fn get(name: str) -> Option<str>;
+}
+
+/// These, by their names. For the environment of the process, in `main`:
+///
+///     provide { durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+///
+/// And in a test, with what is to be there: `durable.Settings.Of([("BANK", "http://bank")])`.
+pub layer Settings.Of(all: Vec<(str, str)>): Settings {
+    fn get(name: str) -> Option<str> { find_setting(all, name) }
+}
+
+priv fn find_setting(all: Vec<(str, str)>, name: str) -> Option<str> {
+    for (known, value) in all { if known == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// All variables of the environment, as they are when it is called.
+pub fn durable.environment() -> Vec<(str, str)> needs { std.sys.Env } {
+    std.sys.Env.vars_bytes().map { one => (std.text.from_utf8_lossy(one.key.view_of()), std.text.from_utf8_lossy(one.value.view_of())) }
+}

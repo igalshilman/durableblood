@@ -249,7 +249,7 @@ test "whatever happens to an actor on the real state machine is one of the stori
         let deeds: Vec<Deed> = some_deeds(mut t, 5)
         let start = Start { state: [NOTE_KEPT.of("key").holding(7)], cancellations: 1, failures: 0 }
         let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, start) }
-        let there: Keeper = provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
+        let there: Keeper = provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
         let kept: Option<str> = if there.state.get_cloned("kept") is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }
         let is_told: bool = stories.endings.any { ending =>
             let is_same: bool = match there.output {
@@ -268,7 +268,7 @@ test "whoever is cancelled cancels what it calls, until one has failed of it" {
     let deeds: Vec<Deed> = [.Ask(1), .Ask(2)]
     // Before it crashed, while the call has no id yet, and while it waits for the call.
     for told_at in 0u64..3 {
-        provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
+        provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
             let k: Keeper = Keeper.new()
             k.is_cancelled = told_at == 0
             k.begin(std.json.encode(deeds))?
@@ -290,7 +290,7 @@ test "whoever is cancelled cancels what it calls, until one has failed of it" {
 
 test "a call that goes well although it was cancelled leaves that to the next" {
     let deeds: Vec<Deed> = [.Ask(1), .Ask(2)]
-    provide { Output, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Actor.World, Journal.Live, Actor.Live, Actor.Handlers } {
         let k: Keeper = Keeper.new()
         k.begin(std.json.encode(deeds))?
         k.tell_next(false)?
@@ -334,7 +334,7 @@ priv fn opening(path: str, attempt: u32) -> str needs { Handlers, Connection, St
 }
 
 test "an actor's action is tried in the next attempt, as often as it says" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
         // An error is 0x0002, and the end 0x0003.
         let first: str = opening("/invoke/Tired/twice", 1)
         assert first.starts_with("\0\u{2}") && first.contains("busy")
@@ -344,7 +344,7 @@ test "an actor's action is tried in the next attempt, as often as it says" {
 }
 
 test "an actor that doesn't stop when it has to wait does nothing" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
         let said: str = opening("/invoke/Tired/stubborn", 1)
         // It reads, 0x0410, and that is all.
         assert said.starts_with("\u{4}\u{10}") && !said.contains("\u{4}A") && said.len() < 40
@@ -352,7 +352,7 @@ test "an actor that doesn't stop when it has to wait does nothing" {
 }
 
 test "who has a journal is served beside actors, and answers once that is there" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
         let body: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", known_entries: 1 })
         body.push_bytes(restate.frame(restate.pb.InputCommandMessage { value: .Some(restate.pb.Value { content: std.bytes.of_str("\"hi\"") }) }).view_of())
         let (opened, head): (Exchange, Reply) = open_exchange(Request { path: "/invoke/Plain/say", content_type: restate.Version.V9.content_type() })
@@ -366,7 +366,7 @@ test "who has a journal is served beside actors, and answers once that is there"
 }
 
 test "what an endpoint with actors says to anything else" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
         for (path, content_type, status) in [("/discover", "", 200u16), ("/health", "", 200), ("/invoke/Tired/none", "", 404), ("/invoke/Tired/look", "text/plain", 415)] {
             let (opened, head): (Exchange, Reply) = open_exchange(Request { path: path.clone(), content_type: content_type.clone() })
             let exchange: Exchange = opened
@@ -385,7 +385,7 @@ test "what an endpoint with actors says to anything else" {
 }
 
 test "when Restate stops listening the attempt is over" {
-    provide { Output, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Busy.World, Journal.Live, Actor.Live, Tired.Handlers } {
         let (opened, _head): (Exchange, Reply) = open_exchange(Request { path: "/invoke/Tired/look", content_type: restate.recovery.CONTENT_TYPE })
         let exchange: Exchange = opened
         assert !exchange.hear(first_start(1).view_of(), false).is_last

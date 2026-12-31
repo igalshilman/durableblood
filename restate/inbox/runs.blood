@@ -25,6 +25,9 @@ pub fn Runs.command_of(runs: Runs, id: u32) -> Option<CommandMetadata> {
     if runs.by_id.get_view(id) is .Some(run) { .Some(run.command.clone()) } else { .None }
 }
 
+/// Whether nobody knows how the run ends: no result is in the journal, and none was proposed.
+pub fn Runs.is_open(runs: Runs, id: u32) -> bool { runs.by_id.get_view(id) is .Some(run) && !(run.stage is .Proposed(_)) }
+
 /// Picks the first of the runs `among` that the SDK doesn't execute yet, for it to execute.
 pub fn Runs.start_first(mut runs: Runs, among: Vec<u32>) -> Option<u32> {
     let first: Option<u32> = .None

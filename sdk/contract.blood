@@ -168,6 +168,7 @@ priv fn read(name: str, ty: std.meta.Ty) -> std.meta.ParamSig { std.meta.ParamSi
 priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
     let it: Meant = meant(s, mut b, "durable.Trouble", true)?
+    if it.needs.any({ one => std.meta.def_info(s, one).path == "std.sys.Env" }) { fail refuse("", "it reads the environment by `durable.Settings.get(..)`, and `needs { durable.Settings }`: `std.sys.Env` isn't for several at once") }
     let most: i64 = if is_forever { -1 } else { std.meta.attr_int(it.on_last, "at_most", 0)? }
     let name: str = it.name.clone()
     let full: str = if it.owner.is_empty() { name } else { "${it.owner}.$name" }

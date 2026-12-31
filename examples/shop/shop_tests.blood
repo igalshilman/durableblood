@@ -83,6 +83,17 @@ test "two want the last book" {
     }
 }
 
+test "after a recall everyone has the money back" {
+    provide { Test } {
+        durable.check(Shop.recall_handler, ["1", "2", "3"], durable.Start { cancellations: 1 }) { mut stories =>
+            stories.expect_always("each is refunded, also when somebody cancels") { end =>
+                end.outcome == .Returned(durable.Nothing {}) && ["1", "2", "3"].all({ id => end.performed(refund_action).contains(id) })
+            }
+            stories.expect_sometimes("a crash, and all are refunded again") { end => end.performed(refund_action).len() == 6 }
+        }
+    }
+}
+
 test "what is sold out costs nothing" {
     provide { Test } {
         let stories = durable.explore(Shop.checkout_handler, book("1", 1_500), durable.Start { cancellations: 1 })
@@ -107,7 +118,7 @@ test "the stock counts right" {
 
 test "the real shop has all the actions" {
     let stories: durable.Stories<str> = provide { Test } { durable.explore(Shop.checkout_handler, book("1", LARGE), one_book()) }
-    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Shop.Actions } {
+    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Shop.Actions } {
         http.ClientStubCtrl.on_post("/charges", 200, "\"payment\"")
         http.ClientStubCtrl.on_post("/refunds", 200, "null")
         stories.expect_performed_by_actions()
@@ -120,7 +131,7 @@ test "the real shop has all the actions" {
 
 test "the real shop refuses who doesn't pay, and asks again when the bank is down" {
     for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Shop.Actions } {
+        provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Shop.Actions } {
             http.ClientStubCtrl.on_post("/charges", status, "")
             let refused = try charge_action.perform(book("1", 5))
             assert if is_final { refused is .Err(.ForGood(_)) } else { refused is .Err(.Retry(_)) }

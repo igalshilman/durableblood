@@ -10,19 +10,20 @@ namespace tutorial.real;
 @derive(durable.Value)
 pub struct Charge { pub id: str, pub item: str, pub cents: u64 }
 
-/// Addresses come from the environment.
-priv fn bank() -> str needs { std.sys.Env } { std.sys.Env.var("BANK") ?? "http://localhost:9090" }
+/// Addresses come from the environment: `main.blood` puts all of it into `durable.Settings`, and a test can put there what it likes. An
+/// action can't read `std.sys.Env` by itself, because several actions run at the same time.
+priv fn bank() -> str needs { durable.Settings } { durable.Settings.get("BANK") ?? "http://localhost:9090" }
 
 /// Returns the number of the payment.
 @derive(durable.Act)
-pub fn charge_card(charge: Charge, once: str) -> str needs { http.Client, std.sys.Env } fails { durable.Trouble } {
+pub fn charge_card(charge: Charge, once: str) -> str needs { http.Client, durable.Settings } fails { durable.Trouble } {
     durable.post<Charge, str>("${bank()}/charges", charge, once)?
 }
 
 /// An `ActForever` is tried again whatever the bank says, even after a 404. So the bank has to accept a refund for something it never
 /// charged. If yours doesn't, catch that error here and return.
 @derive(durable.ActForever)
-pub fn refund_card(id: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } {
+pub fn refund_card(id: str, once: str) needs { http.Client, durable.Settings } fails { durable.Trouble } {
     let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", id, once)?
 }
 
@@ -55,13 +56,13 @@ test "a customer pays, or gets the money back" {
         stories
     }
     // Then a check that every action in those stories is in `Checkout.Actions`.
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
         stories.expect_performed_by_actions()
     }
 }
 
 test "the bank gets the right requests" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
         // What the bank answers.
         http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
         http.ClientStubCtrl.on_post("/refunds", 204, "")
@@ -84,7 +85,7 @@ test "the bank gets the right requests" {
 
 test "a refused charge is final, and a bank that is down is asked again" {
     for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Checkout.Actions } {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Checkout.Actions } {
             http.ClientStubCtrl.on_post("/charges", status, "")
             let answer = try charge_card_action.perform(book())
             assert if is_final { answer is .Err(.ForGood(_)) } else { answer is .Err(.Retry(_)) }

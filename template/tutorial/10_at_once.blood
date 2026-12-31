@@ -6,8 +6,9 @@
 /// `call` waits for a result. `start` doesn't wait: it returns a **future** that you can wait for later. `durable.first` takes several
 /// futures and tells you which one completed first. The `future` of an awakeable works there too.
 ///
-/// Actions also have `start`, but one handler performs its actions one after the other. To really do two things at the same time,
-/// put each in a handler of its own and `start` that, as `Company.offer` shows.
+/// Actions also have `start`, and those that are started together run at the same time. But the handler goes on only when all of them came
+/// back, so the slowest one decides. To take the first answer, put each action in a handler of its own and `start` that, as
+/// `Company.offer` shows.
 ///
 /// The test covers **every order in which the answers can come**, with time passing while they are on their way.
 namespace tutorial.at_once;

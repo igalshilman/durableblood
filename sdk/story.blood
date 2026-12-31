@@ -24,6 +24,9 @@ priv struct Entry {
     priv was_heard: bool = false,
 }
 
+/// An action without a result, that is performed at the same time as others. One with a limit is alone.
+fn has_company(entry: Entry) -> bool { entry.command is .Run { retry, .. } && !(retry is .AtMost(_)) && entry.result.is_none() }
+
 /// An invocation: who is called, and how far it is.
 struct Call {
     /// Of a call by a handler, `<id of the caller>/<slot>`: the same whatever happened before it.
@@ -94,6 +97,7 @@ priv struct Told {
     priv faults: u32 = 0,
 }
 
+@derive(Eq)
 priv struct Performed { priv action: str, priv input: str }
 /// `slot`: of the call that waits, or `NO_RESULT` for a call that is yet to come.
 @derive(Eq)

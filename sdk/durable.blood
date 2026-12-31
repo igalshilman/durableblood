@@ -59,7 +59,8 @@ pub fn Action.run<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out
     action.start(input)?.wait()?
 }
 
-/// Starts an action without waiting for it, to do several at once. It has to be waited for.
+/// Starts an action without waiting for it. It has to be waited for: then all that were started run at the same time, and the
+/// handler goes on when they came back.
 pub fn Action.start<In: std.Json, Out: std.Json + std.Draw>(action: Action<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
     let issued: Issued = Journal.issue(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: "" })?
     Journal.may_give(issued.slot, { => json_examples<Out>() })

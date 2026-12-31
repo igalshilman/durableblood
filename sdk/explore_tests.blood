@@ -177,6 +177,8 @@ test "who waits for the first of two actions doesn't know about the second" {
         let stories: Stories<u64> = stories_of("two at once, for the first", NOTHING_GOES_WRONG)
         stories.expect_sometimes("both are done") { end => end.performed(CHARGE) == [1, 2] && end.outcome == .Returned(0) }
         stories.expect_sometimes("the attempt ends in between") { end => end.performed(CHARGE) == [1] && end.outcome == .Returned(0) }
+        // As when the first one can't reach the bank yet.
+        stories.expect_sometimes("the second one is there first") { end => end.performed(CHARGE) == [2] && end.outcome == .Returned(1) }
     }
 }
 

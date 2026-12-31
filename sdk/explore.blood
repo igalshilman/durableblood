@@ -458,18 +458,19 @@ fn Story.end_timer(mut story: Story, timer: Timer) {
     } else { story.settle(at, timer.slot.raw.to_u64(), .Ok(.None), "world: it is ${story.now} ms, ${story.calls[at].entries[timer.slot.raw.to_u64()].command} is over") }
 }
 
-/// The story with each of the results that can come next, to a handler that waits for `slots`. An action isn't
-/// performed before it is waited for.
+/// The story with each of the results that can come next, to a handler that waits for `slots`. No action is performed
+/// before the handler waits for one. Then all that were started are, at the same time: see `Session.perform`.
 fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let ran: Call = story.calls[at].clone()
-    // The SDK performs all actions that are waited for, one after the other. Restate stores their
-    // results one after the other, and the handler may go on after the first.
+    // Restate stores their results one after the other, and the handler may go on after the first.
+    let waits_for_all: bool = slots.any { slot => has_company(ran.entries[slot.raw.to_u64()]) }
     let to_perform: Vec<u64> = []
     let under_way: Vec<u64> = []
     for i in 0..ran.entries.len() {
         let entry: Entry = ran.entries[i].clone()
         if entry.under_way.is_some() { under_way.push(i); continue }
         if entry.result.is_some() { continue }
+        if waits_for_all && has_company(entry) { to_perform.push(i); continue }
         let is_early: bool = !slots.contains(Slot { raw: i.to_u32() })
         if is_early && story.spent.early >= bounds.early { continue }
         let come: Vec<Story> = []
@@ -513,13 +514,35 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
             next.push(later)
         }
     }
-    if !to_perform.is_empty() { story.try_action(at, to_perform[0], to_perform.len() == 1 && under_way.is_empty(), bounds, mut next)? }
-    if !under_way.is_empty() {
+    // They are performed in the order they were started, but any that the handler waits for may be ahead of the others. Another
+    // one is there early.
+    for i in to_perform {
+        let ahead: Story = story.clone()
+        if i != to_perform[0] {
+            if !under_way.is_empty() { break }
+            if !slots.contains(Slot { raw: i.to_u32() }) {
+                if story.spent.early >= bounds.early { continue }
+                ahead.spent.early += 1
+            }
+        }
+        ahead.try_action(at, i, to_perform.len() == 1, under_way.is_empty(), bounds, mut next)?
+    }
+    if under_way.is_empty() { return }
+    // Either a result is stored before the next one is performed, or none before all are. What is between would only make more stories.
+    if to_perform.is_empty() || under_way.len() == 1 {
         let later: Story = story.clone()
         let i: u64 = under_way[0]
         let result = std.mem.take(mut later.calls[at].entries[i].under_way)
         if result is .Some(came) { later.settle(at, i, came.clone(), "world: the result of ${ran.entries[i].command} is stored") }
         next.push(later)
+    }
+    let worked: Vec<str> = [ran.entries[i].command.as_step() ?? "" for i in under_way if ran.entries[i].under_way is .Some(.Ok(_))]
+    if to_perform.is_empty() && !worked.is_empty() && ran.target.kind != .Actor && story.spent.lost_answers < bounds.lost_answers {
+        let lost: Story = story.clone()
+        lost.spent.lost_answers += 1
+        for i in under_way { lost.calls[at].entries[i].under_way = .None }
+        lost.tell("world: the service crashes before ${std.text.join(worked, " and ")} ${if worked.len() == 1 { "is" } else { "are" }} journaled, so what isn't runs again")
+        next.push(lost)
     }
 }
 
@@ -542,11 +565,13 @@ fn Story.settle(mut story: Story, at: u64, i: u64, move result: Result<Option<st
     story.tell_of(at, told, event)
 }
 
-/// Tries an action. `is_alone`: none is waited for beside it, and its result is stored at once.
-fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
+/// Tries an action. `is_last` of those to perform, and `is_first`: the result of none is under way. If it is both, its own
+/// is stored at once.
+priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first: bool, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let entry: Entry = story.calls[at].entries[i].clone()
     let .Run { action, input, retry, once } = entry.command.clone() else { return }
     let is_actor: bool = story.calls[at].target.kind == .Actor
+    let is_alone: bool = is_last && is_first
     // That it failed doesn't say that it did nothing: it may have worked before, and crashed before that was journaled.
     if retry != .Forever && story.spent.failures < bounds.failures {
         let failed: Story = story.clone()
@@ -584,7 +609,7 @@ fn Story.try_action(story: Story, at: u64, i: u64, is_alone: bool, bounds: Bound
                     lost.crash(at)
                     next.push(lost)
                 }
-                if !is_actor && done.spent.lost_answers < bounds.lost_answers {
+                if !is_actor && is_first && done.spent.lost_answers < bounds.lost_answers {
                     let lost: Story = done.clone()
                     lost.spent.lost_answers += 1
                     lost.tell("world: $action works, then the service crashes before the result is journaled, so it runs again")

@@ -210,6 +210,22 @@ test "the first awaited run is executed, and no other" {
     assert inbox.next_step(last_two, false)? is .Wait { for_run: true, .. }
 }
 
+test "a run is open until its result is proposed, and not if it was there before" {
+    let inbox = Inbox.new(VmOptions {})
+    inbox.results.deliver(.Completion(3), .Success([3]))
+    let handles: Vec<NotificationHandle> = []
+    for id in 1..4 {
+        handles.push(inbox.results.new_handle(.Completion(id.to_u32())))
+        let _ = inbox.add_run(id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
+    }
+    let timer: NotificationHandle = inbox.results.new_handle(.Completion(4))
+    // Also one that `next_step` never gave. And nobody looked for the last one yet.
+    assert handles.map({ handle => inbox.is_open_run(handle) }) == [true, true, false]
+    assert !inbox.is_ready(handles[2]) && !inbox.is_open_run(timer)
+    let _ = inbox.propose(handles[0], .Success([1]), EntryRetryInfo {}, .Infinite)?
+    assert handles.map({ handle => inbox.is_open_run(handle) }) == [false, true, false]
+}
+
 // --- What there is to do meanwhile
 
 test "what to do with nothing to take, in every situation" {

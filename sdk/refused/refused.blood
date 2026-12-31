@@ -17,6 +17,9 @@ pub fn two_values(from: str, to: str, once: str) {} //! it takes one value: make
 @derive(durable.Act)
 pub fn fails_otherwise(once: str) fails { durable.Stop } { fail .Interrupted } //! it says `fails { durable.Trouble }`, and nothing else
 
+@derive(durable.Act)
+pub fn reads_the_environment(once: str) -> str needs { std.sys.Env } { std.sys.Env.var("KEY") ?? once } //! it reads the environment by `durable.Settings.get(..)`
+
 @derive(durable.Service)
 pub fn no_service() needs { durable.Journal } {} //! its name has the service: `fn Shop.no_service(..)`
 

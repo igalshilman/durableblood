@@ -55,7 +55,7 @@ priv fn all_asked() -> Vec<Knock> needs { std.sys.Clock } {
 }
 
 test "with a key, over HTTP/1.1" {
-    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
         for asked in all_asked() {
             let request: http.TestReq = http.TestReq.new(if asked.path.starts_with("/invoke") { .Post } else { .Get }, asked.path).header(restate.SCHEME_HEADER, asked.signature.scheme).header(restate.TOKEN_HEADER, asked.signature.token)
             let answer: http.TestRes = provide { Endpoint(keys_of(.Some(KEY))?) } { http.call_req(request) }
@@ -65,7 +65,7 @@ test "with a key, over HTTP/1.1" {
 }
 
 test "with a key, over HTTP/2" {
-    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
         for asked in all_asked() {
             let (opened, head): (Exchange, Reply) = admit(keys_of(.Some(KEY))?, Request { path: asked.path.clone() }, asked.signature)
             let exchange: Exchange = opened
@@ -78,7 +78,7 @@ test "with a key, over HTTP/2" {
 }
 
 test "without a key, anybody may ask" {
-    provide { Output, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Idle, Journal.Live, Actor.Live, Guarded.Handlers } {
         for asked in all_asked() { assert refusal([], asked.path, asked.signature) is .None }
     }
 }

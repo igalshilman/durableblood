@@ -32,7 +32,7 @@ test "a customer has either paid or been refunded" {
 // The actions in main.blood are tested one by one. The stub answers in place of the bank.
 
 test "the bank gets the right requests" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Actions } {
         http.ClientStubCtrl.on_post("/charges", 200, "\"payment-7\"")
         http.ClientStubCtrl.on_post("/refunds", 204, "")
         assert (try charge_action.perform(an_order(), "key-1")) == .Ok("payment-7")
@@ -47,7 +47,7 @@ test "the bank gets the right requests" {
 test "a refused charge is final, and a busy bank is asked again" {
     // 402 means that the customer can't pay, and 503 that the bank is busy.
     for (status, is_final) in [(402u16, true), (503, false)] {
-        provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.SystemEnv, Actions } {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()), durable.Settings.Of([]), Actions } {
             http.ClientStubCtrl.on_post("/charges", status, "")
             let answer = try charge_action.perform(an_order())
             assert if is_final { answer is .Err(.ForGood(_)) } else { answer is .Err(.Retry(_)) }

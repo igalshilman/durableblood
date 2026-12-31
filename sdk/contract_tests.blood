@@ -5,7 +5,7 @@ namespace durable;
 priv struct Load { priv to: str, priv grams: u64 }
 
 /// What was done to the world.
-priv service Yard { fn note(what: str); fn told() -> Vec<str>; }
+priv shareable service Yard { fn note(what: str); fn told() -> Vec<str>; }
 
 @derive(Act)
 priv fn Yard.weigh(load: Load, @durable.Act(at_most: 2) once: str) -> u64 needs { Yard } fails { Trouble } {

@@ -19,6 +19,7 @@ priv struct Session {
     priv forgotten: Vec<Slot> = [],
 }
 
+@derive(Eq)
 priv enum ToPerform {
     Action { name: str, input: str, retry: Retry }
     ReadTime
@@ -30,7 +31,7 @@ priv service Connection {
     fn close() -> Option<Session>;
 }
 
-pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.sys.Clock } {
+pub layer Journal.Live: Journal, Connection needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } {
     let session: std.sync.Shared<Mutex<Option<Session>>> = std.sync.Shared.new_mutex<Option<Session>>(no_session())
     fn open(move opened: Session) { std.sync.Shared.with_mutex<Option<Session>, ()>(session, { mut at: Option<Session> => at = .Some(opened.clone()) }) }
     fn close() -> Option<Session> { std.sync.Shared.with_mutex<Option<Session>, Option<Session>>(session, { mut at: Option<Session> => std.mem.take(mut at) }) }
@@ -147,7 +148,7 @@ priv fn Session.start_run(mut s: Session, name: str, move what: ToPerform) -> Is
     Issued { slot }
 }
 
-priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { Actions, restate.Wire, std.sys.Clock } fails { Stop } {
+priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
     let any: restate.UnresolvedFuture = restate.UnresolvedFuture.first_completed(slots.map { slot => .Single(restate.NotificationHandle { raw: slot.raw }) })
     s.forgotten = s.forgotten.filter { slot => !slots.contains(slot) }
     let is_steady: bool = slots.all { slot => s.steady.contains(slot) }
@@ -169,31 +170,65 @@ priv fn Session.first(mut s: Session, slots: Vec<Slot>) -> u64 needs { Actions, 
     }
 }
 
-/// Performs an action, and proposes its result to the runtime.
-priv fn Session.perform(mut s: Session, slot: Slot) needs { Actions, restate.Wire, std.sys.Clock } fails { restate.Error } {
-    let handle = restate.NotificationHandle { raw: slot.raw }
-    let .Some(what) = s.to_perform.remove(slot) else { return }
-    let .Action { name, input, retry } = what else {
-        return s.vm.propose_run_completion(handle, .Success(std.bytes.of_str("${now_ms()}")))?
+/// Performs what was started: the action that Restate waits for, and at the same time all others that were started and
+/// have no result yet. Then it proposes the results.
+priv fn Session.perform(mut s: Session, asked: Slot) needs { Actions, restate.Wire, std.sys.Clock, std.tasks.Tasks } fails { restate.Error } {
+    if s.to_perform.get_cloned(asked) is .Some(.ReadTime) {
+        let _ = s.to_perform.remove(asked)
+        return s.vm.propose_run_completion(restate.NotificationHandle { raw: asked.raw }, .Success(std.bytes.of_str("${now_ms()}")))?
     }
+    let tries: Vec<Try> = s.together_with(asked)
+    let results: Vec<restate.RunExitResult> = std.tasks.run_workers<restate.RunExitResult>(tries.len()) { i => tries[i].result() }
+    // The first that is to be tried again ends the attempt, so what worked has to be known before.
+    for is_retried in [false, true] {
+        for i in 0..tries.len() {
+            let fails: bool = results[i] is .RetryableFailure { .. }
+            if fails != is_retried { continue }
+            s.vm.propose_run_completion(restate.NotificationHandle { raw: tries[i].slot.raw }, results[i].clone(), tries[i].policy())?
+        }
+    }
+}
+
+/// One try of an action.
+priv struct Try { priv slot: Slot, priv name: str, priv input: str, priv retry: Retry, priv once: str }
+
+/// All that can be tried at the same time as `asked`, by their slots. One with a limit is alone: Restate counts
+/// the failed attempts since the last result, so a result of another one would have it start again.
+priv fn Session.together_with(mut s: Session, asked: Slot) -> Vec<Try> {
+    let tries: Vec<Try> = []
+    for (slot, what) in s.to_perform.entries_cloned() {
+        let .Action { name, input, retry } = what else { continue }
+        if slot != asked && (retry is .AtMost(_) || s.to_perform.get_cloned(asked) is .Some(.Action { retry: .AtMost(_), .. })) { continue }
+        // Its result may be in the journal already, and the handler not have come to it.
+        if !s.vm.is_open_run(restate.NotificationHandle { raw: slot.raw }) { continue }
+        tries.push(Try { slot, name: name.clone(), input: input.clone(), retry, once: "${s.invocation.id}/${slot.raw}" })
+    }
+    for one in tries { let _ = s.to_perform.remove(one.slot) }
+    tries
+}
+
+priv fn Try.result(one: Try) -> restate.RunExitResult needs { Actions, std.sys.Clock } {
     let started: u64 = std.sys.Clock.now()
-    let call = Performing { name: name.clone(), input: input.clone(), once: "${s.invocation.id}/${slot.raw}" }
+    let call = Performing { name: one.name.clone(), input: one.input.clone(), once: one.once.clone() }
     let tried = try Actions.perform(mut call)
-    let result: restate.RunExitResult = match tried {
-        .Err(.ForGood(failure)) => if retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
+    match tried {
+        .Err(.ForGood(failure)) => if one.retry == .Forever { failed_once(started, "$failure") } else { .TerminalFailure(failure_to_core(failure)) },
         .Err(.Retry(why)) => failed_once(started, why),
         .Ok(_) => match call.output {
             .Some(.Ok(output)) => .Success(std.bytes.of_str(output)),
             .Some(.Err(failure)) => .TerminalFailure(failure_to_core(failure)),
-            .None => failed_once(started, "nobody performs $name: the actions here lack $name.Acts"),
+            .None => failed_once(started, "nobody performs ${one.name}: the actions here lack ${one.name}.Acts"),
         },
     }
-    s.vm.propose_run_completion(handle, result, match retry {
+}
+
+priv fn Try.policy(one: Try) -> restate.RetryPolicy {
+    match one.retry {
         .AtMost(most) => .Exponential {
             initial_interval: restate.Duration.from_millis(100), factor: 2.0, max_interval: .Some(restate.Duration.from_millis(10_000)), max_attempts: .Some(most),
         },
         .UntilRefused | .Forever => .Infinite,
-    })?
+    }
 }
 
 priv fn failed_once(started: u64, why: str) -> restate.RunExitResult needs { std.sys.Clock } {

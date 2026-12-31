@@ -2,19 +2,19 @@
 namespace shop;
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+    provide { http.DnsLookup, http.ClientFetch(durable.ANY_SERVER), durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
 }
 
 /// The bank does what it is asked once for each key `once`, and says 402 when somebody can't pay.
-priv fn bank() -> str needs { std.sys.Env } { std.sys.Env.var("BANK") ?? "http://localhost:9090" }
+priv fn bank() -> str needs { durable.Settings } { durable.Settings.get("BANK") ?? "http://localhost:9090" }
 
 /// The id of the payment.
 @derive(durable.Act)
-pub fn charge(order: Order, once: str) -> str needs { http.Client, std.sys.Env } fails { durable.Trouble } { durable.post<Order, str>("${bank()}/charges", order, once)? }
+pub fn charge(order: Order, once: str) -> str needs { http.Client, durable.Settings } fails { durable.Trouble } { durable.post<Order, str>("${bank()}/charges", order, once)? }
 
 /// Pays back whatever was paid for the order with the id.
 @derive(durable.ActForever)
-pub fn refund(order: str, once: str) needs { http.Client, std.sys.Env } fails { durable.Trouble } { let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", order, once)? }
+pub fn refund(order: str, once: str) needs { http.Client, durable.Settings } fails { durable.Trouble } { let _ = durable.post<str, durable.Nothing>("${bank()}/refunds", order, once)? }
 
 /// Asks a person to approve the order.
 @derive(durable.Act)

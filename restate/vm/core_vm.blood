@@ -367,6 +367,9 @@ pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fai
     RunHandle { replayed: vm.inbox.add_run(result.id, vm.journal.last_command()), handle: result.handle }
 }
 
+/// Whether the run still takes a result. While `do_await` has one run executed, the SDK may execute such others beside it.
+pub fn CoreVm.is_open_run(vm: CoreVm, handle: NotificationHandle) -> bool { handler_runs(vm) && vm.inbox.is_open_run(handle) }
+
 /// Proposes how the closure of a run ended. A retryable failure ends the attempt, until the policy
 /// gives up. Out of processing there is no run to end, and nothing happens.
 pub fn CoreVm.propose_run_completion(mut vm: CoreVm, handle: NotificationHandle, move result: RunExitResult, policy: RetryPolicy = .Infinite) needs { Wire } fails { Error } {

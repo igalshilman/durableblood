@@ -38,7 +38,7 @@ def start_example(name, key=None, port=None):
 
 class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
-    whoever has order `lost` gets lost once it is done, and an order for something slow takes a second."""
+    whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund."""
     asked, done, lock = collections.Counter(), {}, threading.Lock()
 
     def do_POST(self):
@@ -50,7 +50,7 @@ class Bank(http.server.BaseHTTPRequestHandler):
             is_lost = key not in self.done and self.path == "/charges" and what["id"] == "lost"
             self.done.setdefault(key, (self.path, what))
         if is_lost: return self.close_connection
-        if self.path == "/charges" and what.get("item") == "slow": time.sleep(1)
+        if what.get("item") == "slow" if self.path == "/charges" else what.startswith("slow"): time.sleep(1)
         self.answer(200, f"payment-{what['id']}" if self.path == "/charges" else None)
 
     def answer(self, status, says):
@@ -141,6 +141,11 @@ def shop(process):
     expect("all workers crash, and the order goes through", outcome(invocation), (200, "payment-s8"))
     expect("with others", (len(workers), len(workers_of(process)), set(workers) & set(workers_of(process))), (16, 16, set()))
     expect("and it is paid once", charged("s8"), [1500])
+
+    ids = [f"slow{n}" for n in range(10)]
+    began = time.time()
+    expect("one handler makes ten slow refunds, all at the same time", (call("Shop/recall", ids)[0], time.time() - began < 5), (200, True))
+    expect("each of them once", [refunded(id) for id in ids], [[id] for id in ids])
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")

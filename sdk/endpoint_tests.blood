@@ -47,7 +47,7 @@ priv fn invoke_with(path: str, input: str) -> str needs { Handlers, Connection, 
 }
 
 test "the manifest is what is served" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
         let response: Response = respond(Request { path: "/discover" })
         assert response.status == 200 && response.content_type == "application/vnd.restate.endpointmanifest.v1+json"
         let told: str = std.text.from_utf8_lossy(response.body.view_of())
@@ -61,7 +61,7 @@ test "the manifest is what is served" {
 }
 
 test "what isn't there, and what can't be read" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
         for path in ["/", "/invoke/Echo", "/invoke/Echo/shout", "/invoke/Dice/say", "/discover/more"] { assert respond(Request { path: path.clone() }).status == 404 }
         assert respond(Request { path: "/health" }).status == 200
         assert respond(Request { path: "/invoke/Echo/say", content_type: "application/vnd.restate.invocation.v5" }).status == 415
@@ -73,7 +73,7 @@ test "what isn't there, and what can't be read" {
 }
 
 test "every attempt draws the same numbers" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
         let drawn: str = invoke_with("/invoke/Dice/draw", "")
         assert drawn == invoke_with("/invoke/Dice/draw", "")
         let tail: Vec<str> = drawn.split("[")
@@ -85,7 +85,7 @@ test "every attempt draws the same numbers" {
 
 /// Restate would try forever: it can't store the completion.
 test "only an id completes an awakeable" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Notes.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Notes.Handlers } {
         let bytes: str = "0123456789012345678901234567"
         for (id, is_one) in [
             ("sign_1${std.enc.base64_str(std.bytes.of_str(bytes).view_of(), .UrlNoPad)}", true),
@@ -99,7 +99,7 @@ test "only an id completes an awakeable" {
 }
 
 test "an action has a key of its own, and has to be waited for" {
-    provide { Output, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
+    provide { Output, std.tasks.PoolTasks, std.sys.Clock.Test, Echo.Actions, Journal.Live, Echo.Handlers } {
         let first: str = invoke_with("/invoke/Echo/pay", "")
         assert first.contains("\"inv_1/") && first == invoke_with("/invoke/Echo/pay", "")
         assert invoke_with("/invoke/Echo/forget", "").contains("never waited for it")

@@ -1,0 +1,17 @@
+namespace durable;
+
+test "a setting is there by its name, or isn't" {
+    provide { Settings.Of([("BANK", "http://bank"), ("EMPTY", "")]) } {
+        assert Settings.get("BANK") == .Some("http://bank")
+        assert Settings.get("EMPTY") == .Some("")
+        assert Settings.get("bank").is_none()
+    }
+}
+
+test "the environment is all of it" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("A", "1")
+        std.sys.Env.TestControl.set("B", "x=y")
+        assert durable.environment() == [("A", "1"), ("B", "x=y")]
+    }
+}

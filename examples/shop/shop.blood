@@ -32,6 +32,14 @@ pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { dura
     }
 }
 
+/// An item is called back: whoever paid for one of these orders gets the money back. The refunds go on at the same time.
+@derive(durable.Service)
+pub fn Shop.recall(orders: Vec<str>) needs { durable.Journal } fails { durable.Stop } {
+    let refunds: Vec<durable.Future<durable.Nothing>> = []
+    for id in orders { refunds.push(refund.start(id)?) }
+    for going_on in move refunds { let _ = going_on.wait()? }
+}
+
 /// No answer in a day is a no.
 priv fn is_approved(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
     let ticket: durable.Ticket<bool> = APPROVAL.create()?
@@ -58,4 +66,4 @@ pub fn Stock.add(more: u64) -> u64 needs { durable.Journal } fails { durable.Sto
 @derive(durable.Shared)
 pub fn Stock.left() -> u64 needs { durable.Journal } fails { durable.Stop } { COUNT.get()? ?? 0 }
 
-pub bundle Shop.Handlers = { durable.Nobody.Serves, Shop.checkout.Serves, Stock.reserve.Serves, Stock.add.Serves, Stock.left.Serves }
+pub bundle Shop.Handlers = { durable.Nobody.Serves, Shop.checkout.Serves, Shop.recall.Serves, Stock.reserve.Serves, Stock.add.Serves, Stock.left.Serves }

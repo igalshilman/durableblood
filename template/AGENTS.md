@@ -70,7 +70,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
-- **Actions of one handler are performed one after the other**, also with `start`. What should go on at the same time goes in
+- **Actions that are started together run at the same time**, up to 64: `start` each, then `wait` for each. The handler goes on when
+  all of them came back. So a deadline can't cut off a slow action, and of two actions the faster one doesn't win: for that put each in
   a handler of its own, and `start` the call.
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Serve each version at its own address and register that:
@@ -142,7 +143,9 @@ traffic, put something with TLS in front of the service.
 The service handles 16 requests at once, each in a process of its own, and starts another process when one crashes. `durable.serve(9080, 64)`
 makes it 64. So don't keep anything in memory between requests: the next one may run in another process. State belongs in an object.
 
-Addresses and keys come from the environment, by `std.sys.Env.var("BANK")` in an action. Never write a key in a file here.
+Addresses and keys come from the environment, by `durable.Settings.get("BANK")` in an action with `needs { durable.Settings }`. Never write
+a key in a file here. In a test, `durable.Settings.Of([("BANK", "http://bank")])` says what is set. `std.sys.Env` is refused in actions, as it
+can't be used by several at the same time.
 
 # Reference
 

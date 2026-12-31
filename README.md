@@ -136,7 +136,8 @@ that old code started. Restate avoids that by finishing a run on the version it 
 **Don't use this in production.** Blood is a pre-alpha language that changes without notice, and its cryptography is unaudited.
 
 A service handles 16 requests at once, each in a process of its own, so a slow action or a crash affects no other request.
-`durable.serve(9080, 64)` makes it 64. Actors are the exception: a service that has them runs in one process and performs one action at a time.
+`durable.serve(9080, 64)` makes it 64. The actions that a handler starts together run at the same time too. Actors are the exception:
+a service that has them runs in one process and performs one action at a time.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
 it checks the signature of every request, and refuses anyone else. [The guide](template/AGENTS.md#running-it) says how to get the key.

@@ -72,6 +72,11 @@ pub fn Inbox.is_ready(inbox: Inbox, handle: NotificationHandle) -> bool {
     inbox.results.is_ready(handle) && (handle == CANCEL_HANDLE || !inbox.is_cancelled())
 }
 
+/// Whether the handle is of a run that may be executed: see `Runs.is_open`.
+pub fn Inbox.is_open_run(inbox: Inbox, handle: NotificationHandle) -> bool {
+    inbox.results.completion_of(handle) is .Some(id) && inbox.runs.is_open(id)
+}
+
 priv fn Inbox.is_cancelled(inbox: Inbox) -> bool { inbox.callees.interrupt() && inbox.results.is_ready(CANCEL_HANDLE) }
 
 /// Takes the result of the handle, once; `.None` while there is none.

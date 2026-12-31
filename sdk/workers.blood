@@ -31,7 +31,7 @@ fn inherited_port() -> Option<i32> needs { std.sys.Env } {
 fn oversee(port: std.os.Fd, workers: u64) needs { Ports, std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let raw: i32 = port.borrow().raw_fd()
     hand_on(raw, true)?
-    let env: Vec<str> = [entry.clone() for entry in environment() if !entry.starts_with("$WORKER=")]
+    let env: Vec<str> = ["$name=$value" for (name, value) in durable.environment() if name != WORKER]
     env.push("$WORKER=$raw")
     let command = std.sys.Command { env: .Some(env), ..std.sys.command(std.sys.Process.self_path()?) }
     let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Int])?
@@ -56,10 +56,6 @@ fn hand_on(port: i32, does: bool) needs { Ports } fails { std.sys.IoError } {
 }
 
 fn forget(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } { let _closed = try signals.close() }
-
-priv fn environment() -> Vec<str> needs { std.sys.Env } {
-    std.sys.Env.vars_bytes().map { one => "${std.text.from_utf8_lossy(one.key.view_of())}=${std.text.from_utf8_lossy(one.value.view_of())}" }
-}
 
 /// Its input stays open for as long as this process is there: see `until_alone`.
 priv fn hire(command: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
