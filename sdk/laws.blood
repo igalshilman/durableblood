@@ -151,6 +151,12 @@ pub fn Ending.state<Out, T: std.Json>(ending: Ending<Out>, kept: Kept<T>) -> Opt
     match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
 }
 
+/// The names of all that the actor keeps for the key, as it has them: for who writes a library, and wants to leave nothing behind.
+pub fn Ending.names<Out>(ending: Ending<Out>, actor: str, key: str) -> Vec<str> {
+    let object: str = "$actor/$key "
+    [name[object.len..].clone() for name in ending.story.state.keys_cloned() if name.starts_with(object)]
+}
+
 /// What a promise of a workflow was resolved with: `end.promise(VERIFIED.of("ann"))`.
 pub fn Ending.promise<Out, T: std.Json>(ending: Ending<Out>, promised: Promised<T>) -> Option<T> {
     let .Some(.Ok(text)) = ending.story.promises.get_cloned(promised.at) else { return .None }

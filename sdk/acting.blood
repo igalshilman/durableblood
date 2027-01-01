@@ -13,6 +13,8 @@ struct Acting {
     priv written: u64 = 0,
     /// What Restate has yet to answer.
     priv waits: Vec<Awaits> = [],
+    /// What it read or wrote of what may change. What is cleared is known to be nothing: a read that began before may still have an answer.
+    priv known: std.Map<str, Option<str>> = std.Map.new(),
     /// The actions that nobody began.
     priv to_begin: Vec<Try> = [],
     priv going_on: Vec<Try> = [],
@@ -32,12 +34,16 @@ priv struct Awaits {
     priv is_to_cancel: bool = false,
     /// Of keys: what they start with.
     priv prefix: str = "",
+    /// Of a value: what it is kept as.
+    priv key: str = "",
+    /// Of what never changes: what it is remembered by.
+    priv remembered_by: str = "",
     /// Of how often an action failed: the action.
     priv to_try: Option<Try> = .None,
 }
 
 /// Whether the handler knows more by that.
-fn Acting.take_note(mut s: Acting, mut a: Attempt, happened: Happened) -> bool needs { restate.Wire, std.sys.Clock } {
+fn Acting.take_note(mut s: Acting, mut a: Attempt, happened: Happened) -> bool needs { Memory, restate.Wire, std.sys.Clock } {
     match happened {
         .Heard(said, is_all) => s.hear(mut a, said.view_of(), is_all),
         .Performed(one, result) => s.came(mut a, one, result),
@@ -50,7 +56,7 @@ fn Acting.take_note(mut s: Acting, mut a: Attempt, happened: Happened) -> bool n
     }
 }
 
-priv fn Acting.hear(mut s: Acting, mut a: Attempt, said: [u8], is_all: bool) -> bool needs { restate.Wire, std.sys.Clock } {
+priv fn Acting.hear(mut s: Acting, mut a: Attempt, said: [u8], is_all: bool) -> bool needs { Memory, restate.Wire, std.sys.Clock } {
     s.vm.notify_input(said)
     let is_ready = try s.vm.is_ready_to_execute()
     let goes_on: bool = is_ready is .Ok(true) && if s.has_begun { s.more(mut a) } else { s.begin(mut a) }
@@ -70,7 +76,7 @@ priv fn Acting.begin(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire
 }
 
 /// The result of an action.
-priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.RunExitResult) -> bool needs { restate.Wire, std.sys.Clock } {
+priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.RunExitResult) -> bool needs { Memory, restate.Wire, std.sys.Clock } {
     let .Some(nth) = s.going_on.find_index({ other => other.slot == one.slot }) else { return false }
     let _ = s.going_on.try_remove(nth)
     if s.vm.state() == .Closed { return false }
@@ -89,7 +95,7 @@ priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.Run
 }
 
 /// Does what the handler did, and tells whether there is more for it to know.
-priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire, std.sys.Clock } {
+priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { Memory, restate.Wire, std.sys.Clock } {
     if s.vm.state() == .Closed { return false }
     for at in s.written..a.entries.len() {
         let written = try s.write(mut a, at)
@@ -131,7 +137,7 @@ priv fn Acting.start_tries(mut s: Acting, mut a: Attempt, slots: Vec<Slot>) need
     }
 }
 
-priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notification) {
+priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notification) needs { Memory } {
     if news.handle == restate.CANCEL_HANDLE { return a.settled.push(CANCEL) }
     let .Some(i) = s.waits.find_index({ waits => waits.result == news.handle || waits.callee == .Some(news.handle) }) else { return }
     let waits: Awaits = s.waits[i].clone()
@@ -145,6 +151,8 @@ priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notifi
         a.tries.push(Try { failed: (failed ?? 0).to_u32(), ..one.clone() })
         return
     }
+    if !waits.remembered_by.is_empty() && news.value is .Success(bytes) { Memory.remember(waits.remembered_by, std.text.from_utf8_lossy(bytes.view_of())) }
+    if !waits.key.is_empty() && !s.known.contains(waits.key) { s.known.insert(waits.key.clone(), if news.value is .Success(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }) }
     a.settle(waits.at, match news.value {
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
         .Failure(why) => .Err(failure_of(why)),
@@ -155,14 +163,26 @@ priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notifi
 
 // --- What the handler does
 
-priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { restate.Wire, std.sys.Clock } fails { restate.Error } {
+priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { Memory, restate.Wire, std.sys.Clock } fails { restate.Error } {
     let command: Command = a.entries[at].command.clone()
     if command is .Set { .. } | .Clear { .. } | .Send { .. } | .Commit && !s.vm.is_in_group() { s.vm.atomic_group_start()? }
     match command {
-        .Get { key, .. } => s.waits.push(Awaits { at, result: s.vm.state_get(.UserObject, key)? }),
+        .Get { key, .. } if is_fixed(key) => {
+            let remembered_by: str = a.remembered(key)
+            if Memory.recall(remembered_by) is .Some(value) { a.settle(at, .Ok(.Some(value))) } else { s.waits.push(Awaits { at, result: s.vm.state_get(scope_of(key), key)?, remembered_by }) }
+        },
+        .Get { key, .. } => {
+            // Nobody else writes while it runs. Beside a view somebody may.
+            let known: Option<Option<str>> = if a.kind == .Actor { try s.known.get(key) } else { .None }
+            if known is .Some(value) { a.settle(at, .Ok(value.clone())) } else { s.waits.push(Awaits { at, result: s.vm.state_get(scope_of(key), key)?, key: key.clone() }) }
+        },
         .Keys { prefix, .. } => s.waits.push(Awaits { at, result: s.vm.state_get_keys(.UserObject)?, prefix: prefix.clone() }),
-        .Set { key, value, .. } => { let _ = s.vm.state_set(.UserObject, key, std.bytes.of_str(value))? },
-        .Clear { key, .. } => { let _ = s.vm.state_clear(.UserObject, key)? },
+        .Set { key, value, .. } => {
+            let _ = s.vm.state_set(scope_of(key), key, std.bytes.of_str(value))?
+            // Also before it is committed: if it never is, nobody knows its name.
+            if is_fixed(key) { Memory.remember(a.remembered(key), value) } else { s.known.insert(key.clone(), .Some(value.clone())) }
+        },
+        .Clear { key, .. } => { let _ = s.vm.state_clear(scope_of(key), key)?; s.known.insert(key.clone(), .None) },
         .Send { target, input, delay_ms } => { let _ = s.vm.send(to_core(target), std.bytes.of_str(input), later(delay_ms))? },
         .Commit => if s.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { s.waits.push(Awaits { at, result }) } else { a.settle(at, .Ok(.None)) },
         .Call { target, input, once } => {
@@ -172,12 +192,18 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { restate.Wir
             s.waits.push(Awaits { at, result: made.result, callee: .Some(made.invocation_id) })
         },
         .Now => a.settle(at, .Ok(.Some("${now_ms()}"))),
+        .Unique => a.settle(at, .Ok(.Some(std.json.encode(Memory.unique())))),
         .IsCancelled => a.settle(at, .Ok(.Some("${a.settled.contains(CANCEL)}"))),
         .Run { action, input, retry, once } => s.to_begin.push(Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once), is_of_actor: true }),
         // They need a journal, and so don't compile in an actor.
         .Sleep { .. } | .Awakeable { .. } | .Complete { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .CompletePromise { .. } => return,
     }
 }
+
+priv fn Attempt.remembered(a: Attempt, key: str) -> str { "${a.target.service}/${a.invocation.key}/$key" }
+
+/// What a library keeps in parts is for nobody to look at. Restate keeps that apart, so it isn't among the names for `Cell.ids`.
+priv fn scope_of(key: str) -> restate.recovery.StateScope { if is_part(key) { .SystemObject } else { .UserObject } }
 
 /// Where it is kept how often the action failed. It is gone when the invocation is over.
 priv fn failures_of(one: Try) -> str { "failures of ${one.once}" }

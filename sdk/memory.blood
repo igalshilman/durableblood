@@ -1,0 +1,60 @@
+/// What this process remembers of what actors keep: see `Cell.fixed`.
+namespace durable;
+
+shareable service Memory {
+    fn recall(key: str) -> Option<str>;
+    fn remember(key: str, value: str);
+    /// A name that nobody else has, in any process.
+    fn unique() -> str;
+}
+
+layer Memory.OfProcess: Memory needs { std.sys.Random } {
+    let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered {})
+    fn recall(key: str) -> Option<str> { std.sync.Shared.with_mutex<Remembered, Option<str>>(all, { mut all: Remembered => all.recall(key) }) }
+    fn remember(key: str, value: str) { std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.remember(key, value) }) }
+    fn unique() -> str { std.sync.Shared.with_mutex<Remembered, str>(all, { mut all: Remembered =>
+            if all.salt.is_empty() { all.salt = salt() }
+            all.count += 1
+            "${all.salt}-${all.count}"
+        }) }
+}
+
+/// Without one there would be no names, and nothing to serve.
+priv fn salt() -> str needs { std.sys.Random } {
+    let random: Vec<u8> = std.sys.Random.bytes(12) ?? []
+    assert random.len() == 12
+    std.enc.base64_str(random.view_of(), .UrlNoPad)
+}
+
+/// It forgets what nobody asked for in a while. What is asked for goes from the old to the new, and when that is half of all there may be
+/// the old is gone, and the new is the old.
+struct Remembered {
+    /// What its names start with.
+    priv salt: str = "",
+    priv count: u64 = 0,
+    priv most: u64 = MOST_REMEMBERED,
+    priv new: std.Map<str, str> = std.Map.new(),
+    priv old: std.Map<str, str> = std.Map.new(),
+    /// How large the new is.
+    priv size: u64 = 0,
+}
+
+/// In bytes.
+priv const MOST_REMEMBERED: u64 = 256 * 1_024 * 1_024
+
+fn Remembered.recall(mut all: Remembered, key: str) -> Option<str> {
+    let new: Option<str> = try all.new.get(key)
+    if new is .Some(_) { return new }
+    let old: Option<str> = all.old.remove(key)
+    if old is .Some(value) { all.remember(key, value) }
+    old
+}
+
+fn Remembered.remember(mut all: Remembered, key: str, value: str) {
+    if all.new.contains(key) { return }
+    all.size += key.len + value.len
+    all.new.insert(key.clone(), value.clone())
+    if all.size * 2 < all.most { return }
+    all.old = std.mem.replace(mut all.new, std.Map.new())
+    all.size = 0
+}

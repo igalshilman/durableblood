@@ -350,3 +350,22 @@ test "a header is for whom the request is, and not for whom that calls" {
         both.expect_always("the actor is, the other isn't") { end => end.outcome == .Returned("ann, and nobody") }
     }
 }
+
+priv const BOOK: Cell<str> = Cell { actor: "Shelf", name: "book" }
+
+/// Keeps a book of so many bytes twice, or nothing of it.
+@derive(ActorHandler)
+priv fn Shelf.keep(bytes: u64) -> bool needs { Actor } fails { Stop } {
+    let book: str = std.text.repeat("a", bytes)
+    let kept = try Actor.commit([BOOK.at("one").set(book), BOOK.at("two").set(book)])
+    match kept { .Ok(_) => true, .Err(.Failed(_)) => false, .Err(why) => fail why }
+}
+
+test "a commit that Restate wouldn't take fails, and nothing of it is kept" {
+    provide { Anything, Nobody.Serves, Shelf.keep.Serves } {
+        for (bytes, is_kept) in [(100u64, true), (MOST_BYTES / 2, false)] {
+            let stories = explore(Shelf.keep_handler.of("one"), bytes, Start { failures: 0, crashes: 0 })
+            stories.expect_always("all or nothing") { end => end.outcome == .Returned(is_kept) && end.state(BOOK.at("one").of("one")) is .Some(_) == is_kept }
+        }
+    }
+}

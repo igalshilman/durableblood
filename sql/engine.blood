@@ -1,34 +1,59 @@
-/// SQLite on a database in memory: Blood's own, without files or chance, and with the time that it is given. The same statements on the same database do the same.
+/// SQLite on such a file: Blood's own, without chance, and with the time that it is given. The same statements on the same database do the same.
 namespace sql;
 
-/// The database with what is new in the schema. It counts the statements that ran in the place that SQLite has for that.
-fn with_schema(image: Vec<u8>, now_ms: u64, schema: Vec<str>) -> Vec<u8> fails { durable.Stop } {
+/// Runs what is new in the schema. It counts the statements that ran in the place that SQLite has for that.
+fn add_schema(mut file: File, now_ms: u64, schema: Vec<str>) needs { Source } fails { durable.Stop } {
     let ran: u64 = 0
-    if !image.is_empty() { for row in read<Version>(image, now_ms, "PRAGMA user_version", [])? { ran = row.user_version } }
-    if ran >= schema.len() { return image.clone() }
+    if file.len() > 0 { for row in read<Version>(mut file, now_ms, "PRAGMA user_version", [])? { ran = row.user_version } }
+    if ran >= schema.len() { return }
     let all: Vec<Statement> = [run(one) for one in schema[ran..]]
     all.push(run("PRAGMA user_version = ${schema.len()}"))
-    changed(image, now_ms, all)?
+    change(mut file, now_ms, all)?
 }
 
 @derive(std.Json, Copy)
 struct Version { user_version: u64 }
 
-fn changed(image: Vec<u8>, now_ms: u64, statements: Vec<Statement>) -> Vec<u8> fails { durable.Stop } {
-    provide { std.sys.Fs.Empty } {
-        let db: bsqlite.Database = opened(image, now_ms, .Exclusive)?
+/// All of the statements, or none.
+fn change(mut file: File, now_ms: u64, statements: Vec<Statement>) needs { Source } fails { durable.Stop } {
+    let before: (u64, std.Map<u64, Vec<u8>>) = file.now()
+    let lent: std.sync.Shared<std.sync.Mutex<File>> = file.lend()
+    let done = try do_all(lent, now_ms, statements)
+    file.take_back(move lent)
+    if done is .Err(_) { file.back_to(before) }
+    file.or_stop(move done)?
+}
+
+priv fn do_all(lent: std.sync.Shared<std.sync.Mutex<File>>, now_ms: u64, statements: Vec<Statement>) needs { Source } fails { durable.Stop } {
+    provide { Disk(lent) } {
+        let db: bsqlite.Database = opened(now_ms, .Exclusive)?
         defer bsqlite.Database.close(move db)
-        said(try db.exec("PRAGMA ${if image.is_empty() { "page_size = $PAGE_BYTES" } else { "foreign_keys = ON" }}"), "PRAGMA")?
+        said(try db.exec("PRAGMA foreign_keys = ON"), "PRAGMA")?
         for one in statements { said(try db.exec_params(one.text, bound(one.values, one.text)?), one.text)? }
-        if db.is_in_transaction() { fail failed("all that is given to `change` is one transaction, so none of it may begin another") }
-        said(try db.export_bytes(), "all of it")?
+        if db.is_in_transaction() { fail failed("all that is given to `commit` is one transaction, so none of it may begin another") }
     }
 }
 
+priv fn File.lend(mut file: File) -> std.sync.Shared<std.sync.Mutex<File>> { std.sync.Shared.new_mutex(std.mem.replace(mut file, File.empty())) }
+
+priv fn File.take_back(mut file: File, move lent: std.sync.Shared<std.sync.Mutex<File>>) {
+    lent.with_mutex(|mut it: File| { std.mem.swap(mut it, mut file) })
+    std.sync.Shared.release_mutex(move lent)
+}
+
+/// What kept Restate from giving a page is what is wrong, and not that SQLite then had none.
+priv fn File.or_stop<T>(mut file: File, move result: Result<T, durable.Stop>) -> T fails { durable.Stop } {
+    if std.mem.replace(mut file.stop, .None) is .Some(why) { fail why }
+    result?
+}
+
 /// The rows of a query.
-fn read<T: std.Json>(image: Vec<u8>, now_ms: u64, text: str, values: Vec<Value>) -> Vec<T> fails { durable.Stop } {
+fn read<T: std.Json>(mut file: File, now_ms: u64, text: str, values: Vec<Value>) -> Vec<T> needs { Source } fails { durable.Stop } {
     let rows: Vec<T> = []
-    for json in rows_of(image, now_ms, text, values)? {
+    let lent: std.sync.Shared<std.sync.Mutex<File>> = file.lend()
+    let found = try rows_of(lent, now_ms, text, values)
+    file.take_back(move lent)
+    for json in file.or_stop(move found)? {
         let row = try std.json.decode<T>(json)
         match move row { .Ok(row) => rows.push(row), .Err(_) => fail wrong(text, "a row is $json, and the handler expects something else") }
     }
@@ -36,9 +61,9 @@ fn read<T: std.Json>(image: Vec<u8>, now_ms: u64, text: str, values: Vec<Value>)
 }
 
 /// As JSON objects.
-priv fn rows_of(image: Vec<u8>, now_ms: u64, text: str, values: Vec<Value>) -> Vec<str> fails { durable.Stop } {
-    provide { std.sys.Fs.Empty } {
-        let db: bsqlite.Database = opened(image, now_ms, .Reader)?
+priv fn rows_of(lent: std.sync.Shared<std.sync.Mutex<File>>, now_ms: u64, text: str, values: Vec<Value>) -> Vec<str> needs { Source } fails { durable.Stop } {
+    provide { Disk(lent) } {
+        let db: bsqlite.Database = opened(now_ms, .Reader)?
         defer bsqlite.Database.close(move db)
         let found: bsqlite.RowSet = said(try db.query_params(text, bound(values, text)?), text)?
         let names: Vec<str> = [std.json.encode(column.name) for column in found.columns]
@@ -51,8 +76,9 @@ priv fn rows_of(image: Vec<u8>, now_ms: u64, text: str, values: Vec<Value>) -> V
     }
 }
 
-priv fn opened(image: Vec<u8>, now_ms: u64, access: bsqlite.Access) -> bsqlite.Database needs { std.sys.Fs } fails { durable.Stop } {
-    match try bsqlite.Database.open_memory(image.view_of(), access) { .Ok(db) => { let db: bsqlite.Database = db; db.set_clock_wall_ns(now_ms.to_i64() * 1_000_000); db }, .Err(why) => fail failed("the database can't be read: ${bsqlite.error_text(why)}") }
+/// Trusted: else a writer first reads all of it, to see whether it is a database. Nobody else writes it.
+priv fn opened(now_ms: u64, access: bsqlite.Access) -> bsqlite.Database needs { std.sys.Fs } fails { durable.Stop } {
+    match if access is .Reader { try bsqlite.Database.open(DATABASE) } else { try bsqlite.Database.open_writer_trusted(DATABASE, "/") } { .Ok(db) => { let db: bsqlite.Database = db; db.set_clock_wall_ns(now_ms.to_i64() * 1_000_000); db }, .Err(why) => fail failed("the database can't be read: ${bsqlite.error_text(why)}") }
 }
 
 priv fn said<T>(move result: Result<T, bsqlite.Error>, text: str) -> T fails { durable.Stop } { match move result { .Ok(it) => it, .Err(why) => fail wrong(text, bsqlite.error_text(why)) } }

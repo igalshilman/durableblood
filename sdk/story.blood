@@ -210,6 +210,7 @@ priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<st
         },
         .Get { service, key } | .Set { service, key, .. } | .Clear { service, key } | .Keys { service, prefix: key } => {
             if kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
+            if command is .Set { .. } && is_fixed(key) && story.state.contains("${me.object()} $key") { return .Some("$me writes `$key` again, which was to be written once") }
             if kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
         },
         .AwaitPromise { service, name } | .PeekPromise { service, name } | .CompletePromise { service, name, .. } => {
@@ -245,6 +246,7 @@ fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled
             .Run { action, input, .. } => story.tell_of(at, line, Event { what: .Asked, name: action.clone(), value: .Some(input.clone()) }),
             .Call { target, input, .. } | .Send { target, input, .. } => story.tell_of(at, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
             .Get { key, .. } | .Set { key, .. } | .Clear { key, .. } if is_untold(key) => {},
+            .Unique => {},
             _ => story.tell(line),
         } }
     }
@@ -263,6 +265,7 @@ priv fn Story.at_once(mut story: Story, at: u64, i: u64, command: Command) -> Op
         .Get { key, .. } => .Some(.Ok(story.state.get_cloned("$object $key"))),
         .Keys { prefix, .. } => .Some(.Ok(.Some(ids_of(story.state.keys_cloned(), "$object $prefix")))),
         .Now => .Some(.Ok(.Some("${story.now}"))),
+        .Unique => .Some(.Ok(.Some(std.json.encode("${story.calls[at].id}.${story.calls[at].crashes}.$i")))),
         .PeekPromise { name, .. } => .Some(match story.promises.get_cloned("$object $name") { .Some(result) => with_value(result), .None => .Ok(.None) }),
         .CompletePromise { name, result, .. } => {
             if story.promises.contains("$object $name") { return .Some(.Err(COMPLETED.clone())) }

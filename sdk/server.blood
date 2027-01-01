@@ -4,7 +4,7 @@ namespace durable;
 /// What runs handlers on Restate. It goes between your two layers, as each needs the one before:
 ///
 ///     provide { Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
-pub bundle Live = { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, OnRestate }
+pub bundle Live = { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, Runs }
 
 /// Listens at the port in the environment variable `PORT`, or else at `port`, on every interface.
 /// With the public key of your Restate server in `RESTATE_IDENTITY_KEYS`, it answers that server alone.

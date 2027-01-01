@@ -27,6 +27,9 @@ priv fn served() -> Vec<Served> needs { Handlers } {
 
 fn has_actors(handlers: Vec<Served>) -> bool { handlers.any { one => one.kind.is_of_actor() } }
 
+/// Else Restate sends all that an actor keeps whenever it runs, as far as that fits in a message.
+priv const LAZY: str = "\"enableLazyState\":true"
+
 /// What Restate is told of the handlers when the endpoint is registered.
 priv fn manifest(handlers: Vec<Served>) -> str {
     let services: Vec<str> = []
@@ -38,7 +41,7 @@ priv fn manifest(handlers: Vec<Served>) -> str {
         let is_workflow: bool = false
         for one in handlers {
             if one.service != name { continue }
-            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"", .Actor => ",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"", .View => ",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"" }
+            let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"", .Actor => ",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",$LAZY", .View => ",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",$LAZY" }
             if one.kind != .Service { is_object = true }
             if one.kind == .Workflow { is_workflow = true }
             of_it.push("{\"name\":${std.json.encode(one.name)}$kind,\"input\":{\"required\":false,\"contentType\":\"application/json\"},\"output\":{\"contentType\":\"application/json\",\"setContentTypeIfEmpty\":false}}")

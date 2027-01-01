@@ -40,7 +40,7 @@ the second try may fail. Your code has to get that right, and it is hard to test
   it again. Neither does a failure you forgot to handle.
 - **Services, [objects](template/tutorial/06_state.blood), [workflows](template/tutorial/15_workflow.blood) and
   [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`. An actor can keep its data in
-  [SQL tables](examples/warehouse/warehouse.blood), and the tests explore those too.
+  [SQL tables](examples/warehouse/warehouse.blood), [read page by page](docs/sql.md), and the tests explore those too.
 - **Made for coding agents.** There is one guide to read and one command, `make try`, that says what is wrong.
 
 ## Start here

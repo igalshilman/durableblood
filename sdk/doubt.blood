@@ -192,7 +192,7 @@ fn Command.as_step(command: Command) -> Option<str> {
         .CompletePromise { name, .. } => .Some("complete the promise $name"),
         .Get { key, .. } => .Some("read ${whole_of(key)}"),
         .Keys { .. } | .PeekPromise { .. } | .IsCancelled => .Some("$command"),
-        .Now | .Awakeable { .. } | .AwaitPromise { .. } | .Commit => .None,
+        .Now | .Unique | .Awakeable { .. } | .AwaitPromise { .. } | .Commit => .None,
     }
 }
 

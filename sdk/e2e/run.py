@@ -407,6 +407,15 @@ def warehouse(process):
     expect("and read while others write", ({status for status, _ in booked}, {line["qty"] - 7 * line["moves"] for _, lines in booked if isinstance(lines, list) for line in lines}), ({200}, {0}))
     print(f"    2 MB: {(wrote - began) / 20 * 1000:.0f} ms for each of 20 commits, {(read - wrote) * 1000:.0f} ms to read them, {time.time() - read:.1f} s for 8 more of both at once", flush=True)
 
+    # More commits than it takes until the pages are written anew, twice. Amid them it is killed, and has to read them all again.
+    with concurrent.futures.ThreadPoolExecutor(50) as pool:
+        booking = [pool.submit(book, str(n), 1, f"item {n % 7}", "long") for n in range(300)]
+        eventually("many are booked", lambda: sum(one.done() for one in booking) > 150, 60)
+        dies(process)
+        process = start_example("warehouse")
+        expect("none is lost, and none is there twice", {one.result()[0] for one in booking}, {200})
+    expect("whoever is killed in the middle", [(line["sku"], line["qty"], line["moves"]) for line in report("long")[1]], [(f"item {n}", 43 if n < 6 else 42, 43 if n < 6 else 42) for n in range(7)])
+
 def never_reads(port):
     """Asks for the manifest again and again, and takes nothing of what it is sent."""
     def frame(kind, flags, stream, body): return struct.pack(">I", len(body))[1:] + struct.pack(">BBI", kind, flags, stream) + body

@@ -1,0 +1,305 @@
+/// The file of a database, of which there is only what SQLite asked for. Restate has the rest.
+///
+/// It is the pages of the last checkpoint, and what each commit changed since: the tail. A commit writes only the bytes that it changed, so
+/// it is small. When the tail has become long, a commit is a checkpoint instead: the pages that changed since the last one, as they are now, and
+/// a list of where each page is. Nothing that was written is ever written again, except for the head, which has the names of it all. So
+/// whoever has read something has the right one, and a view reads what it opened, while a handler commits.
+///
+/// What a checkpoint has no need for is there until the next one, for the views that are still at it.
+namespace sql;
+
+/// As large as a page is that SQLite makes, if it isn't told otherwise.
+const PAGE_BYTES: u64 = 4_096
+
+/// So much fits, which is 1 GiB. The index has an entry for each page, and is written at each checkpoint.
+const MOST_PAGES: u64 = 262_144
+
+/// When the tail is long: it is read whenever a process opens the database for the first time.
+@derive(Copy)
+struct Limits {
+    commits: u64 = 128, pages: u64 = 256, least_bytes: u64 = 16_384, most_bytes: u64 = 1_048_576,
+    /// How much is written in one commit. What is more is written ahead: see `Db.commit`.
+    at_once: u64 = 4_194_304,
+}
+
+/// All of it that ever changes.
+@derive(std.Json, Eq, Show)
+struct Head {
+    /// Another one after each commit.
+    version: u64 = 0,
+    pages: u64 = 0,
+    /// The stamp of the last checkpoint, or nothing when there is none yet.
+    checkpoint: str = "",
+    /// The stamps of the commits since.
+    tail: Vec<str> = [],
+    /// As large as what they wrote.
+    tail_bytes: u64 = 0,
+    /// The names of lists of what was written ahead of a version that isn't there yet.
+    ahead: Vec<str> = [],
+    /// The statements that made this version, for people.
+    by: str = "",
+}
+
+/// What a checkpoint says.
+@derive(std.Json)
+struct Index {
+    /// For each page the place in `stamps` of the one it was written with.
+    pages: Vec<u64> = [],
+    stamps: Vec<str> = [],
+    /// What was there for the version before, and isn't for this one. The next checkpoint clears it.
+    gone: Vec<str> = [],
+}
+
+/// What a commit changed.
+@derive(std.Json)
+struct Entry { pages: u64, changes: Vec<Change> }
+
+/// From where the rest comes, by its name.
+shareable service Source { fn read(names: Vec<str>) -> Vec<str> fails { durable.Stop } }
+
+/// What to write for a version, each under a name of its own, and what to clear.
+struct Commit { new: Vec<(str, str)>, gone: Vec<str> }
+
+struct File {
+    /// Of the version that Restate has.
+    head: Head,
+    priv index: Index,
+    /// What the tail changed of a page.
+    priv chains: std.Map<u64, Vec<Change>>,
+    /// Pages of that version, as far as they were read.
+    priv here: std.Map<u64, Vec<u8>>,
+    /// How many pages there are now, and those that are others now.
+    priv count: u64,
+    priv written: std.Map<u64, Vec<u8>>,
+    /// Why one couldn't be read. SQLite can't say more than that it couldn't.
+    stop: Option<durable.Stop>,
+}
+
+fn page_name(i: u64, stamp: str) -> str { "page $i $stamp" }
+fn index_name(stamp: str) -> str { "index $stamp" }
+fn tail_name(stamp: str) -> str { "tail $stamp" }
+
+fn File.empty() -> File { File { head: Head {}, index: Index {}, chains: std.Map.new(), here: std.Map.new(), count: 0, written: std.Map.new(), stop: .None } }
+
+/// The names of what has to be read of it to begin with.
+fn Head.names(head: Head) -> Vec<str> {
+    let names: Vec<str> = if head.checkpoint.is_empty() { [] } else { [index_name(head.checkpoint)] }
+    for stamp in head.tail { names.push(tail_name(stamp)) }
+    names
+}
+
+fn File.open(head: Head) -> File needs { Source } fails { durable.Stop } {
+    let file = File { head: head.clone(), ..File.empty() }
+    let names: Vec<str> = head.names()
+    if names.is_empty() { return file }
+    let values: Vec<str> = Source.read(names)?
+    for i in 0..values.len() {
+        if i == 0 && !head.checkpoint.is_empty() { file.index = read_as<Index>(values[i])?; file.count = file.index.pages.len() } else { file.follow(read_as<Entry>(values[i])?) }
+    }
+    if file.count != head.pages { fail failed("the database is not what its head says") }
+    file
+}
+
+/// Goes on to the next version.
+priv fn File.follow(mut file: File, entry: Entry) {
+    // If a page is gone, and there is one in that place later, that one is new.
+    for change in entry.changes {
+        let chain: Vec<Change> = if change.is_new { [] } else { file.chain(change.page) }
+        chain.push(change.clone())
+        file.chains.insert(change.page, chain)
+    }
+    file.count = entry.pages
+}
+
+priv fn File.chain(file: File, i: u64) -> Vec<Change> { let chain: Option<Vec<Change>> = try file.chains.get(i); chain ?? [] }
+
+/// The name of what the last checkpoint has for the page, if that matters.
+priv fn File.name_of(file: File, i: u64) -> Option<str> {
+    let chain: Vec<Change> = file.chain(i)
+    if !chain.is_empty() && chain[0].is_new { .None } else { .Some(page_name(i, file.index.stamps[file.index.pages[i]])) }
+}
+
+/// Reads those of the pages that aren't here, all at once.
+fn File.have(mut file: File, pages: Vec<u64>) needs { Source } fails { durable.Stop } {
+    let wanted: Vec<u64> = pages.filter { i => i < file.head.pages && !file.here.contains(i) && !file.written.contains(i) }
+    let names: Vec<str> = []
+    for i in wanted { if file.name_of(i) is .Some(name) { names.push(name) } }
+    let values: Vec<str> = if names.is_empty() { [] } else { Source.read(names)? }
+    let read: u64 = 0
+    for i in wanted {
+        let page: Vec<u8> = if file.name_of(i) is .Some(name) { read += 1; page_in(values[read - 1]) ?? fail failed("$name is no page") } else { Vec.filled(PAGE_BYTES, 0) }
+        for change in file.chain(i) { if !change.apply(mut page) { fail failed("the page $i is not what it was when it changed") } }
+        file.here.insert(i, page)
+    }
+}
+
+/// A page as it is now, if it is here.
+fn File.page(file: File, i: u64) -> Option<Vec<u8>> {
+    let written: Option<Vec<u8>> = try file.written.get(i)
+    if written is .Some(_) { return written }
+    try file.here.get(i)
+}
+
+fn File.len(file: File) -> u64 { file.count * PAGE_BYTES }
+
+fn File.read_at(mut file: File, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { Source } fails { std.sys.IoError } {
+    let end: u64 = std.num.min(at + len, file.len())
+    if at >= end { return 0 }
+    let pages: Vec<u64> = [i for i in at / PAGE_BYTES..(end - 1) / PAGE_BYTES + 1]
+    let here = try file.have(pages)
+    if here is .Err(stop) { file.stop = .Some(stop); fail std.sys.io(.Denied, "the page can't be read") }
+    for i in pages {
+        let start: u64 = i * PAGE_BYTES
+        let page: Vec<u8> = file.page(i) ?? fail std.sys.io(.Denied, "no such page")
+        into.push_bytes(page[std.num.max(at, start) - start..std.num.min(end, start + PAGE_BYTES) - start])
+    }
+    end - at
+}
+
+fn File.write_at(mut file: File, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+    if at % PAGE_BYTES != 0 || bytes.len % PAGE_BYTES != 0 { fail std.sys.io(.Denied, "a part of a page") }
+    let first: u64 = at / PAGE_BYTES
+    if first + bytes.len / PAGE_BYTES > MOST_PAGES { file.stop = .Some(failed("the tables of a key hold at most $MOST_PAGES pages of 4 KiB")); fail std.sys.io(.Denied, "no more pages") }
+    // As in any file: between what was written there is zero.
+    for i in file.count..std.num.max(file.count, first) { file.written.insert(i, Vec.filled(PAGE_BYTES, 0)) }
+    for i in 0..bytes.len / PAGE_BYTES { file.written.insert(first + i, bytes[i * PAGE_BYTES..(i + 1) * PAGE_BYTES].to_vec()) }
+    file.count = std.num.max(file.count, first + bytes.len / PAGE_BYTES)
+    bytes.len
+}
+
+fn File.truncate(mut file: File, len: u64) { file.count = len / PAGE_BYTES }
+
+/// What was written since the last commit, for `back_to`.
+fn File.now(file: File) -> (u64, std.Map<u64, Vec<u8>>) { (file.count, file.written.clone()) }
+
+fn File.back_to(mut file: File, then: (u64, std.Map<u64, Vec<u8>>)) { file.count = then.0; file.written = then.1.clone() }
+
+/// Makes what was written the next version, or gives nothing if that is the same. `stamp`: one that no other commit has.
+fn File.commit(mut file: File, stamp: str, by: str, limits: Limits = Limits {}) -> Option<Commit> needs { Source } fails { durable.Stop } {
+    let entry = Entry { pages: file.count, changes: file.changes() }
+    if entry.changes.is_empty() && file.count == file.head.pages { return .None }
+    let packed: str = packed_as(entry)
+    let touched: u64 = file.chains.len() + entry.changes.filter({ one => !file.chains.contains(one.page) }).len()
+    let bytes: u64 = file.head.tail_bytes + packed.len
+    let most_bytes: u64 = std.num.min(limits.most_bytes, std.num.max(limits.least_bytes, file.len()))
+    let is_checkpoint: bool = file.head.tail.len() + 1 >= limits.commits || touched > limits.pages || bytes > most_bytes
+    let commit: Commit = if is_checkpoint { file.checkpoint(stamp)? } else {
+        file.follow(entry)
+        file.head.tail.push(stamp.clone())
+        file.head.tail_bytes = bytes
+        Commit { new: [(tail_name(stamp), packed)], gone: [] }
+    }
+    for i in file.written.keys() { if file.page(i) is .Some(page) { file.here.insert(i, page) } }
+    file.written = std.Map.new()
+    file.head = Head { version: file.head.version + 1, pages: file.count, ahead: [], by: by.clone(), ..file.head.clone() }
+    .Some(commit)
+}
+
+/// What was written and is another than before.
+priv fn File.changes(file: File) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    for i in 0..file.count {
+        let now: Option<Vec<u8>> = try file.written.get(i)
+        let .Some(page) = now else { continue }
+        let before: Option<Vec<u8>> = if i < file.head.pages { try file.here.get(i) } else { .None }
+        let change: Change = if before is .Some(old) { Change { page: i, is_new: false, runs: runs_between(old, page) } } else { Change { page: i, is_new: true, runs: runs_between(Vec.filled(PAGE_BYTES, 0), page) } }
+        if change.is_new || !change.runs.is_empty() { changes.push(change) }
+    }
+    changes
+}
+
+/// Writes all that changed since the last checkpoint, this commit included, and clears what only the one before that needs.
+priv fn File.checkpoint(mut file: File, stamp: str) -> Commit needs { Source } fails { durable.Stop } {
+    let was: Index = file.index.clone()
+    let is_touched: Vec<bool> = [file.chains.contains(i) || file.written.contains(i) || i >= was.pages.len() for i in 0..file.count]
+    let touched: Vec<u64> = [i for i in 0..file.count if is_touched[i]]
+    file.have(touched)?
+    let commit = Commit { new: [], gone: was.gone.clone() }
+    let index = Index { gone: file.head.names() }
+    for i in 0..was.pages.len() { if i >= file.count || is_touched[i] { index.gone.push(page_name(i, was.stamps[was.pages[i]])) } }
+    for i in touched { commit.new.push((page_name(i, stamp), page_text(file.page(i) ?? fail failed("the page $i isn't here")))) }
+    // Of the stamps only those that still have a page.
+    let places: std.Map<str, u64> = std.Map.new()
+    for i in 0..file.count {
+        let its: str = if is_touched[i] { stamp } else { was.stamps[was.pages[i]] }
+        let known: Option<u64> = try places.get(its)
+        index.pages.push(known ?? index.stamps.len())
+        if known is .None { places.insert(its.clone(), index.stamps.len()); index.stamps.push(its.clone()) }
+    }
+    commit.new.push((index_name(stamp), packed_as(index)))
+    file.index = index
+    file.chains = std.Map.new()
+    file.head = Head { checkpoint: stamp.clone(), tail: [], tail_bytes: 0, ..file.head.clone() }
+    commit
+}
+
+/// The names of all that Restate keeps for it, but the head.
+fn File.names(file: File) -> Vec<str> {
+    let names: Vec<str> = file.head.names()
+    for i in 0..file.index.pages.len() { names.push(page_name(i, file.index.stamps[file.index.pages[i]])) }
+    for name in file.index.gone { names.push(name.clone()) }
+    names
+}
+
+// --- As it is kept
+
+/// How a page changed.
+@derive(std.Json, Eq, Show)
+struct Change {
+    page: u64,
+    /// It was zero before, whatever it was.
+    is_new: bool,
+    runs: Vec<Run>,
+}
+
+/// Bytes that are others now.
+@derive(std.Json, Eq, Show)
+struct Run { at: u64, bytes: str }
+
+/// So many that are the same between two that aren't cost less than another run.
+const NEAR: u64 = 24
+
+fn runs_between(before: Vec<u8>, now: Vec<u8>) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    let i: u64 = 0
+    while i < now.len() {
+        if before[i] == now[i] { i += 1; continue }
+        let start: u64 = i
+        let end: u64 = i + 1
+        while i < now.len() && i < end + NEAR { if before[i] != now[i] { end = i + 1 }; i += 1 }
+        runs.push(Run { at: start, bytes: std.enc.base64_str(now[start..end], .Standard) })
+        i = end
+    }
+    runs
+}
+
+fn Change.apply(change: Change, mut page: Vec<u8>) -> bool {
+    for run in change.runs {
+        let .Some(bytes) = decoded(run.bytes) else { return false }
+        if run.at + bytes.len() > page.len() { return false }
+        for i in 0..bytes.len() { page[run.at + i] = bytes[i] }
+    }
+    true
+}
+
+priv fn decoded(text: str) -> Option<Vec<u8>> { try std.enc.base64_decode_vec_with(std.bytes.of_str(text).view_of(), .Standard, .Strict) }
+
+priv fn page_text(page: Vec<u8>) -> str { std.enc.base64_str(std.compress.deflate.deflate_level(page.view_of(), 1).view_of(), .Standard) }
+
+priv fn page_in(text: str) -> Option<Vec<u8>> {
+    let .Some(small) = decoded(text) else { return .None }
+    let page: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(small.view_of(), PAGE_BYTES)
+    if page is .Some(bytes) && bytes.len() == PAGE_BYTES { .Some(bytes.clone()) } else { .None }
+}
+
+/// Of a list of pages or changes, which are long and much the same.
+priv fn packed_as<T: std.Json>(value: T) -> str { std.enc.base64_str(std.compress.deflate.deflate(std.bytes.of_str(std.json.encode(value)).view_of()).view_of(), .Standard) }
+
+priv const MOST_UNPACKED: u64 = 64 * 1_024 * 1_024
+
+priv fn read_as<T: std.Json>(text: str) -> T fails { durable.Stop } {
+    let small: Vec<u8> = decoded(text) ?? fail failed("what is kept of the tables can't be read")
+    let bytes: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(small.view_of(), MOST_UNPACKED)
+    let value: Option<T> = try std.json.decode<T>(std.text.from_utf8_lossy((bytes ?? []).view_of()))
+    value ?? fail failed("what is kept of the tables can't be read")
+}

@@ -15,7 +15,7 @@ priv struct Note { id: u64, words: str }
 @derive(std.Json, Eq, Show)
 priv struct Rated { id: u64, words: str, stars: u64 }
 
-priv fn notes_of(db: Db) -> Vec<str> fails { durable.Stop } { [one.words.clone() for one in db.query<Note>("SELECT id, words FROM notes ORDER BY id")?] }
+priv fn notes_of(mut db: Db) -> Vec<str> needs { durable.Actor } fails { durable.Stop } { [one.words.clone() for one in db.query<Note>("SELECT id, words FROM notes ORDER BY id")?] }
 
 priv fn adds(words: str) -> Statement { run("INSERT INTO notes (words) VALUES (?)", [value(words)]) }
 
@@ -23,41 +23,61 @@ priv fn adds(words: str) -> Statement { run("INSERT INTO notes (words) VALUES (?
 @derive(durable.ActorHandler)
 priv fn Diary.write(all: Vec<str>) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
     let db: Db = NOTES.open()?
-    for words in all {
-        if !(db.first<Note>("SELECT id, words FROM notes WHERE words = ?", [value(words)])? is .None) { continue }
-        let written: durable.Write = db.change([adds(words)])?
-        durable.Actor.commit([written])?
-    }
-    notes_of(db)?
+    for words in all { if db.first<Note>("SELECT id, words FROM notes WHERE words = ?", [value(words)])? is .None { db.commit([adds(words)])? } }
+    notes_of(mut db)?
 }
 
 @derive(durable.ActorView)
-priv fn Diary.read() -> Vec<str> needs { durable.Actor } fails { durable.Stop } { notes_of(NOTES.open()?)? }
+priv fn Diary.read() -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = NOTES.open()?
+    notes_of(mut db)?
+}
 
 @derive(durable.ActorView)
-priv fn Diary.rated() -> Vec<Rated> needs { durable.Actor } fails { durable.Stop } { RATED.open()?.query<Rated>("SELECT id, words, stars FROM notes ORDER BY id")? }
+priv fn Diary.rated() -> Vec<Rated> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = RATED.open()?
+    db.query<Rated>("SELECT id, words, stars FROM notes ORDER BY id")?
+}
 
 /// Writes, and then reads what was committed.
 @derive(durable.ActorHandler)
 priv fn Diary.write_both(words: str) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
     let db: Db = NOTES.open()?
-    let both: durable.Write = db.change([adds(words), adds("$words again")])?
-    durable.Actor.commit([both])?
-    notes_of(NOTES.open()?)?
+    db.commit([adds(words), adds("$words again")])?
+    let again: Db = NOTES.open()?
+    notes_of(mut again)?
 }
 
+/// More than it writes at once, here.
 @derive(durable.ActorHandler)
-priv fn Diary.forget_all() -> Vec<u64> needs { durable.Actor } fails { durable.Stop } {
+priv fn Diary.write_much(each: u64) -> u64 needs { durable.Actor } fails { durable.Stop } {
     let db: Db = NOTES.open()?
-    let filled: durable.Write = db.change([adds(std.text.repeat("long ", 2_000))])?
-    durable.Actor.commit([filled])?
-    let pages: u64 = db.head.pages.len()
-    let emptied: durable.Write = db.change([run("DELETE FROM notes"), run("VACUUM")])?
-    durable.Actor.commit([emptied])?
-    [pages, db.head.pages.len(), notes_of(NOTES.open()?)?.len()]
+    db.limits = Limits { pages: 1, at_once: 8_000 }
+    let note: str = noise(each, 2_000)
+    if !(DONE.get()? ?? false) { db.commit([adds("$note $i") for i in 0u64..6], [DONE.set(true)])? }
+    notes_of(mut db)?.len()
 }
 
-bundle Diary.Handlers = { durable.Nobody.Serves, Diary.write.Serves, Diary.read.Serves, Diary.rated.Serves, Diary.write_both.Serves, Diary.forget_all.Serves }
+/// What doesn't get any smaller.
+priv fn noise(seed: u64, len: u64) -> str {
+    let bytes: Vec<u8> = []
+    let x: u64 = seed + 1
+    while bytes.len() < len { x = (x * 48_271) % 2_147_483_647; bytes.push((x % 251).to_u8()) }
+    std.enc.base64_str(bytes.view_of(), .Standard)
+}
+
+priv const DONE: durable.Cell<bool> = durable.Cell { actor: "Diary", name: "done" }
+
+/// The message is committed with the rows, or neither is.
+@derive(durable.ActorHandler)
+priv fn Diary.write_twice(words: str) -> bool needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = NOTES.open()?
+    let tried = try db.commit([adds(words), adds(words)], [DONE.set(true)])
+    db.commit([], [])?
+    tried is .Ok(_)
+}
+
+bundle Diary.Handlers = { durable.Nobody.Serves, Diary.write.Serves, Diary.read.Serves, Diary.rated.Serves, Diary.write_both.Serves, Diary.write_much.Serves, Diary.write_twice.Serves, Diary.tell.Serves, Diary.open_twice.Serves }
 
 test "what an actor wrote into its tables is there after a crash, once" {
     provide { durable.Anything, Diary.Handlers } {
@@ -73,47 +93,81 @@ test "what is committed is what is read" {
     }
 }
 
-test "pages that are no longer used are gone" {
+/// The names of all that the actor keeps of the tables, but the head.
+priv fn kept<Out>(end: durable.Ending<Out>) -> Vec<str> {
+    [name.clone() for name in end.names("Diary", "ann") if name.starts_with("notes//=")]
+}
+
+test "a large commit is there as a whole or not at all, and leaves nothing behind" {
     provide { durable.Anything, Diary.Handlers } {
-        let stories = durable.explore(Diary.forget_all_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0, crashes: 0 })
-        stories.expect_always("no note is left, and no page") { end =>
-            let .Returned(said) = end.outcome else { return false }
-            let gone: Vec<u64> = [i for i in said[1]..said[0]]
-            said[2] == 0 && !gone.is_empty() && !gone.any({ i => end.state(page_of(NOTES, i).of("ann")) is .Some(_) })
+        let stories = durable.explore(Diary.write_much_handler.of("ann"), 7, durable.Start { failures: 0 })
+        stories.expect_sometimes("it is written in parts, and crashes after one") { end => end.story().split("crashes")[0].contains("\"ahead\":[\"ahead") && end.story().contains("crashes") }
+        stories.expect_always("all of it") { end => end.outcome == .Returned(6) && end.state(DONE.of("ann")) == .Some(true) }
+        stories.expect_at_any_moment("nothing or all") { end =>
+            let there: u64 = (NOTES.left(end, "ann").rows<Note>("SELECT * FROM notes") ?? []).len()
+            there == (if end.state(DONE.of("ann")) is .Some(_) { 6 } else { 0 })
+        }
+        stories.expect_always("nothing else") { end =>
+            let head: Head = end.state(head_of(NOTES).of("ann")) ?? Head {}
+            head.ahead.is_empty() && kept(end).len() == head.pages + 1
         }
     }
 }
 
-test "a view of tables that were never written has the schema" {
+test "what is committed with statements that are refused isn't" {
     provide { durable.Anything, Diary.Handlers } {
-        let stories = durable.explore(Diary.read_handler.of("ann"), durable.Nothing {})
-        stories.expect_always("empty") { end => end.outcome == .Returned([]) }
+        let stories = durable.explore(Diary.write_twice_handler.of("ann"), "hi", durable.Start { failures: 0 })
+        stories.expect_always("neither") { end => end.outcome == .Returned(false) && end.state(DONE.of("ann")) is .None && NOTES.left(end, "ann").rows<Note>("SELECT * FROM notes") == .Some([]) }
+    }
+}
+
+test "who opens the tables twice can't mix up what is in them" {
+    provide { durable.Anything, Diary.Handlers } {
+        let stories = durable.explore(Diary.open_twice_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0 })
+        stories.expect_always("refused") { end => end.outcome is .Failed(_) }
     }
 }
 
 // --- Without an actor
 
-priv fn fresh() -> Db fails { durable.Stop } { Db { tables: NOTES.clone(), image: with_schema([], 0, NOTES.schema)?, kept: [], head: Head { version: 0, pages: [], by: "" }, now_ms: 1_700_000_000_000 } }
+priv fn made(schema: Vec<str>) -> File fails { durable.Stop } {
+    let file: File = File.empty()
+    provide { Source.Of(std.Map.new()) } { add_schema(mut file, 0, schema)? }
+    file
+}
+
+priv fn rows<T: std.Json>(mut file: File, text: str, values: Vec<Value> = []) -> Vec<T> fails { durable.Stop } { provide { Source.Of(std.Map.new()) } { read<T>(mut file, 1_700_000_000_000, text, values)? } }
 
 /// Why it is refused.
 priv fn why_not(statements: Vec<Statement>) -> str {
-    let image: Option<Vec<u8>> = try with_schema([], 0, NOTES.schema)
-    let tried = try changed(image ?? [], 0, statements)
-    match tried { .Err(.Failed(why)) => why.message.clone(), _ => "" }
+    let file: Option<File> = try made(NOTES.schema)
+    let .Some(file) = file else { return "no tables" }
+    provide { Source.Of(std.Map.new()) } {
+        let tried = try change(mut file, 0, statements)
+        let left = try rows<Note>(mut file, "SELECT * FROM notes")
+        if left != .Ok([]) { return "a part of it was done" }
+        match tried { .Err(.Failed(why)) => why.message.clone(), _ => "" }
+    }
 }
 
 test "a step that is added to the schema runs once on what is there" {
-    let old: Vec<u8> = changed(with_schema([], 0, NOTES.schema)?, 0, [adds("old")])?
-    let new: Vec<u8> = with_schema(old, 0, RATED.schema)?
-    assert read<Rated>(new, 0, "SELECT * FROM notes", [])? == [Rated { id: 1, words: "old", stars: 3 }]
-    assert with_schema(new, 0, RATED.schema)? == new
+    let file: File = made(NOTES.schema)?
+    provide { Source.Of(std.Map.new()) } {
+        change(mut file, 0, [adds("old")])?
+        add_schema(mut file, 0, RATED.schema)?
+        assert rows<Rated>(mut file, "SELECT * FROM notes")? == [Rated { id: 1, words: "old", stars: 3 }]
+        let _ = file.commit("a", "")?
+        add_schema(mut file, 0, RATED.schema)?
+        assert file.commit("b", "")? is .None
+    }
 }
 
 @derive(std.Json, Eq, Show)
 priv struct Row { a: u64, b: str, c: f64, d: Option<u64>, e: u64 }
 
 test "a value comes back as it was" {
-    let rows: Vec<Row> = fresh()?.query<Row>("SELECT ? AS a, ? AS b, ? AS c, ? AS d, ? AS e", [value(7u64), value("it's \"7\" ✓"), value(0.5f64), value<Option<u64>>(.None), value(true)])?
+    let file: File = made([])?
+    let rows: Vec<Row> = rows<Row>(mut file, "SELECT ? AS a, ? AS b, ? AS c, ? AS d, ? AS e", [value(7u64), value("it's \"7\" ✓"), value(0.5f64), value<Option<u64>>(.None), value(true)])?
     assert rows == [Row { a: 7, b: "it's \"7\" ✓", c: 0.5, d: .None, e: 1 }]
 }
 
@@ -134,34 +188,184 @@ test "what can't be done is refused, and says why" {
 }
 
 test "what a table refers to has to be there" {
-    let image: Vec<u8> = with_schema([], 0, ["CREATE TABLE people (id INTEGER PRIMARY KEY)", "CREATE TABLE dogs (owner INTEGER NOT NULL REFERENCES people)"])?
+    let file: File = made(["CREATE TABLE people (id INTEGER PRIMARY KEY)", "CREATE TABLE dogs (owner INTEGER NOT NULL REFERENCES people)"])?
     let dog: Statement = run("INSERT INTO dogs VALUES (7)")
-    let stray = try changed(image, 0, [dog.clone()])
-    assert stray is .Err(.Failed(_))
-    let _ = changed(image, 0, [run("INSERT INTO people VALUES (7)"), dog])?
+    provide { Source.Of(std.Map.new()) } {
+        let stray = try change(mut file, 0, [dog.clone()])
+        assert stray is .Err(.Failed(_))
+        change(mut file, 0, [run("INSERT INTO people VALUES (7)"), dog])?
+    }
 }
 
 @derive(std.Json, Eq, Show)
 priv struct Time { now: str }
 
 test "the time is that of the actor" {
-    assert fresh()?.query<Time>("SELECT datetime('now') AS now")? == [Time { now: "2023-11-14 22:13:20" }]
+    let file: File = made([])?
+    assert rows<Time>(mut file, "SELECT datetime('now') AS now")? == [Time { now: "2023-11-14 22:13:20" }]
 }
 
-test "pages of different versions aren't read as one database" {
-    let image: Vec<u8> = with_schema([], 0, NOTES.schema)?
-    let pages: Vec<Option<Page>> = [.Some(Page { version: 4, data: std.enc.base64_str(page(image, i), .Standard) }) for i in 0..image.len() / PAGE_BYTES]
-    let head = Head { version: 4, pages: [4 for _ in 0..pages.len()], by: "" }
-    assert image_of(head, pages) == .Some(image)
-    // A view reads one page after the other, and somebody may write in between.
-    for i in 0..pages.len() {
-        let torn: Vec<Option<Page>> = pages.clone()
-        if pages[i] is .Some(one) { torn[i] = .Some(Page { version: 5, data: one.data.clone() }) }
-        assert image_of(head, torn) is .None
-        torn[i] = .None
-        assert image_of(head, torn) is .None
+/// What Restate has, but not what is called `gone`. It notes what it is asked for.
+priv shareable service Asked { fn names() -> Vec<str>; fn times() -> u64 }
+
+priv layer Source.Noted(all: std.Map<str, str>, gone: str): Source, Asked {
+    let notes: std.sync.Shared<std.sync.Mutex<Vec<Vec<str>>>> = std.sync.Shared.new_mutex([])
+    fn read(names: Vec<str>) -> Vec<str> fails { durable.Stop } {
+        notes.with_mutex(|mut all: Vec<Vec<str>>| { all.push(names.clone()) })
+        let got: Vec<str> = []
+        for name in names {
+            let value: Option<str> = if name.starts_with(gone) { .None } else { try all.get(name) }
+            got.push(value ?? fail durable.Stop.Interrupted)
+        }
+        got
+    }
+    fn names() -> Vec<str> { notes.with_mutex(|mut all: Vec<Vec<str>>| -> Vec<str> {
+        let each: Vec<str> = []
+        for some in all { for name in some { each.push(name.clone()) } }
+        each
+    }) }
+    fn times() -> u64 { notes.with_mutex(|mut all: Vec<Vec<str>>| -> u64 { all.len() }) }
+}
+
+/// Of 5,000 notes.
+priv fn large() -> Shelf fails { durable.Stop } {
+    let file: File = made(NOTES.schema)?
+    let filler: str = std.text.repeat("and more ", 20)
+    let all: Vec<Statement> = []
+    for i in 0..50 { all.push(run("INSERT INTO notes (words) VALUES ${std.text.join(["('note ${i * 100 + j} $filler')" for j in 0..100], ",")}")) }
+    let shelf = Shelf {}
+    provide { Source.Of(std.Map.new()) } {
+        change(mut file, 0, all)?
+        if file.commit("a", "")? is .Some(commit) { shelf.keep(commit, file.head) }
+    }
+    assert shelf.head.pages > 400
+    shelf
+}
+
+priv fn note(mut file: File, id: u64) -> u64 needs { Source } fails { durable.Stop } { read<Note>(mut file, 0, "SELECT id, words FROM notes WHERE id = ?", [value(id)])?.len() }
+
+test "of a large database a statement reads what it needs, and once, and writes what it changes" {
+    let shelf: Shelf = large()?
+    provide { Source.Noted(shelf.all, "nothing") } {
+        let file: File = File.open(shelf.head)?
+        assert note(mut file, 4_321)? == 1
+        // The index, the first page, and the way down to the row.
+        assert Asked.names().len() <= 5
+        let before: u64 = Asked.names().len()
+        assert note(mut file, 4_321)? == 1 && Asked.names().len() == before
+        change(mut file, 0, [run("UPDATE notes SET words = 'else' WHERE id = 4321")])?
+        // More of it, as SQLite goes ahead when it reads one page after the other. But not all of it.
+        assert Asked.names().len() <= 40 && Asked.times() <= 16
+        let .Some(commit) = file.commit("b", "")? else { assert false; return }
+        assert commit.new.len() == 1 && commit.new[0].1.len < 1_000 && commit.gone.is_empty()
+        assert note(mut file, 4_321)? == 1
     }
 }
+
+test "what is read one after the other comes many pages at a time" {
+    let shelf: Shelf = large()?
+    provide { Source.Noted(shelf.all, "nothing") } {
+        let file: File = File.open(shelf.head)?
+        assert read<Note>(mut file, 0, "SELECT * FROM notes", [])?.len() == 5_000
+        assert Asked.times() * 2 < Asked.names().len()
+    }
+}
+
+test "why a page can't be read is why the statement fails" {
+    let shelf: Shelf = large()?
+    for gone in ["page 0 ", "page 1"] {
+        provide { Source.Noted(shelf.all, gone) } {
+            let file: File = File.open(shelf.head)?
+            let read = try read<Note>(mut file, 0, "SELECT * FROM notes", [])
+            assert read is .Err(.Interrupted)
+            let changed = try change(mut file, 0, [run("UPDATE notes SET words = words || '!'")])
+            assert changed is .Err(.Interrupted)
+        }
+    }
+}
+
+@derive(durable.ActorHandler)
+priv fn Diary.open_twice() needs { durable.Actor } fails { durable.Stop } {
+    let one: Db = NOTES.open()?
+    let other: Db = NOTES.open()?
+    one.commit([adds("one")])?
+    other.commit([adds("other")])?
+}
+
+// --- Whatever it does
+
+/// What somebody does with the tables.
+@derive(Copy, std.Json, Eq, Show, std.Draw)
+priv enum Step {
+    /// A text of so many bytes.
+    Add(u64)
+    /// Of every third row.
+    Change(u64)
+    Remove(u64)
+    Clean
+    /// Opens the tables again.
+    Reopen
+}
+
+@derive(std.Json, Show, std.Draw)
+priv struct Plan { steps: Vec<Step>, commits: u64, pages: u64, bytes: u64, at_once: u64 }
+
+priv const TALE: Tables = Tables { actor: "Diary", name: "tale", schema: ["CREATE TABLE lines (id INTEGER PRIMARY KEY, words TEXT NOT NULL)", "CREATE INDEX by_words ON lines (words)", "CREATE TABLE done (step INTEGER PRIMARY KEY)"] }
+
+priv fn Step.statements(step: Step, nth: u64) -> Vec<Statement> {
+    let does: Statement = match step {
+        .Add(len) => run("INSERT INTO lines (words) VALUES (?)", [value(noise(nth, len))]),
+        .Change(n) => run("UPDATE lines SET words = ? || id WHERE id % 3 = ?", [value("step $nth "), value(n % 3)]),
+        .Remove(n) => run("DELETE FROM lines WHERE id % 3 = ?", [value(n % 3)]),
+        .Clean | .Reopen => run("VACUUM"),
+    }
+    [does, run("INSERT INTO done VALUES (?)", [value(nth)])]
+}
+
+@derive(std.Json, Copy)
+priv struct Count { n: u64 }
+
+/// Does each of the steps once, however often it runs, and gives what is there then.
+@derive(durable.ActorHandler)
+priv fn Diary.tell(plan: Plan) -> Vec<Note> needs { durable.Actor } fails { durable.Stop } {
+    let limits = Limits { commits: plan.commits, pages: plan.pages, least_bytes: plan.bytes, most_bytes: plan.bytes, at_once: plan.at_once }
+    let db = Db { limits, ..TALE.open()? }
+    for i in 0..plan.steps.len() {
+        if (db.first<Count>("SELECT count(*) AS n FROM done WHERE step = ?", [value(i)])? ?? Count { n: 0 }).n > 0 { continue }
+        db.commit(plan.steps[i].statements(i))?
+        if plan.steps[i] == .Reopen { db = Db { limits, ..TALE.open()? } }
+    }
+    db.query<Note>("SELECT id, words FROM lines ORDER BY words, id")?
+}
+
+priv fn some_plan(mut t: std.Tape) -> Plan {
+    let steps: Vec<Step> = []
+    for _ in 0..t.uint_span(1, 5) {
+        steps.push(match t.pick(8) { 0 => .Clean, 1 => .Reopen, 2 => .Remove(t.pick(3)), 3 | 4 => .Change(t.pick(3)), _ => .Add([10u64, 900, 6_000, 12_000][t.pick(4)]) })
+    }
+    Plan { steps, commits: t.uint_span(1, 5), pages: t.uint_span(1, 12), bytes: [500u64, 5_000, 50_000][t.pick(3)], at_once: [8_000u64, 1_000_000][t.pick(2)] }
+}
+
+test "whatever is done to the tables, and wherever it crashes, they are what they would be without all this" {
+    verify.property(.{ name: "tables are tables", trials: 12 }) { mut t =>
+        let plan: Plan = some_plan(mut t)
+        let file: File = made(TALE.schema)?
+        for i in 0..plan.steps.len() { provide { Source.Of(std.Map.new()) } { change(mut file, 0, plan.steps[i].statements(i))? } }
+        let expected: Vec<Note> = rows<Note>(mut file, "SELECT id, words FROM lines ORDER BY words, id")?
+        let stories = provide { durable.Anything, Diary.Handlers } { durable.explore(Diary.tell_handler.of("ann"), plan, durable.Start { failures: 0 }) }
+        let wrong: Option<str> = stories.counterexample { end =>
+            let head: Head = end.state(head_of(TALE).of("ann")) ?? Head {}
+            // The pages, the index, the tail, and what the version before the last checkpoint needs.
+            let kept: Vec<str> = [name["tale//=".len..].clone() for name in end.names("Diary", "ann") if name.starts_with("tale//=")]
+            let needed: Vec<str> = TALE.left(end, "ann").names()
+            end.outcome == .Returned(expected.clone()) && head.ahead.is_empty() && kept.len() == needed.len() && kept.all { name => needed.contains(name) }
+        }
+        if wrong is .Some(story) { t.show("story", "$plan: $story") }
+        wrong is .None
+    }
+}
+
+priv fn Left.names(left: Left) -> Vec<str> { if left.file is .Some(file) { file.names() } else { [] } }
 
 test "a test fills the tables, and looks into them" {
     provide { durable.Anything, Diary.Handlers } {
@@ -170,5 +374,14 @@ test "a test fills the tables, and looks into them" {
             stories.expect_always("the old one is there") { end => end.outcome == .Returned(["old", "new"]) }
             stories.expect_always("both are kept") { end => NOTES.left(end, "ann").rows<Note>("SELECT id, words FROM notes") == .Some([Note { id: 1, words: "old" }, Note { id: 2, words: "new" }]) }
         }
+    }
+}
+
+test "a view whose pages are gone doesn't go on" {
+    provide { durable.Anything, Diary.Handlers } {
+        // The head, and nothing of what it tells of. Restate has it run again, and then it finds another head.
+        let state: Vec<durable.Held> = NOTES.holding("ann", [adds("old")])?[..1].to_vec()
+        let stories = durable.explore(Diary.read_handler.of("ann"), durable.Nothing {}, durable.Start { state, failures: 0 })
+        stories.expect_sometimes("it says why") { end => end.outcome is .Wrong(why) && why.contains("changed much") }
     }
 }

@@ -1,0 +1,111 @@
+/// What is kept of a file is the file, whatever is written and whenever it is folded.
+namespace sql;
+
+/// What Restate has for a key, and what it was asked for.
+struct Shelf { priv all: std.Map<str, str> = std.Map.new(), priv head: Head = Head {} }
+
+fn Shelf.keep(mut shelf: Shelf, commit: Commit, head: Head) {
+    for (name, value) in commit.new {
+        assert !shelf.all.contains(name)
+        shelf.all.insert(name.clone(), value.clone())
+    }
+    for name in commit.gone { assert shelf.all.remove(name) is .Some(_) }
+    shelf.head = head.clone()
+}
+
+/// All pages of a file as it is now.
+priv fn File.all(mut file: File) -> Vec<Vec<u8>> needs { Source } fails { durable.Stop } {
+    let count: u64 = file.len() / PAGE_BYTES
+    file.have([i for i in 0..count])?
+    [file.page(i) ?? [] for i in 0..count]
+}
+
+priv fn some_page(mut t: std.Tape, old: Option<Vec<u8>>) -> Vec<u8> {
+    let page: Vec<u8> = old.clone() ?? Vec.filled(PAGE_BYTES, 0)
+    for _ in 0..t.pick(4) { let at: u64 = [0u64, 20, 2_000, 4_095][t.pick(4)]; page[at] = t.pick(256).to_u8() }
+    page
+}
+
+test "each version is read as it was, and nothing is kept that none needs" {
+    verify.property(.{ name: "a file is its versions", trials: 1_500 }) { mut t =>
+        let limits = Limits { commits: t.uint_span(1, 8), pages: t.uint_span(1, 8), least_bytes: [100u64, 1_000, 100_000][t.pick(3)], most_bytes: 100_000 }
+        let shelf = Shelf {}
+        // The heads that somebody may still be at, each with its pages.
+        let versions: Vec<(Head, Vec<Vec<u8>>)> = [(Head {}, [])]
+        let file: File = File.empty()
+        let model: Vec<Vec<u8>> = []
+        for step in 0..t.uint_span(1, 30) {
+            provide { Source.Of(shelf.all) } {
+                match t.pick(6) {
+                    0 => { let count: u64 = t.pick(model.len() + 1); file.truncate(count * PAGE_BYTES); model.truncate(count) },
+                    // Another process, or the next invocation.
+                    1 => { file = File.open(shelf.head)?; model = versions[versions.len() - 1].1.clone() },
+                    2 | 3 => {
+                        let i: u64 = t.pick(model.len() + 3)
+                        while model.len() <= i { model.push(Vec.filled(PAGE_BYTES, 0)) }
+                        // SQLite may write a page that it never read.
+                        if t.bool() { file.have([i])? }
+                        model[i] = some_page(mut t, if t.bool() { .Some(model[i].clone()) } else { .None })
+                        let _ = file.write_at(i * PAGE_BYTES, model[i].view_of()) ?? 0
+                    },
+                    _ => {
+                        let came: Option<Commit> = file.commit("$step", "", limits)?
+                        if came is .Some(commit) {
+                            // It gets lost: the next one starts from what there is.
+                            if t.pick(5) == 0 { file = File.open(shelf.head)?; model = versions[versions.len() - 1].1.clone(); continue }
+                            let was: str = shelf.head.checkpoint.clone()
+                            shelf.keep(commit, file.head)
+                            // Those that were before the last checkpoint but one are over.
+                            if file.head.checkpoint != was { versions = versions.filter { one => one.0.checkpoint == was } }
+                            versions.push((file.head.clone(), model.clone()))
+                        }
+                    },
+                }
+            }
+            provide { Source.Of(shelf.all) } {
+                if file.all()? != model { t.show("now", "another after step $step"); return false }
+                for (head, pages) in versions { let then: File = File.open(head)?; if then.all()? != pages { t.show("version", "${head.version} is another after step $step"); return false } }
+                let names: Vec<str> = File.open(shelf.head)?.names()
+                if names.len() != shelf.all.len() || !names.all({ name => shelf.all.contains(name) }) { t.show("names", "$names"); return false }
+            }
+        }
+        true
+    }
+}
+
+test "the same again is no commit, and after a checkpoint the tail begins anew" {
+    let limits = Limits { pages: 2, least_bytes: 100_000 }
+    let file: File = File.empty()
+    let page: Vec<u8> = Vec.filled(PAGE_BYTES, 7)
+    let shelf = Shelf {}
+    for (i, is_checkpoint) in [(0u64, false), (1, false), (2, true), (0, false), (1, false)] {
+        provide { Source.Of(shelf.all.clone()) } {
+            page[9] += 1
+            file.have([i])?
+            let _ = file.write_at(i * PAGE_BYTES, page.view_of())?
+            let .Some(commit) = file.commit("${file.head.version}", "", limits)? else { assert false; return }
+            shelf.keep(commit, file.head)
+            assert file.head.tail.is_empty() == is_checkpoint
+            let _ = file.write_at(i * PAGE_BYTES, page.view_of())?
+            assert file.commit("same", "", limits)? is .None
+            // One that is written but the same isn't told of.
+            let other: File = file.clone()
+            let _ = other.write_at(i * PAGE_BYTES, page.view_of())?
+            let _ = other.write_at(other.len(), page.view_of())?
+            if other.commit("more", "", Limits { least_bytes: 100_000 })? is .Some(more) { assert more.new.len() == 1 && read_as<Entry>(more.new[0].1)?.changes.len() == 1 }
+        }
+        // Who opens it now goes on in the same way.
+        let opened: File = provide { Source.Of(shelf.all) } { File.open(shelf.head)? }
+        assert opened.chains.len() == file.chains.len() && opened.count == file.count
+    }
+}
+
+test "what changed is all that is kept of a change" {
+    verify.property(.{ name: "runs make the page", trials: 300 }) { mut t =>
+        let before: Vec<u8> = some_page(mut t, .None)
+        let now: Vec<u8> = some_page(mut t, .Some(before.clone()))
+        let runs: Vec<Run> = runs_between(before, now)
+        let again: Vec<u8> = before.clone()
+        Change { page: 0, is_new: false, runs: runs.clone() }.apply(mut again) && again == now && runs.len() <= 3 && (before != now || runs.is_empty())
+    }
+}

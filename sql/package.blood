@@ -5,4 +5,7 @@ Package {
         Dep { name: "durable", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
 }

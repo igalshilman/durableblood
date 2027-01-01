@@ -135,7 +135,7 @@ priv fn Session.write(mut s: Session, mut a: Attempt, at: u64) -> restate.Notifi
         .PeekPromise { name, .. } => s.vm.sys_peek_promise(name)?,
         .CompletePromise { name, result, .. } => s.vm.sys_complete_promise(name, value_of(result))?,
         // They don't compile in a handler with a journal.
-        .Keys { .. } | .IsCancelled | .Commit => NO_RESULT,
+        .Keys { .. } | .Unique | .IsCancelled | .Commit => NO_RESULT,
     }
 }
 

@@ -32,8 +32,13 @@ pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.act
 /// One of the parts of a value that is kept in many, for those who write a library. `check` leaves out all or none, and doesn't ask about what is
 /// in them. A trace tells only of the part "".
 pub fn Cell.part<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}$PART$id" } }
+/// A part that is written once, and never again. So what this process read or wrote of it, it doesn't ask Restate for. Have a name of
+/// `Actor.unique` in the id: what is written as such a part, and then isn't committed, this process believes all the same.
+pub fn Cell.fixed<T>(cell: Cell<T>, id: str) -> Cell<T> { cell.part("$FIXED$id") }
 /// No id has this in it.
 const PART: str = "//"
+priv const FIXED: str = "="
+fn is_fixed(key: str) -> bool { key.contains("$PART$FIXED") }
 fn is_part(key: str) -> bool { key.contains(PART) }
 fn is_untold(key: str) -> bool { is_part(key) && !key.ends_with(PART) }
 fn whole_of(key: str) -> str { std.text.split(key, PART)[0].clone() }
@@ -70,9 +75,19 @@ pub fn Write.all(move writes: Vec<Write>) -> Write {
 /// All of these writes and messages, or none of them. After it, they are there whatever happens.
 pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
     let Write { commands } = Write.all(move writes)
+    if commands.is_empty() { return }
+    let bytes: u64 = 0
+    for command in commands { if command is .Set { value, .. } { bytes += value.len } }
+    // Restate would refuse it, and it would try that again and again.
+    if bytes > MOST_BYTES { fail .Failed(Failure { message: "a commit of $bytes bytes: there may be $MOST_BYTES", code: 413 }) }
     for command in commands { let _ = Actor.begin(command, nothing_to_say, nothing_to_say)? }
     let _ = found(.Commit)?
 }
+
+const MOST_BYTES: u64 = 16 * 1_024 * 1_024
+
+/// Doesn't write them: for a library that was to commit them with something that went wrong.
+pub fn Write.leave(move writes: Vec<Write>) { let Write { .. } = Write.all(move writes) }
 
 /// The key of the actor.
 pub fn Actor.key() -> str needs { Actor } { Actor.running().key.clone() }
@@ -85,6 +100,9 @@ pub fn Actor.id() -> str needs { Actor } { Actor.running().id.clone() }
 
 /// The time, in milliseconds since the Unix epoch. When it runs again it is another.
 pub fn Actor.now() -> u64 needs { Actor } fails { Stop } { kept_as<u64>(found(.Now)? ?? "null")? }
+
+/// A name that nobody else has. When it runs again it is another.
+pub fn Actor.unique() -> str needs { Actor } fails { Stop } { kept_as<str>(found(.Unique)? ?? "null")? }
 
 /// Whether somebody cancelled this invocation, in this attempt or one before. An actor that calls others hears of it from them. Others ask, where
 /// it does no harm to stop: before the action that can't be undone.

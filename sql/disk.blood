@@ -1,0 +1,113 @@
+/// What SQLite takes for the files of a computer. The database is a `File`, and the journal that SQLite writes beside it is in memory, until
+/// the statements are done. This needs no `std.sys.Fs`, so nothing here can touch a real one.
+namespace sql;
+
+const DATABASE: str = "/db"
+/// A file is open under its number. Were one to get to the computer, it would be none there.
+priv const FIRST: u64 = 1_000_000
+
+priv struct Journal { name: str, is_there: bool, bytes: Vec<u8> }
+
+layer Disk(lent: std.sync.Shared<std.sync.Mutex<File>>): std.sys.Fs needs { Source } {
+    let journals: std.sync.Shared<std.sync.Mutex<Vec<Journal>>> = std.sync.Shared.new_mutex([])
+
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_of(number_of(journals, path)?, lent, journals) }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { stat_of(number_in(fd), lent, journals) }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { stat_of(number_in(fd), lent, journals).len }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { (try number_of(journals, path)) is .Ok(_) }
+    fn open(path: str, _how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw((FIRST + number_of(journals, path)?).to_i32()) }
+    fn open_mode_os(path: std.path.OsPath, _how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let name: str = path.to_str_lossy()
+        if (try number_of(journals, name)) is .Ok(_) { fail std.sys.io(.Exists, name) }
+        journals.with_mutex(|mut all: Vec<Journal>| { all.push(Journal { name: name.clone(), is_there: true, bytes: [] }) })
+        std.os.from_raw((FIRST + number_of(journals, name)?).to_i32())
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let _ = std.os.into_raw(move fd) }
+    fn remove(path: str) fails { std.sys.IoError } { journals.with_mutex(|mut all: Vec<Journal>| { for i in 0..all.len() { if all[i].name == path { all[i].is_there = false } } }) }
+
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let number: u64 = number_in(fd)
+        if number == 0 {
+            // It may take a while, and is not for a lock.
+            let file: File = lent.with_mutex(|mut it: File| -> File { std.mem.replace(mut it, File.empty()) })
+            let read = try file.read_at(at, len, mut into)
+            lent.with_mutex(|mut it: File| { std.mem.swap(mut it, mut file) })
+            return read?
+        }
+        journals.with_mutex(|mut all: Vec<Journal>| -> u64 {
+            let bytes: [u8] = all[number - 1].bytes.view_of()
+            let end: u64 = std.num.min(at + len, bytes.len)
+            if at >= end { return 0 }
+            into.push_bytes(bytes[at..end])
+            end - at
+        })
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let number: u64 = number_in(fd)
+        if number == 0 { return lent.with_mutex(|mut it: File| -> Result<u64, std.sys.IoError> { try it.write_at(at, bytes) })? }
+        journals.with_mutex(|mut all: Vec<Journal>| {
+            while all[number - 1].bytes.len() < at + bytes.len { all[number - 1].bytes.push(0) }
+            for i in 0..bytes.len { all[number - 1].bytes[at + i] = bytes[i] }
+        })
+        bytes.len
+    }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        let number: u64 = number_in(fd)
+        if number == 0 { return lent.with_mutex(|mut it: File| { it.truncate(len) }) }
+        journals.with_mutex(|mut all: Vec<Journal>| { all[number - 1].bytes.truncate(len) })
+    }
+
+    // Nobody else has these files, and they don't outlive the handler.
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {}
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {}
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } {}
+    fn temp_seed(_leaf: str) -> (i32, u64) { (1, 1) }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+
+    // SQLite doesn't do these.
+    fn read(_path: str) -> Vec<u8> fails { std.sys.IoError } { fail not_done() }
+    fn read_into(_path: str, mut _into: std.bytes.Bytes) fails { std.sys.IoError } { fail not_done() }
+    fn read_text(_path: str) -> str fails { std.sys.IoError, std.Malformed } { fail not_done() }
+    fn write(_path: str, _bytes: Vec<u8>) fails { std.sys.IoError } { fail not_done() }
+    fn list(_dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { fail not_done() }
+    fn rename(_from: str, _to: str) fails { std.sys.IoError } { fail not_done() }
+    fn create_dir_mode(_path: str, _mode: u32) fails { std.sys.IoError } { fail not_done() }
+    fn read_link(_path: str) -> str fails { std.sys.IoError } { fail not_done() }
+    fn resolve(_path: str) -> str fails { std.sys.IoError } { fail not_done() }
+    fn make_dir_all(_path: str) fails { std.sys.IoError } { fail not_done() }
+    fn remove_tree(_path: str) fails { std.sys.IoError } { fail not_done() }
+    fn read_some(_fd: std.os.Fd, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail not_done() }
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail not_done() }
+    fn copy_file_with(_from: str, _to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { fail not_done() }
+    fn read_into_os(_path: std.path.OsPath, mut _into: std.bytes.Bytes) fails { std.sys.IoError } { fail not_done() }
+    fn write_os(_path: std.path.OsPath, _bytes: Vec<u8>) fails { std.sys.IoError } { fail not_done() }
+    fn stat_os(_path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { fail not_done() }
+    fn stat_follow_os(_path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { fail not_done() }
+    fn exists_os(_path: std.path.OsPath) -> bool fails { std.sys.IoError } { fail not_done() }
+    fn remove_os(_path: std.path.OsPath) fails { std.sys.IoError } { fail not_done() }
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail not_done() }
+    fn link_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail not_done() }
+    fn create_dir_mode_os(_path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } { fail not_done() }
+    fn mmap_ro_os(_path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { fail not_done() }
+    fn mmap_ro_fd(_fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } { fail not_done() }
+    fn mmap_shm_ro_fd(_fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } { fail not_done() }
+}
+
+priv fn not_done() -> std.sys.IoError { std.sys.io(.Denied, "not for the tables of an actor") }
+
+priv fn number_in(fd: std.os.Fd) -> u64 { fd.borrow().raw_fd().to_u64() - FIRST }
+
+/// The database is 0, and the journals come after it.
+priv fn number_of(journals: std.sync.Shared<std.sync.Mutex<Vec<Journal>>>, path: str) -> u64 fails { std.sys.IoError } {
+    if path == DATABASE { return 0 }
+    let number: Option<u64> = journals.with_mutex(|mut all: Vec<Journal>| -> Option<u64> {
+        for i in 0..all.len() { if all[i].is_there && all[i].name == path { return .Some(i + 1) } }
+        .None
+    })
+    number ?? fail std.sys.io(.NotFound, path)
+}
+
+priv fn stat_of(number: u64, lent: std.sync.Shared<std.sync.Mutex<File>>, journals: std.sync.Shared<std.sync.Mutex<Vec<Journal>>>) -> std.sys.Stat {
+    let len: u64 = if number == 0 { lent.with_mutex(|mut it: File| -> u64 { it.len() }) } else { journals.with_mutex(|mut all: Vec<Journal>| -> u64 { all[number - 1].bytes.len() }) }
+    std.sys.Stat { kind: .File, len, modified: std.time.Timestamp { ns: 0 }, inode: number + 1, nlink: 1 }
+}

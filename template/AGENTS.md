@@ -300,15 +300,16 @@ pub const STOCK: sql.Tables = sql.Tables { actor: "Warehouse", name: "stock", sc
 | --- | --- |
 | `let stock: sql.Db = STOCK.open()?` | the database as it was committed last |
 | `stock.query<Item>("SELECT sku, qty FROM items WHERE qty < ?", [sql.value(3)])?`, `.first<Item>(..)?` | the rows, or the first if there is one. `Item` derives `std.Json` and has a field for each column. `true` is stored as 1, so read it as a number |
-| `let sold: durable.Write = stock.change([sql.run("UPDATE items SET qty = ? WHERE sku = ?", [sql.value(2), sql.value("pen")])])?` | all the statements or none. From then on `stock` shows them |
-| `durable.Actor.commit([sold, CELL.set(v), Shop.tell.message(x)])?` | keeps them, together with what else is in the commit. It doesn't compile to forget it |
+| `stock.commit([sql.run("UPDATE items SET qty = ? WHERE sku = ?", [sql.value(2), sql.value("pen")])])?` | runs the statements and commits what they did: all of it or none. From then on `stock` shows it |
+| `stock.commit([..], [CELL.set(v), Shop.tell.message(x)])?` | the same, and what else belongs in that commit |
 | `state: STOCK.holding("north", [sql.run("INSERT ..")])?` | in a test, for `Start`: what is there at the start |
 | `STOCK.left(end, "north").rows<Item>("SELECT ..") == .Some([..])` | in a law: what is there at the end |
 
 - **Read, decide, change, commit.** Nobody else writes while the handler runs, so you don't need a transaction to read first.
 - **To change the tables, add a statement at the end of `schema`.** It runs once on each database. Never edit one that may have run.
 - SQL that is wrong, or breaks a constraint, fails the handler for good. In SQL, `datetime('now')` is when the database was opened, and `random()` is refused.
-- The whole database is read each time it is opened. That is fine up to a few megabytes for each key, and not for more.
+- SQLite reads the pages that a statement needs, when it needs them, so an index helps here as it does anywhere. A process remembers what it read. A commit writes what changed.
+- A key can have 1 GiB. Open the tables once in a handler: if two of them write, the second fails.
 
 ### Testing actors
 

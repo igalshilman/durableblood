@@ -7,10 +7,15 @@ priv enum Deed {
     Read
     Write(u64)
     Erase
+    /// Asks for it, erases it meanwhile, and asks again.
+    Cross
     /// Writes under an id, and sends, in one commit.
     Tell(u64)
     Ids
     Clock
+    /// Writes a page that never changes, and which one is the last. Reads the last.
+    Turn(u64)
+    Look
     /// Whether it is cancelled.
     IsOff
     /// Calls, by one of two names.
@@ -26,6 +31,8 @@ priv enum Deed {
 
 priv const NOTE_KEPT: Cell<u64> = Cell { actor: "Actor", name: "kept" }
 priv const NOTES: Cell<u64> = Cell { actor: "Actor", name: "notes" }
+priv const PAGES: Cell<u64> = Cell { actor: "Actor", name: "pages" }
+priv const LAST_PAGE: Cell<str> = Cell { actor: "Actor", name: "last page" }
 priv const ACTING: Handler<Vec<Deed>, Vec<str>> = Handler { service: "Actor", name: "acts", kind: .Actor }
 priv const PEER: Handler<u64, u64> = Handler { service: "Peer", name: "peer", kind: .Exclusive }
 priv const WORK: Action<u64, u64> = Action { name: "work" }
@@ -39,10 +46,18 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Read => seen.push("${NOTE_KEPT.get()?}"),
             .Write(n) => Actor.commit([NOTE_KEPT.set(n)])?,
             .Erase => Actor.commit([NOTE_KEPT.clear()])?,
+            .Cross => {
+                let before: Pending<Option<u64>> = NOTE_KEPT.start()?
+                Actor.commit([NOTE_KEPT.clear()])?
+                seen.push("${before.wait()?}")
+                seen.push("${NOTE_KEPT.get()?}")
+            },
             .Tell(n) => Actor.commit([NOTES.at("$n").set(n), PEER.of("k").message(n), NOTE_KEPT.set(n)])?,
             .Ids => seen.push("${NOTES.ids()?}"),
             .IsOff => seen.push("${Actor.is_cancelled()?}"),
             .Clock => { let _ = Actor.now()? },
+            .Turn(n) => { let name: str = Actor.unique()?; Actor.commit([PAGES.fixed(name).set(n), LAST_PAGE.set(name)])? },
+            .Look => if LAST_PAGE.get()? is .Some(name) { seen.push("page ${PAGES.fixed(name).get()? ?? 99}") } else { seen.push("no page") },
             .Ask(n) => seen.push(heard(try PEER.of("k").call_as("ask $i", n))?),
             .Work(n) => seen.push(heard(try WORK.run_as("work $i", n))?),
             .Juggle(n) => {
@@ -89,9 +104,12 @@ priv struct AskedOf { priv id: str = "", priv input: u64, priv is_cancelled: boo
 
 priv struct Keeper {
     priv path: str = "/invoke/Actor/acts",
+    priv key: str = "key",
     /// What was committed.
     priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
     priv sent: Vec<str> = [],
+    /// What it was asked for of that.
+    priv reads: Vec<str> = [],
     priv asked: std.BTreeMap<str, AskedOf> = std.BTreeMap.new(),
     priv is_cancelled: bool = false,
     priv attempts: u32 = 0,
@@ -130,8 +148,8 @@ priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails
     k.visit = Visit.to(k.path, restate.recovery.CONTENT_TYPE)
     assert k.visit.head.status == 200 && k.visit.head.content_type == restate.recovery.CONTENT_TYPE
     let start = restate.pb.recovery.StartMessage {
-        id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
-        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
+        id: std.bytes.of_str("inv"), debug_id: "inv", key: k.key.clone(), input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
+        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
     }
     k.tell(restate.recovery.frame(start), false)?
 }
@@ -168,7 +186,8 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
         .GetStateAction => {
             let get: restate.pb.recovery.GetStateActionMessage = restate.recovery.decode<restate.pb.recovery.GetStateActionMessage>(raw)?
             k.awaited = .Some(get.result_id)
-            k.answer(get.result_id, if k.state.get_cloned("${if get.r#scope is .SystemInvocation { "its own " } else { "" }}${std.text.from_utf8_lossy(get.key.view_of())}") is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
+            if !(get.r#scope is .SystemInvocation) { k.reads.push(std.text.from_utf8_lossy(get.key.view_of())) }
+            k.answer(get.result_id, if k.state.get_cloned("${if get.r#scope is .SystemInvocation { "its own " } else if get.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(get.key.view_of())}") is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
         },
         // Of its own, and outside of a commit.
         .SetStateAction => {
@@ -179,7 +198,7 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
         // It runs again.
         .Error => k.is_down = true,
         .GetStateKeysAction => {
-            let keys: Vec<Vec<u8>> = k.state.keys_cloned().filter({ key => !key.starts_with("its own ") }).map { key => std.bytes.of_str(key) }
+            let keys: Vec<Vec<u8>> = k.state.keys_cloned().filter({ key => !key.starts_with("its own ") && !key.starts_with("apart ") }).map { key => std.bytes.of_str(key) }
             let id: u32 = restate.recovery.decode<restate.pb.recovery.GetStateKeysActionMessage>(raw)?.result_id
             k.awaited = .Some(id)
             k.answer(id, .StateKeys(restate.pb.recovery.StateKeys { keys }))
@@ -188,8 +207,8 @@ priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.Mess
             let group: restate.pb.recovery.AtomicGroupActionMessage = restate.recovery.decode<restate.pb.recovery.AtomicGroupActionMessage>(raw)?
             for one in group.actions {
                 match one.action {
-                    .Some(.SetState(set)) => { let value: restate.pb.recovery.Value = set.value ?? restate.pb.recovery.Value {}; k.state.insert(std.text.from_utf8_lossy(set.key.view_of()), value.content.view_of().to_vec()) },
-                    .Some(.ClearState(clear)) => { let _ = k.state.remove(std.text.from_utf8_lossy(clear.key.view_of())) },
+                    .Some(.SetState(set)) => { let value: restate.pb.recovery.Value = set.value ?? restate.pb.recovery.Value {}; k.state.insert("${if set.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(set.key.view_of())}", value.content.view_of().to_vec()) },
+                    .Some(.ClearState(clear)) => { let _ = k.state.remove("${if clear.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(clear.key.view_of())}") },
                     .Some(.Call(call)) => k.sent.push(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of())),
                     _ => assert false,
                 }
@@ -286,8 +305,8 @@ priv fn some_deeds(mut t: std.Tape, most: u64) -> Vec<Deed> {
 }
 
 priv fn some_deed(mut t: std.Tape) -> Deed {
-    match t.pick(12) {
-        0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, 10 => .IsOff, _ => .Work(t.pick(2)),
+    match t.pick(16) {
+        0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, 10 => .IsOff, 11 | 12 => .Turn(t.pick(3)), 13 => .Look, 14 => .Cross, _ => .Work(t.pick(2)),
     }
 }
 
@@ -352,6 +371,54 @@ priv fn is_foretold(mut t: std.Tape, deeds: Vec<Deed>, stories: Stories<Vec<str>
     }
     if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, called ${there.called()}, and did ${there.performed}") }
     is_told
+}
+
+/// Tells it all that Restate has to say.
+priv fn Keeper.go_through(mut k: Keeper, deeds: Vec<Deed>) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.output = .None
+    k.begin(std.json.encode(deeds))?
+    for _ in 0..50 { if !k.news.is_empty() { k.tell_next(false)? } }
+}
+
+test "what never changes is asked for once in a process, and not at all where it was written" {
+    let k: Keeper = Keeper.new()
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        k.go_through([.Turn(2)])?
+        // Not where `Cell.ids` looks.
+        assert k.state.keys_cloned().filter({ key => key.starts_with("apart ") }).len() == 1
+        k.go_through([.Look])?
+        assert k.output == .Some(.Ok("[\"page 2\"]"))
+        assert k.reads.all { key => key == "last page" }
+    }
+    // Another process.
+    k.reads = []
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        k.go_through([.Look])?
+        k.go_through([.Look, .Look])?
+        assert k.output == .Some(.Ok("[\"page 2\",\"page 2\"]"))
+        assert k.reads.filter({ key => key == "last page" }).len() == 2
+        assert k.reads.filter({ key => key != "last page" }).len() == 1
+    }
+}
+
+test "what may change is asked for once by an actor, and each time by a view" {
+    for (name, times) in [("checks", 1u64), ("peeks", 2)] {
+        let k: Keeper = Keeper { path: "/invoke/Tired/$name", ..Keeper.new() }
+        provide { std.sys.Clock.Test, Actor.World, OnRestate, Tired.Handlers } { k.go_through([])? }
+        assert k.output == .Some(.Ok("true")) && k.reads.len() == times
+    }
+}
+
+test "another key's page is another page" {
+    let k: Keeper = Keeper.new()
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        k.go_through([.Turn(2)])?
+        let last: Vec<u8> = k.state.get_cloned("last page") ?? []
+        let other = Keeper { key: "other", visit: Visit.over() }
+        other.state.insert("last page", last)
+        other.go_through([.Look])?
+        assert other.output == .Some(.Ok("[\"page 99\"]"))
+    }
 }
 
 test "whoever is cancelled cancels what it calls, until one has failed of it" {
@@ -478,6 +545,8 @@ test "an action that was started and isn't waited for is a mistake" {
 priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
 priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "stubborn", kind: .Actor }
 priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
+priv const PEEKS: Handler<Nothing, bool> = Handler { service: "Tired", name: "peeks", kind: .View }
+priv const CHECKS: Handler<Nothing, bool> = Handler { service: "Tired", name: "checks", kind: .Actor }
 priv const WHOSE: Handler<Nothing, str> = Handler { service: "Tired", name: "whose", kind: .Actor }
 priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
@@ -511,6 +580,8 @@ layer Tired.Handlers: Handlers needs { Actor, Journal } {
         // Goes on as if nothing was, when it is to wait.
         call.on(STUBBORN) { _ => let _ = try TIRES.get(); let _ = try Actor.commit([TIRES.set(1)]); Nothing {} }
         call.on(GAZE) { _ => TIRES.ids()? }?
+        call.on(PEEKS) { _ => TIRES.get()? == TIRES.get()? }?
+        call.on(CHECKS) { _ => TIRES.get()? == TIRES.get()? }?
         call.on(WHOSE) { _ => Actor.header("x-who") ?? "nobody" }
         call.on(CALLS_TWO) { _ => calls_two()? }?
         call.on(DOES_TWO) { _ => does_two()? }?
@@ -526,7 +597,7 @@ layer Half.World: Actions { fn perform(mut call: Performing) fails { Trouble } {
 layer Busy.World: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("busy") } }
 
 fn first_start(attempt: u32, headers: Vec<restate.pb.recovery.Header> = []) -> Vec<u8> {
-    restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt, next_result_id: 1, is_user_object_scope_partial_state: true, headers: headers.clone() })
+    restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt, next_result_id: 1, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, headers: headers.clone() })
 }
 
 /// Its attempt, with what it says to the start.
@@ -612,8 +683,8 @@ test "what an endpoint with actors says to anything else" {
         let _ = std.json.decode<std.json.Value>(v.text())?
         assert v.head.content_type == "application/vnd.restate.endpointmanifest.v6+json"
         assert v.text().contains("\"protocolMode\":\"BIDI_STREAM\",\"explicitRecoveryProtocol\":{\"minVersion\":1,\"maxVersion\":1},\"minProtocolVersion\":7,")
-        assert v.text().contains("{\"name\":\"Tired\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"twice\",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"")
-        assert v.text().contains("{\"name\":\"look\",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\"")
+        assert v.text().contains("{\"name\":\"Tired\",\"ty\":\"VIRTUAL_OBJECT\",\"handlers\":[{\"name\":\"twice\",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",\"enableLazyState\":true")
+        assert v.text().contains("{\"name\":\"look\",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",\"enableLazyState\":true")
         assert v.text().contains("{\"name\":\"Plain\",\"ty\":\"SERVICE\",\"handlers\":[{\"name\":\"say\",\"input\"")
     }
 }

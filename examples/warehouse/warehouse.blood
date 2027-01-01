@@ -30,21 +30,20 @@ pub fn Warehouse.book(asked: Move) -> i64 needs { durable.Actor } fails { durabl
     if stock.first<Move>("SELECT id, sku, qty FROM moves WHERE id = ?", [sql.value(asked.id)])? is .Some(_) { return there }
     if there + asked.qty < 0 { fail .Failed(durable.Failure { message: "there are $there of ${asked.sku}", code: 409 }) }
 
-    let booked: durable.Write = stock.change([
+    // The move and the message are one commit.
+    let messages: Vec<durable.Write> = if asked.qty < 0 && there + asked.qty < FEW { [Buyer.order.message(Item { sku: asked.sku.clone(), qty: 10 })] } else { [] }
+    stock.commit([
         sql.run("INSERT INTO moves (id, sku, qty) VALUES (?, ?, ?)", [sql.value(asked.id), sql.value(asked.sku), sql.value(asked.qty)]),
         sql.run("INSERT INTO items (sku, qty) VALUES (?, ?) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty", [sql.value(asked.sku), sql.value(asked.qty)]),
-    ])?
-    // The move and the message are one commit.
-    let writes: Vec<durable.Write> = [booked]
-    if asked.qty < 0 && there + asked.qty < FEW { writes.push(Buyer.order.message(Item { sku: asked.sku.clone(), qty: 10 })) }
-    durable.Actor.commit(writes)?
+    ], messages)?
     there + asked.qty
 }
 
 /// What there is of everything, and how often it was moved.
 @derive(durable.ActorView)
 pub fn Warehouse.report() -> Vec<Line> needs { durable.Actor } fails { durable.Stop } {
-    STOCK.open()?.query<Line>("SELECT sku, items.qty AS qty, count(*) AS moves FROM items JOIN moves USING (sku) GROUP BY sku ORDER BY sku")?
+    let db: sql.Db = STOCK.open()?
+    db.query<Line>("SELECT sku, items.qty AS qty, count(*) AS moves FROM items JOIN moves USING (sku) GROUP BY sku ORDER BY sku")?
 }
 
 @derive(durable.Service)

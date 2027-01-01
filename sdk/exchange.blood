@@ -3,7 +3,7 @@
 namespace durable;
 
 /// What it takes to go on with a request: the handlers, their journal, a place for the output, and the time.
-bundle Runtime = { Handlers, Replay, News, restate.Wire, restate.Wire.Reader, std.sys.Clock }
+bundle Runtime = { Handlers, Replay, News, Memory, restate.Wire, restate.Wire.Reader, std.sys.Clock }
 
 /// A request that goes on.
 enum Exchange {
@@ -70,7 +70,7 @@ fn Exchange.go_on(move exchange: Exchange, happened: Happened) -> (Exchange, Rep
 }
 
 /// Tells the side of the attempt, and gives back whether the handler knows more by that.
-priv fn Attempt.tell(mut a: Attempt, happened: Happened) -> bool needs { restate.Wire, std.sys.Clock } {
+priv fn Attempt.tell(mut a: Attempt, happened: Happened) -> bool needs { Memory, restate.Wire, std.sys.Clock } {
     match std.mem.take(mut a.side) {
         .Handler(session) => { let s: Session = session.into_inner(); let is_more: bool = s.take_note(mut a, happened); a.is_over = s.is_over(); a.side = .Handler(Box.new(s)); is_more },
         .Actor(acting) => { let s: Acting = acting.into_inner(); let is_more: bool = s.take_note(mut a, happened); a.is_over = s.vm.should_close_output(); a.side = .Actor(Box.new(s)); is_more },
@@ -79,7 +79,9 @@ priv fn Attempt.tell(mut a: Attempt, happened: Happened) -> bool needs { restate
 }
 
 /// What the attempt asks on Restate.
-layer News.OfRestate: News needs { restate.Wire, std.sys.Clock } { fn more(mut a: Attempt) -> bool { a.tell(.Asked) } }
+layer News.OfRestate: News needs { Memory, restate.Wire, std.sys.Clock } { fn more(mut a: Attempt) -> bool { a.tell(.Asked) } }
+
+bundle Runs = { Memory.OfProcess, Output, News.OfRestate, Journal.Replayed }
 
 /// Restate, for the tests that say what it says.
-bundle OnRestate = { Output, News.OfRestate, Journal.Replayed }
+bundle OnRestate = { std.sys.Random.Fixed, Runs }

@@ -1,0 +1,45 @@
+/// What a process remembers, and what it forgets.
+namespace durable;
+
+test "it holds so much, and forgets what nobody asked for in a while" {
+    verify.property(.{ name: "memory has an end", trials: 200 }) { mut t =>
+        let all = Remembered { most: 400 }
+        let ever: std.Map<str, str> = std.Map.new()
+        let is_right: bool = true
+        for i in 0..t.uint_span(1, 60) {
+            let key: str = "${t.pick(20)}"
+            let before: Option<str> = try ever.get(key)
+            if all.recall(key) is .Some(value) { is_right = is_right && before == .Some(value) }
+            else {
+                let value: str = before ?? std.text.repeat("$i", 1 + t.pick(30))
+                ever.insert(key.clone(), value.clone())
+                all.remember(key, value)
+            }
+            is_right = is_right && all.bytes() <= 400 + 62
+        }
+        is_right
+    }
+}
+
+test "what is asked for again and again stays" {
+    let all = Remembered { most: 400 }
+    all.remember("mine", "here")
+    for i in 0..100 {
+        assert all.recall("mine") == .Some("here")
+        all.remember("$i", std.text.repeat("x", 50))
+    }
+    assert all.recall("0") is .None
+}
+
+test "no two processes make the same name" {
+    let names: Vec<str> = []
+    for _ in 0..3 { provide { std.sys.Random.Live, Memory.OfProcess } { for _ in 0..3 { names.push(Memory.unique()) } } }
+    for i in 0..names.len() { assert !names[..i].any({ name => name == names[i] }) }
+}
+
+priv fn Remembered.bytes(all: Remembered) -> u64 {
+    let bytes: u64 = 0
+    for key in all.new.keys() { let value: Option<str> = try all.new.get(key); bytes += key.len + (value ?? "").len }
+    for key in all.old.keys() { let value: Option<str> = try all.old.get(key); bytes += key.len + (value ?? "").len }
+    bytes
+}

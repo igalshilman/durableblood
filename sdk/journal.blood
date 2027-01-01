@@ -101,6 +101,8 @@ pub enum Command {
     AwaitPromise { service: str, name: str }
     PeekPromise { service: str, name: str }
     CompletePromise { service: str, name: str, result: Result<str, Failure> }
+    /// Of an actor: see `Actor.unique`.
+    Unique
     /// Of an actor.
     IsCancelled
     /// The names of what an actor keeps that start with this, without that.
@@ -134,7 +136,7 @@ fn Command.owner(command: Command) -> Option<str> {
 ///
 /// What always works does, so that a handler can undo what it did without looking out for that. And
 /// so does a call: it is cancelled too, and tells what it did all the same. Nobody else would.
-priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .IsCancelled | .PeekPromise { .. } | .CompletePromise { .. } | .Commit | .Keys { .. } }
+priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever, .. } | .Call { .. } | .Get { .. } | .Now | .Unique | .IsCancelled | .PeekPromise { .. } | .CompletePromise { .. } | .Commit | .Keys { .. } }
 
 /// As a story tells it.
 impl std.Show for Command {
@@ -145,6 +147,7 @@ impl std.Show for Command {
             .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
             .Sleep { ms } => "a timer of $ms ms",
             .Now => "read the time",
+            .Unique => "make a name",
             .IsCancelled => "ask whether it is cancelled",
             .Get { key, .. } => "read ${if key.ends_with(PART) { whole_of(key) } else { key }}",
             .Set { key, value, .. } => "set ${if key.ends_with(PART) { whole_of(key) } else { key }} = $value",
