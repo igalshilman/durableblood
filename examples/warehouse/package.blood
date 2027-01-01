@@ -1,0 +1,8 @@
+Package {
+    name: "warehouse"
+    entry: "warehouse.main"
+    deps: [
+        Dep { name: "durable", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "sql", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

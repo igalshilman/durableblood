@@ -28,9 +28,10 @@ RESTATE_SERVER ?= .e2e/node_modules/.bin/restate-server
 ACTORS_SERVER ?= .e2e/actors-server
 
 # The simulations are slow. Whatever else has tests is fast.
-FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) pulse/ sdk/ examples/
+FAST = $(filter-out restate/sim/,$(sort $(dir $(wildcard restate/*/*_tests.blood)))) pulse/ sdk/ sql/ examples/
 SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(part)/*.blood)) restate/package.blood package.lock workspace.blood
 
+OF_ACTORS = wallet warehouse
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
 .PHONY: fast fmt bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
@@ -66,7 +67,7 @@ lint: build
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(foreach part,core log inbox wire vm recovery,$(wildcard restate/$(part)/*.blood))); then echo "the VMs touch the world"; exit 1; fi
 	@python3 sdk/service_tests.py && python3 template/service.py lint
 	@out=$$($(BLOOD) lint 2>&1) || failed=yes; \
-	names=$$(echo restate pulse pulse_bench durable $(EXAMPLES) | tr ' ' '|'); \
+	names=$$(echo restate pulse pulse_bench durable sql $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.\(Future\|Pending\))' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
@@ -101,7 +102,7 @@ slow: build .blood/simulated .blood/refused
 e2e: build
 	@mkdir -p .e2e
 	@if [ ! -e $(RESTATE_SERVER) ]; then npm install --silent --prefix .e2e @restatedev/restate-server@1.8.2; fi
-	@for example in $(EXAMPLES); do $(BLOOD) build $$example.main -o .e2e/$$example --dev || exit 1; done
+	@for example in $(filter-out $(OF_ACTORS),$(EXAMPLES)); do $(BLOOD) build $$example.main -o .e2e/$$example --dev || exit 1; done
 	@python3 sdk/as_fetched.py .fetched blood build app.main -o ../../.e2e/app --dev
 	@python3 sdk/as_fetched.py .fetched blood build tutorial.main -o ../../.e2e/tutorial --dev
 	for version in 7 8; do python3 sdk/e2e/run.py .e2e $(RESTATE_SERVER) $$version || exit 1; done
@@ -110,7 +111,7 @@ e2e: build
 e2e-actors: build
 	@mkdir -p .e2e
 	@if [ ! -s $(ACTORS_SERVER) ]; then docker run --rm --entrypoint cat ghcr.io/restatedev/restate:1.8.2-actors /usr/local/bin/restate-server > $(ACTORS_SERVER) && chmod +x $(ACTORS_SERVER); fi
-	@$(BLOOD) build wallet.main -o .e2e/wallet --dev
+	@for example in $(OF_ACTORS); do $(BLOOD) build $$example.main -o .e2e/$$example --dev || exit 1; done
 	python3 sdk/e2e/run.py .e2e $(ACTORS_SERVER) actors
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.

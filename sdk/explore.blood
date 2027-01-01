@@ -146,7 +146,7 @@ priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, inpu
             return Stories<Out> { endings: [Ending<Out> { outcome, story: first }], moments: [] }
         }
     }
-    let begins: Vec<str> = ["${held.at} is ${held.value} at the start" for held in start.state]
+    let begins: Vec<str> = ["${held.at} is ${held.value} at the start" for held in start.state if !is_untold(held.at)]
     for call in first.calls { begins.push("${call.who} is ${call.target}(${call.input})") }
     let endings: Vec<Ending<Out>> = []
     // The moments are gone through in the order they are found, so the first way to one is a short one.

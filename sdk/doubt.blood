@@ -185,12 +185,13 @@ fn Command.as_step(command: Command) -> Option<str> {
         .Run { action, .. } => .Some(action.clone()),
         .Call { target, .. } => .Some("call ${target.name()}"),
         .Send { target, .. } => .Some("send ${target.name()}"),
-        .Set { key, .. } => .Some("set $key"),
-        .Clear { key, .. } => .Some("clear $key"),
+        .Set { key, .. } => .Some("set ${whole_of(key)}"),
+        .Clear { key, .. } => .Some(if is_part(key) { "set ${whole_of(key)}" } else { "clear $key" }),
         .Complete { .. } => .Some("complete an awakeable"),
         .Sleep { ms } => .Some("a timer of $ms ms"),
         .CompletePromise { name, .. } => .Some("complete the promise $name"),
-        .Get { .. } | .Keys { .. } | .PeekPromise { .. } | .IsCancelled => .Some("$command"),
+        .Get { key, .. } => .Some("read ${whole_of(key)}"),
+        .Keys { .. } | .PeekPromise { .. } | .IsCancelled => .Some("$command"),
         .Now | .Awakeable { .. } | .AwaitPromise { .. } | .Commit => .None,
     }
 }

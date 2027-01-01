@@ -9,7 +9,7 @@ and stays, as its next use is much quicker.
 import hashlib, os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FETCHED = ["pulse", "pulse_bench", "restate", "sdk", "workspace.blood", "package.lock"]
+FETCHED = ["pulse", "pulse_bench", "restate", "sdk", "sql", "workspace.blood", "package.lock"]
 RELEASE = re.compile(r'url: "https://github\.com/[\w./-]+", rev: "([0-9a-f]{40})", path: "sdk"')
 
 def git(repo, *command):

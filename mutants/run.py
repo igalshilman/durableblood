@@ -237,7 +237,8 @@ def targets_of(copy, path):
     top, inner = path.split("/")[:2]
     if top == "examples": return [[f"examples/{inner}/"]]
     if top == "pulse": return [["pulse/"], ["sdk/"]]
-    if top == "sdk": return [["sdk/"], ["examples/"]]
+    if top == "sql": return [["sql/"], ["examples/warehouse/"]]
+    if top == "sdk": return [["sdk/"], ["sql/"], ["examples/"]]
     if path == "restate/package.blood": return [[]]
     parts = sorted(f"restate/{d}/" for d in os.listdir(os.path.join(copy, "restate")) if glob.glob(os.path.join(copy, "restate", d, "*_tests.blood")))
     return [[f"restate/{inner}/"], parts] if inner in SLICES else [parts]

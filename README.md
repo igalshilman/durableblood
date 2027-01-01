@@ -39,7 +39,8 @@ the second try may fail. Your code has to get that right, and it is hard to test
 - **The compiler catches the rest.** A handler that reads the clock or opens a socket doesn't compile, because it would do something else when Restate runs
   it again. Neither does a failure you forgot to handle.
 - **Services, [objects](template/tutorial/06_state.blood), [workflows](template/tutorial/15_workflow.blood) and
-  [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`.
+  [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`. An actor can keep its data in
+  [SQL tables](examples/warehouse/warehouse.blood), and the tests explore those too.
 - **Made for coding agents.** There is one guide to read and one command, `make try`, that says what is wrong.
 
 ## Start here
@@ -72,11 +73,12 @@ The [examples](examples) are complete services:
 - [`signup`](examples/signup) mails a link and sends reminders for days
 - [`lock`](examples/lock) gives a lock to whoever has waited longest
 - [`wallet`](examples/wallet) keeps money and orders in actors
+- [`warehouse`](examples/warehouse) is an actor with SQL tables
 - [`agent`](examples/agent) lets a model use tools, and asks a person before it does anything harmful
 
 To use the SDK in a project you already have, add this dependency. A commit is a release, and `package.lock` pins its contents.
 [`template/workspace.blood`](template/workspace.blood) shows the permissions it needs, and [`template/package.blood`](template/package.blood)
-what to add if your actions talk HTTP.
+what to add if your actions talk HTTP, or your actors use SQL.
 
 ```blood
 Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "9d6396814ff49299c5094e7d9b0892c00e88195b", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

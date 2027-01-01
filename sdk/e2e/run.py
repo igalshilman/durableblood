@@ -377,6 +377,36 @@ def wallet(process):
     kill(crashing)
     expect("whoever started it sees nothing of it", (process.poll(), money()), (None, before - 45))
 
+def warehouse(process):
+    def book(id, qty, sku="pen", at="north"): return call(f"Warehouse/{at}/book", {"id": id, "sku": sku, "qty": qty})
+    def report(at="north"): return call(f"Warehouse/{at}/report")
+    expect("a view of tables that nobody wrote", report(), (200, []))
+    expect("an actor writes into its tables", (book("1", 5), book("2", -1)), ((200, 5), (200, 4)))
+    expect("once, whoever asks again", book("2", -1), (200, 4))
+    expect("and not what can't be", book("3", -9)[0], 409)
+    expect("SQL counts", report(), (200, [{"sku": "pen", "qty": 4, "moves": 2}]))
+    expect("a message goes with what is written", (book("4", -2), bool(eventually("more is bought", lambda: "buys 10 of pen" in log_of("warehouse")))), ((200, 2), True))
+    dies(process)
+    process = start_example("warehouse")
+    expect("the tables are there afterwards", (book("4", -2), report()), ((200, 2), (200, [{"sku": "pen", "qty": 2, "moves": 3}])))
+
+    # Who reads while others write sees all of a commit: each books one.
+    booked = at_once(*[(f"Warehouse/busy/{what}", {"id": str(n), "sku": "pen", "qty": 1} if what == "book" else None) for n in range(40) for what in ("book", "report")])
+    expect("many write and read", ({status for status, _ in booked}, sorted(said for _, said in booked if isinstance(said, int))), ({200}, list(range(1, 41))))
+    expect("and a view never sees half of it", {lines[0]["qty"] - lines[0]["moves"] for _, lines in booked if isinstance(lines, list) and lines}, {0})
+
+    # Each is there four times, with the indexes.
+    names = [f"{n:02}" + "x" * 30_000 for n in range(20)]
+    began = time.time()
+    expect("large tables are written", [book(name[:2], 7, name, "large")[1] for name in names], [7] * 20)
+    wrote = time.time()
+    expect("and read", [(line["sku"], line["qty"]) for line in report("large")[1]], [(name, 7) for name in names])
+    read = time.time()
+    # These may be too large to come with the request. Then a view reads one page after the other.
+    booked = at_once(*[(f"Warehouse/large/{what}", {"id": f"again {n}", "sku": names[n], "qty": 7} if what == "book" else None) for n in range(8) for what in ("book", "report")])
+    expect("and read while others write", ({status for status, _ in booked}, {line["qty"] - 7 * line["moves"] for _, lines in booked if isinstance(lines, list) for line in lines}), ({200}, {0}))
+    print(f"    2 MB: {(wrote - began) / 20 * 1000:.0f} ms for each of 20 commits, {(read - wrote) * 1000:.0f} ms to read them, {time.time() - read:.1f} s for 8 more of both at once", flush=True)
+
 def never_reads(port):
     """Asks for the manifest again and again, and takes nothing of what it is sent."""
     def frame(kind, flags, stream, body): return struct.pack(">I", len(body))[1:] + struct.pack(">BBI", kind, flags, stream) + body
@@ -428,7 +458,7 @@ def main():
           RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT="1s", RESTATE_DEFAULT_INACTIVITY_TIMEOUT="1s",
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version != "7").lower())
-    checks = [wallet] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
+    checks = [wallet, warehouse] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
         eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}"})[0] == 201, 60)

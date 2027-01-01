@@ -1,0 +1,144 @@
+/// SQL for an actor: each key has an SQLite database of its own, which Restate keeps with the rest of what the actor committed.
+///
+/// The database is a value in the memory of the handler. It is read when it is opened, and its changes are writes for
+/// `durable.Actor.commit`, like those of a cell. So what holds for an actor holds for its tables, and a test explores both.
+///
+/// It is read as a whole. That is for what one key has, up to a few megabytes, and not for a warehouse.
+namespace sql;
+
+/// The tables that an actor keeps for each key.
+pub struct Tables {
+    pub actor: str,
+    pub name: str,
+    /// The statements that make the tables, in order. To change the tables add one at the end. Those that ran on a key never run there
+    /// again, so leave them as they are.
+    pub schema: Vec<str>,
+}
+
+/// The database of one key.
+pub struct Db {
+    priv tables: Tables,
+    /// As the handler sees it.
+    priv image: Vec<u8>,
+    /// As it is when all its changes are committed.
+    priv kept: Vec<u8>,
+    priv head: Head,
+    /// What `datetime('now')` is: when it was opened.
+    priv now_ms: u64,
+}
+
+/// An SQL statement that changes something.
+pub struct Statement { priv text: str, priv values: Vec<Value> }
+
+/// What stands for a `?`. It is JSON: see `value`.
+pub struct Value { priv json: str }
+
+/// What is kept of the whole.
+@derive(std.Json)
+struct Head {
+    version: u64,
+    /// The version in which each page was written. A view reads one page after the other while a handler may write them, and so knows.
+    pages: Vec<u64>,
+    /// The statements that made this version, for people.
+    by: str,
+}
+
+@derive(std.Json)
+struct Page { version: u64, data: str }
+
+/// A commit writes whole pages, and mostly few of them. So they are small.
+const PAGE_BYTES: u64 = 1_024
+/// Restate takes no larger commit.
+const MOST_CHANGED_PAGES: u64 = 6_144
+
+/// A number, a text, `true` as 1, or `.None` as NULL. Whatever else there is becomes the text of its JSON.
+pub fn value<T: std.Json>(x: T) -> Value { Value { json: std.json.encode(x) } }
+
+/// A statement for `Db.change`, with a value for each `?`.
+pub fn run(text: str, move values: Vec<Value> = []) -> Statement { Statement { text: text.clone(), values } }
+
+/// The database as it was committed last. What is new in the schema is in it, and is kept with the next change.
+pub fn Tables.open(tables: Tables) -> Db needs { durable.Actor } fails { durable.Stop } {
+    let head: Head = head_of(tables).get()? ?? Head { version: 0, pages: [], by: "" }
+    let asked: Vec<durable.Pending<Option<Page>>> = []
+    for i in 0..head.pages.len() { asked.push(page_of(tables, i).start()?) }
+    let pages: Vec<Option<Page>> = []
+    for one in move asked { pages.push(one.wait()?) }
+    // Restate has the view run again.
+    let .Some(image) = image_of(head, pages) else { fail durable.Actor.cant_read("the tables `${tables.name}` changed while they were read") }
+    let now_ms: u64 = durable.Actor.now()?
+    Db { tables: tables.clone(), image: with_schema(image, now_ms, tables.schema)?, kept: image.clone(), head, now_ms }
+}
+
+/// The pages as one, if they are those of this version.
+priv fn image_of(head: Head, pages: Vec<Option<Page>>) -> Option<Vec<u8>> {
+    let image: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..head.pages.len() {
+        let .Some(page) = pages[i] else { return .None }
+        let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec_with(std.bytes.of_str(page.data).view_of(), .Standard, .Strict)
+        if page.version != head.pages[i] { return .None }
+        image.push_bytes((bytes ?? []).view_of())
+    }
+    .Some(image.view_of().to_vec())
+}
+
+/// The rows, each as a `T`: a struct that derives `std.Json` and has a field for each column of the result.
+pub fn Db.query<T: std.Json>(db: Db, text: str, values: Vec<Value> = []) -> Vec<T> fails { durable.Stop } {
+    read<T>(db.image, db.now_ms, text, values)?
+}
+
+/// The first row, if there is one.
+pub fn Db.first<T: std.Json>(db: Db, text: str, values: Vec<Value> = []) -> Option<T> fails { durable.Stop } {
+    for row in move read<T>(db.image, db.now_ms, text, values)? { return .Some(row) }
+    .None
+}
+
+/// Runs the statements, all of them or none. From here on `db` shows what they did, and when the actor commits what this gives it is kept.
+pub fn Db.change(mut db: Db, statements: Vec<Statement>) -> durable.Write fails { durable.Stop } {
+    let image: Vec<u8> = changed(db.image, db.now_ms, statements)?
+    let before: u64 = db.head.pages.len()
+    let head = Head { version: db.head.version + 1, pages: [], by: std.text.join([one.text.clone() for one in statements], "; ") }
+    for i in 0..image.len() / PAGE_BYTES { head.pages.push(if i < before && page(image, i) == page(db.kept, i) { db.head.pages[i] } else { head.version }) }
+    let new: Vec<u64> = [i for i in 0..head.pages.len() if head.pages[i] == head.version]
+    if new.len() > MOST_CHANGED_PAGES { fail failed("they change more than a commit can hold") }
+
+    let writes: Vec<durable.Write> = [head_of(db.tables).set(head)]
+    for i in head.pages.len()..before { writes.push(page_of(db.tables, i).clear()) }
+    for i in new { writes.push(page_of(db.tables, i).set(Page { version: head.version, data: std.enc.base64_str(page(image, i), .Standard) })) }
+    db.image = image.clone()
+    db.kept = image
+    db.head = head
+    durable.Write.all(move writes)
+}
+
+priv fn page(image: Vec<u8>, i: u64) -> [u8] from { image } { image[i * PAGE_BYTES..(i + 1) * PAGE_BYTES] }
+
+priv fn head_of(tables: Tables) -> durable.Cell<Head> { durable.Cell<Head> { actor: tables.actor.clone(), name: tables.name.clone() }.part("") }
+priv fn page_of(tables: Tables, i: u64) -> durable.Cell<Page> { durable.Cell<Page> { actor: tables.actor.clone(), name: tables.name.clone() }.part("$i") }
+
+// --- For tests
+
+/// What the key holds at the start, when these statements made it: for `durable.Start`.
+pub fn Tables.holding(tables: Tables, key: str, statements: Vec<Statement>) -> Vec<durable.Held> fails { durable.Stop } {
+    let image: Vec<u8> = changed(with_schema([], 0, tables.schema)?, 0, statements)?
+    let count: u64 = image.len() / PAGE_BYTES
+    let held: Vec<durable.Held> = [page_of(tables, i).of(key).holding(Page { version: 1, data: std.enc.base64_str(page(image, i), .Standard) }) for i in 0..count]
+    held.push(head_of(tables).of(key).holding(Head { version: 1, pages: [1 for _ in 0..count], by: "the test" }))
+    held
+}
+
+/// What a key holds at the end, or at a moment: `STOCK.left(end, "ann").rows<Item>("SELECT ..")`.
+pub struct Left { priv image: Option<Vec<u8>>, priv now_ms: u64 }
+
+pub fn Tables.left<Out>(tables: Tables, end: durable.Ending<Out>, key: str) -> Left {
+    let head: Head = end.state(head_of(tables).of(key)) ?? Head { version: 0, pages: [], by: "" }
+    let pages: Vec<Option<Page>> = [end.state(page_of(tables, i).of(key)) for i in 0..head.pages.len()]
+    let image: Option<Vec<u8>> = if image_of(head, pages) is .Some(kept) { try with_schema(kept, 0, tables.schema) } else { .None }
+    Left { image, now_ms: end.time() }
+}
+
+/// `.None` if the SQL is wrong, or the rows aren't such.
+pub fn Left.rows<T: std.Json>(left: Left, text: str, values: Vec<Value> = []) -> Option<Vec<T>> {
+    let .Some(image) = left.image else { return .None }
+    try read<T>(image, left.now_ms, text, values)
+}

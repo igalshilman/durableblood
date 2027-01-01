@@ -244,6 +244,7 @@ fn Story.write(mut story: Story, at: u64, i: u64, kind: Kind, is_to_be_cancelled
         if story.calls[at].has_done(command) { story.tell("$line again") } else { match command {
             .Run { action, input, .. } => story.tell_of(at, line, Event { what: .Asked, name: action.clone(), value: .Some(input.clone()) }),
             .Call { target, input, .. } | .Send { target, input, .. } => story.tell_of(at, line, Event { what: .Asked, value: .Some(input.clone()), ..target.event() }),
+            .Get { key, .. } | .Set { key, .. } | .Clear { key, .. } if is_untold(key) => {},
             _ => story.tell(line),
         } }
     }

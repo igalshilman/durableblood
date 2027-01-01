@@ -124,6 +124,8 @@ fn Stories.all_said<Out>(stories: Stories<Out>) -> Vec<Said> {
         for call in ending.story.calls {
             let who: str = call.target.name()
             for entry in call.steps() {
+                // What a library keeps is its own affair.
+                if entry.command is .Set { key, .. } && is_part(key) { continue }
                 let _ = entry.command.rewritten { path, json => note(mut found, who, path, json); json.clone() }
             }
             if call.id == EXPLORED && call.status is .Over(.Ok(text)) {

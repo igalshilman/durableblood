@@ -13,7 +13,7 @@ def main():
         shutil.copytree(os.path.dirname(HERE), copy, ignore=shutil.ignore_patterns(".*", "node_modules", "target", "examples", "template", "mutants", "differential", "*_tests.blood", "*.corpus"))
         with open(os.path.join(copy, "workspace.blood")) as workspace: text = workspace.read()
         with open(os.path.join(copy, "workspace.blood"), "w") as workspace:
-            workspace.write(re.sub(r"members: \[.*?\]", 'members: ["pulse", "restate", "sdk", "sdk/refused"]', text, flags=re.S))
+            workspace.write(re.sub(r"members: \[.*?\]", 'members: ["pulse", "restate", "sdk", "sql", "sdk/refused"]', text, flags=re.S))
         ran = subprocess.run(["blood", "check", "--all-errors"], cwd=copy, capture_output=True, text=True)
     said = ran.stdout + ran.stderr
     told = {line: why for why, line in re.findall(r"rejected derive_attr: (.*) \(in sdk/refused/refused\.blood:(\d+):", said)}

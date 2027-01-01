@@ -4,6 +4,7 @@ Workspace {
     // What the dependencies of the dependencies may touch.
     grants: [
         Grant { via: ["durable", "pulse"], source: .Git { url: "https://github.com/igalshilman/durableblood.git", path: "pulse" }, caps: [.Clock, .Net, .Process, .Scheduler] }
+        // Grant { via: ["sql", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]

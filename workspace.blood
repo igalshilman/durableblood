@@ -1,5 +1,5 @@
 Workspace {
-    members: ["pulse", "pulse_bench", "restate", "sdk", "examples/*"]
+    members: ["pulse", "pulse_bench", "restate", "sdk", "sql", "examples/*"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

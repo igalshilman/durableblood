@@ -279,3 +279,15 @@ test "a rule that is never used waits until the other laws were asked" {
         assert stories.unused == .Some("in none of 1 stories: a timer gives 5 ms when it is `Day.Before`")
     }
 }
+
+test "what is kept in parts is left out, and told, as one" {
+    let whole: Cell<u64> = Cell { actor: "Book", name: "pages" }
+    for part in [whole.part(""), whole.part("1"), whole.part("2")] {
+        assert Command.Set { service: "Book", key: part.name.clone(), value: "1" }.as_step() == .Some("set pages")
+        assert Command.Clear { service: "Book", key: part.name.clone() }.as_step() == .Some("set pages")
+        assert Command.Get { service: "Book", key: part.name.clone() }.as_step() == .Some("read pages")
+        assert is_untold(part.name) == (part.name != whole.part("").name)
+    }
+    // No id makes one.
+    assert !is_part(whole.at("/").at("a//b").name)
+}

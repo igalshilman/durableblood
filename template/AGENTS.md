@@ -287,6 +287,31 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
   [the wallet](https://github.com/igalshilman/durableblood/blob/main/examples/wallet/wallet.blood). After a crash another one may be the first. So decide by it, commit that, and go by what is committed.
 - A handler of an actor that waits holds its key, as an `Exclusive` one. Views go on.
 
+### SQL tables
+
+An actor can keep its data in SQL tables: each key has an SQLite database of its own, which Restate stores. Uncomment the line for `sql` in `package.blood` and in
+`workspace.blood`, and run `~/.blood/bin/blood pkg lock`. [The warehouse](https://github.com/igalshilman/durableblood/blob/main/examples/warehouse/warehouse.blood) is a whole example.
+
+```blood
+pub const STOCK: sql.Tables = sql.Tables { actor: "Warehouse", name: "stock", schema: ["CREATE TABLE items (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)"] }
+```
+
+| | |
+| --- | --- |
+| `let stock: sql.Db = STOCK.open()?` | the database as it was committed last |
+| `stock.query<Item>("SELECT sku, qty FROM items WHERE qty < ?", [sql.value(3)])?`, `.first<Item>(..)?` | the rows, or the first if there is one. `Item` derives `std.Json` and has a field for each column. `true` is stored as 1, so read it as a number |
+| `let sold: durable.Write = stock.change([sql.run("UPDATE items SET qty = ? WHERE sku = ?", [sql.value(2), sql.value("pen")])])?` | all the statements or none. From then on `stock` shows them |
+| `durable.Actor.commit([sold, CELL.set(v), Shop.tell.message(x)])?` | keeps them, together with what else is in the commit. It doesn't compile to forget it |
+| `state: STOCK.holding("north", [sql.run("INSERT ..")])?` | in a test, for `Start`: what is there at the start |
+| `STOCK.left(end, "north").rows<Item>("SELECT ..") == .Some([..])` | in a law: what is there at the end |
+
+- **Read, decide, change, commit.** Nobody else writes while the handler runs, so you don't need a transaction to read first.
+- **To change the tables, add a statement at the end of `schema`.** It runs once on each database. Never edit one that may have run.
+- SQL that is wrong, or breaks a constraint, fails the handler for good. In SQL, `datetime('now')` is when the database was opened, and `random()` is refused.
+- The whole database is read each time it is opened. That is fine up to a few megabytes for each key, and not for more.
+
+### Testing actors
+
 A test has an actor crash once, wherever it waits: `crashes: 1` in `Start`, unless you say `0`. `end.performed(..)` tells what
 the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` count what goes by the same name once.
 

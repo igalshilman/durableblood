@@ -24,10 +24,19 @@ pub shareable service Actor {
 pub struct Cell<T> { pub actor: str, pub name: str }
 
 /// Something for `durable.Actor.commit`. It doesn't compile to forget it.
-pub linear struct Write { priv command: Command }
+pub linear struct Write { priv commands: Vec<Command> }
 
 /// One of many values of that name: `PAID.at(order.id)`.
 pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}/${without_slash(id)}" } }
+
+/// One of the parts of a value that is kept in many, for those who write a library. `check` leaves out all or none, and doesn't ask about what is
+/// in them. A trace tells only of the part "".
+pub fn Cell.part<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}$PART$id" } }
+/// No id has this in it.
+const PART: str = "//"
+fn is_part(key: str) -> bool { key.contains(PART) }
+fn is_untold(key: str) -> bool { is_part(key) && !key.ends_with(PART) }
+fn whole_of(key: str) -> str { std.text.split(key, PART)[0].clone() }
 
 /// An id may be whatever somebody sent. Without this, `PAID.at("a/b")` would be the same as `PAID.at("a").at("b")`.
 priv fn without_slash(id: str) -> str { std.text.replace(std.text.replace(id, "%", "%25"), "/", "%2F") }
@@ -37,19 +46,30 @@ pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Actor } fails {
     if found(.Get { service: cell.actor.clone(), key: cell.name.clone() })? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
 }
 
+/// Asks for the value, and waits only when the handler does: for those who read many.
+pub fn Cell.start<T: std.Json>(cell: Cell<T>) -> Pending<Option<T>> needs { Actor } fails { Stop } {
+    Pending<Option<T>> { slot: Actor.begin(.Get { service: cell.actor.clone(), key: cell.name.clone() }, nothing_to_say, nothing_to_say)? }
+}
+
 /// The ids that have a value: `PAID.at(id)` for each. In the order of the alphabet. Restate gives the names of all that the actor keeps for it,
 /// so whoever keeps many thousands and needs a few has a cell with their ids.
 pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Actor } fails { Stop } {
     kept_as<Vec<str>>(found(.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" })? ?? "[]")?
 }
 
-pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { command: .Set { service: cell.actor.clone(), key: cell.name.clone(), value: std.json.encode(value) } } }
-pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { command: .Clear { service: cell.actor.clone(), key: cell.name.clone() } } }
+pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { commands: [.Set { service: cell.actor.clone(), key: cell.name.clone(), value: std.json.encode(value) }] } }
+pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { commands: [.Clear { service: cell.actor.clone(), key: cell.name.clone() }] } }
+
+/// Many as one: for those who write a library.
+pub fn Write.all(move writes: Vec<Write>) -> Write {
+    let all: Vec<Command> = []
+    for write in move writes { let Write { commands } = move write; for command in commands { all.push(command.clone()) } }
+    Write { commands: all }
+}
 
 /// All of these writes and messages, or none of them. After it, they are there whatever happens.
 pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
-    let commands: Vec<Command> = []
-    for write in move writes { let Write { command } = move write; commands.push(command) }
+    let Write { commands } = Write.all(move writes)
     for command in commands { let _ = Actor.begin(command, nothing_to_say, nothing_to_say)? }
     let _ = found(.Commit)?
 }
@@ -83,7 +103,7 @@ pub fn Handler.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler
 
 /// Has the handler called when it is committed, or so long after that.
 pub fn Handler.message<In: std.Json, Out>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) -> Write {
-    Write { command: .Send { target: target_of(handler), input: std.json.encode(input), delay_ms } }
+    Write { commands: [.Send { target: target_of(handler), input: std.json.encode(input), delay_ms }] }
 }
 
 /// Performs the action, by any name that is unique in this invocation. When this one runs again it is performed again: the `once` that it
