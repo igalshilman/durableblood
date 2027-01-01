@@ -81,7 +81,7 @@ To use the SDK in a project you already have, add this dependency. A commit is a
 what to add if your actions talk HTTP, or your actors use SQL.
 
 ```blood
-Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "b5379fa3feae95fa9a6d565a9c4ff7b5c5803951", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "bced63c263afc70ff3828e594df0de7f985616f9", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ```
 
 ## What it looks like
