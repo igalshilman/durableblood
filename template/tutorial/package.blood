@@ -2,7 +2,7 @@ Package {
     name: "tutorial"
     entry: "tutorial.main"
     deps: [
-        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "cd989effaebf578cbc220cf2b7b2f65e674d55ad", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "9b75e2f1fc6155fa861f9ddc85db6f4e8ab9048a", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
