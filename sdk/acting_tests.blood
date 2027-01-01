@@ -401,6 +401,26 @@ test "what never changes is asked for once in a process, and not at all where it
     }
 }
 
+test "whatever a process remembers, an actor does the same" {
+    verify.property(.{ name: "memory changes nothing", trials: 150 }) { mut t =>
+        let all: Vec<Vec<Deed>> = [[if t.bool() { Deed.Turn(t.pick(3)) } else { .Look } for _ in 0..t.uint_span(1, 4)] for _ in 0..t.uint_span(1, 6)]
+        let (memory, nth): (u64, u64) = (t.uint_span(1, 200), t.pick(4))
+        let much: Vec<str> = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { outputs_of(all)? }
+        let little: Vec<str> = provide { std.sys.Clock.Test, Actor.World, std.sys.Random.Fixed, Scratch.Torn(600, nth), Runs, Actor.Handlers } {
+            let _ = Memory.hold(memory, t.uint_span(1, 800), [])
+            outputs_of(all)?
+        }
+        much == little
+    }
+}
+
+priv fn outputs_of(all: Vec<Vec<Deed>>) -> Vec<str> needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    let k: Keeper = Keeper.new()
+    let outputs: Vec<str> = []
+    for deeds in all { k.go_through(deeds)?; outputs.push("${k.output}") }
+    outputs
+}
+
 test "what may change is asked for once by an actor, and each time by a view" {
     for (name, times) in [("checks", 1u64), ("peeks", 2)] {
         let k: Keeper = Keeper { path: "/invoke/Tired/$name", ..Keeper.new() }

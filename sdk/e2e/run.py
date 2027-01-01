@@ -31,10 +31,10 @@ def start(name, *command, **env):
     running.append(subprocess.Popen(command, stdout=log, stderr=log, cwd=work, env={**os.environ, **env}, start_new_session=True))
     return running[-1]
 
-def start_example(name, key=None, port=None):
+def start_example(name, key=None, port=None, **more):
     """All of them take requests of the server alone, but for the template, which nobody gave a key."""
     guarded = {} if name == "app" else {KEYS: key or id_in_log("server", r"(publickeyv1_\w+)")}
-    return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded)
+    return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded, **more)
 
 CROWD = 400
 # For all of them, here and in the programs that are started. A Mac gives 256.
@@ -415,6 +415,19 @@ def warehouse(process):
         process = start_example("warehouse")
         expect("none is lost, and none is there twice", {one.result()[0] for one in booking}, {200})
     expect("whoever is killed in the middle", [(line["sku"], line["qty"], line["moves"]) for line in report("long")[1]], [(f"item {n}", 43 if n < 6 else 42, 43 if n < 6 else 42) for n in range(7)])
+
+    # With hardly any memory it reads all of that from the file, which has no name.
+    dies(process)
+    process = start_example("warehouse", RESTATE_SQL_CACHE_MEMORY="4KiB")
+    large = report("large")
+    booked = at_once(*[(f"Warehouse/large/{what}", {"id": f"third {n}", "sku": names[n], "qty": 7} if what == "book" else None) for n in range(8) for what in ("book", "report")])
+    expect("with hardly any memory all is the same", ({status for status, _ in booked}, report("large")[1] == [dict(line, qty=line["qty"] + 7 * (n < 8), moves=line["moves"] + (n < 8)) for n, line in enumerate(large[1])]), ({200}, True))
+    if os.path.isdir("/proc/self/fd"): expect("and the file is used", max(map(nameless, watched(process))) > 10_000, True)
+
+def nameless(pid):
+    """How large the largest file is that it has open, and that nobody else can."""
+    files = [f"/proc/{pid}/fd/{fd}" for fd in os.listdir(f"/proc/{pid}/fd")]
+    return max([os.stat(file).st_size for file in files if "restate-cache-" in os.readlink(file)], default=0)
 
 def never_reads(port):
     """Asks for the manifest again and again, and takes nothing of what it is sent."""

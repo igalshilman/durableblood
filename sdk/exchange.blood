@@ -84,4 +84,4 @@ layer News.OfRestate: News needs { Memory, restate.Wire, std.sys.Clock } { fn mo
 bundle Runs = { Memory.OfProcess, Output, News.OfRestate, Journal.Replayed }
 
 /// Restate, for the tests that say what it says.
-bundle OnRestate = { std.sys.Random.Fixed, Runs }
+bundle OnRestate = { std.sys.Random.Fixed, Scratch.Nowhere, Runs }

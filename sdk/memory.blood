@@ -6,17 +6,45 @@ shareable service Memory {
     fn remember(key: str, value: str);
     /// A name that nobody else has, in any process.
     fn unique() -> str;
+    /// How much there may be, in bytes. What memory has no place for goes to a file in one of the `places`. Tells whether there is one.
+    fn hold(memory: u64, disk: u64, places: Vec<str>) -> bool;
 }
 
-layer Memory.OfProcess: Memory needs { std.sys.Random } {
+/// Neither reads nor writes the file while it has the lock.
+layer Memory.OfProcess: Memory needs { Scratch, std.sys.Random } {
     let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered {})
-    fn recall(key: str) -> Option<str> { std.sync.Shared.with_mutex<Remembered, Option<str>>(all, { mut all: Remembered => all.recall(key) }) }
-    fn remember(key: str, value: str) { std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.remember(key, value) }) }
+    fn recall(key: str) -> Option<str> {
+        let (value, place): (Option<str>, Option<Stretch>) = std.sync.Shared.with_mutex<Remembered, (Option<str>, Option<Stretch>)>(all, { mut all: Remembered => (all.recall(key), all.filed.find(key)) })
+        if value is .Some(_) { return value }
+        let .Some(there) = place else { return .None }
+        let .Some(value) = read_from(Scratch.read(there.at, there.len), key) else { return .None }
+        remember_in(all, key, value)
+        .Some(value)
+    }
+    fn remember(key: str, value: str) { remember_in(all, key, value) }
     fn unique() -> str { std.sync.Shared.with_mutex<Remembered, str>(all, { mut all: Remembered =>
             if all.salt.is_empty() { all.salt = salt() }
             all.count += 1
             "${all.salt}-${all.count}"
         }) }
+    fn hold(memory: u64, disk: u64, places: Vec<str>) -> bool {
+        let is_open: bool = disk > 0 && Scratch.open(places)
+        std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.most = memory; all.filed = Filed { half: if is_open { disk / 2 } else { 0 } } })
+        is_open
+    }
+}
+
+/// Makes place first: what is about to be forgotten goes to the file, twice as much as comes in. So all of it is there when its time comes.
+priv fn remember_in(all: std.sync.Shared<Mutex<Remembered>>, key: str, value: str) needs { Scratch } {
+    for (old, its) in std.sync.Shared.with_mutex<Remembered, Vec<(str, str)>>(all, { mut all: Remembered => all.leaving(2 * (key.len + value.len)) }) {
+        let bytes: Vec<u8> = written_as(old, its)
+        let .Some(there) = std.sync.Shared.with_mutex<Remembered, Option<Stretch>>(all, { mut all: Remembered => all.filed.place(old, bytes.len()) }) else { continue }
+        let is_written: bool = Scratch.write(there.at, bytes.view_of())
+        std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => if is_written { all.filed.note(old, there) } else { all.filed = Filed {} } })
+        // The disk is full, and it may be this that fills it.
+        if !is_written { let _ = Scratch.give_up(); break }
+    }
+    std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.remember(key, value) })
 }
 
 /// Without one there would be no names, and nothing to serve.
@@ -37,10 +65,13 @@ struct Remembered {
     priv old: std.Map<str, str> = std.Map.new(),
     /// How large the new is.
     priv size: u64 = 0,
+    /// Of the old, what isn't in the file yet.
+    priv to_file: Vec<str> = [],
+    priv filed: Filed = Filed {},
 }
 
 /// In bytes.
-priv const MOST_REMEMBERED: u64 = 256 * 1_024 * 1_024
+const MOST_REMEMBERED: u64 = 256 * 1_024 * 1_024
 
 fn Remembered.recall(mut all: Remembered, key: str) -> Option<str> {
     let new: Option<str> = try all.new.get(key)
@@ -57,4 +88,78 @@ fn Remembered.remember(mut all: Remembered, key: str, value: str) {
     if all.size * 2 < all.most { return }
     all.old = std.mem.replace(mut all.new, std.Map.new())
     all.size = 0
+    all.to_file = if all.filed.half > 0 { all.old.keys() } else { [] }
+}
+
+/// So many bytes of the old, or a little more.
+fn Remembered.leaving(mut all: Remembered, bytes: u64) -> Vec<(str, str)> {
+    let found: Vec<(str, str)> = []
+    let size: u64 = 0
+    while size < bytes && !all.to_file.is_empty() {
+        let key: str = all.to_file.pop() ?? ""
+        let value: Option<str> = try all.old.get(key)
+        // Else somebody asked for it, and it stays.
+        if value is .Some(its) { size += key.len + its.len; found.push((key, its)) }
+    }
+    found
+}
+
+/// Where things are in the file. It has two halves. When one is full the other is written over from its start, and what was there is forgotten.
+struct Filed {
+    /// How large each is. 0: there is no file.
+    priv half: u64 = 0,
+    /// Which one is written, and how much of it was.
+    priv turn: u64 = 0,
+    priv used: u64 = 0,
+    /// By a number for the key, as there are many: where it is, and how long.
+    priv new: std.Map<u64, u64> = std.Map.new(),
+    priv old: std.Map<u64, u64> = std.Map.new(),
+}
+
+/// A part of the file.
+@derive(Copy)
+struct Stretch { priv turn: u64, priv at: u64, priv len: u64 }
+
+priv const MOST_LEN: u64 = 16 * 1_024 * 1_024
+
+priv fn number_for(key: str) -> u64 { std.crypto.siphash13(0, 0, std.bytes.of_str(key).view_of()) }
+
+/// Where it may be written, unless it is there already.
+fn Filed.place(mut all: Filed, key: str, len: u64) -> Option<Stretch> {
+    if len > all.half || len >= MOST_LEN || all.new.contains(number_for(key)) { return .None }
+    if all.used + len > all.half {
+        all.old = std.mem.replace(mut all.new, std.Map.new())
+        all.turn += 1
+        all.used = 0
+    }
+    let at: u64 = all.turn % 2 * all.half + all.used
+    all.used += len
+    .Some(Stretch { turn: all.turn, at, len })
+}
+
+/// It was written. If that took so long that the half isn't the one that is written now, it may be gone again.
+fn Filed.note(mut all: Filed, key: str, there: Stretch) { if all.half > 0 && there.turn == all.turn { all.new.insert(number_for(key), there.at * MOST_LEN + there.len) } }
+
+fn Filed.find(all: Filed, key: str) -> Option<Stretch> {
+    let new: Option<u64> = try all.new.get(number_for(key))
+    let old: Option<u64> = try all.old.get(number_for(key))
+    let .Some(packed) = if new is .Some(_) { new } else { old } else { return .None }
+    .Some(Stretch { turn: all.turn, at: packed / MOST_LEN, len: packed % MOST_LEN })
+}
+
+/// With its key, and a sum of both: in the meantime something else may be there, or a half of it.
+fn written_as(key: str, value: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let text: Vec<u8> = std.bytes.of_str("${named(key)}$value")
+    bytes.push_u64_le(std.crypto.siphash13(0, 0, text.view_of()))
+    bytes.append_copy(text)
+    bytes
+}
+
+priv fn named(key: str) -> str { "${key.len} $key " }
+
+fn read_from(bytes: Vec<u8>, key: str) -> Option<str> {
+    if bytes.len() < 8 || std.bytes.load_u64_le(bytes.view_of(), 0) != std.crypto.siphash13(0, 0, bytes[8..]) { return .None }
+    let text: Option<str> = try std.text.from_utf8(bytes[8..].to_vec())
+    if text is .Some(all) && all.starts_with(named(key)) { .Some(all[named(key).len..].clone()) } else { .None }
 }

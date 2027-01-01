@@ -1,0 +1,78 @@
+/// A file on the disk of this computer, for what doesn't fit in memory: see `Filed`.
+namespace durable;
+
+/// Nothing here fails: who reads and gets nothing asks Restate, as if there was no file.
+shareable service Scratch {
+    /// In the first of the directories that lets it.
+    fn open(places: Vec<str>) -> bool;
+    fn write(at: u64, bytes: [u8]) -> bool;
+    /// Perhaps not all of it, and perhaps not what was written.
+    fn read(at: u64, len: u64) -> Vec<u8>;
+    /// Gives back what it takes of the disk. If it can't, that is so when the process is over.
+    fn give_up() -> bool;
+}
+
+/// The file has no name once it is open, so it is gone when the process is, however that ends.
+layer Scratch.OnDisk: Scratch needs { std.sys.Fs, std.sys.Random } {
+    let file: std.sync.Shared<Mutex<Option<i32>>> = std.sync.Shared.new_mutex<Option<i32>>(.None)
+    fn open(places: Vec<str>) -> bool {
+        for place in places {
+            let opened: Option<i32> = try nameless_in(place)
+            if opened is .None { continue }
+            std.sync.Shared.with_mutex<Option<i32>, ()>(file, { mut it: Option<i32> => it = opened })
+            return true
+        }
+        false
+    }
+    fn write(at: u64, bytes: [u8]) -> bool {
+        let .Some(number) = number_of(file) else { return false }
+        let fd: std.os.Fd = std.os.from_raw(number)
+        let done: u64 = 0
+        while done < bytes.len {
+            let wrote: Option<u64> = try std.sys.Fs.write_at(fd, at + done, bytes[done..])
+            if (wrote ?? 0) == 0 { break }
+            done += wrote ?? 0
+        }
+        let _ = std.os.into_raw(move fd)
+        done == bytes.len
+    }
+    fn read(at: u64, len: u64) -> Vec<u8> {
+        let .Some(number) = number_of(file) else { return [] }
+        let fd: std.os.Fd = std.os.from_raw(number)
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        while bytes.len() < len {
+            let read: Option<u64> = try std.sys.Fs.read_at(fd, at + bytes.len(), len - bytes.len(), mut bytes)
+            if (read ?? 0) == 0 { break }
+        }
+        let _ = std.os.into_raw(move fd)
+        bytes.view_of().to_vec()
+    }
+    fn give_up() -> bool {
+        let .Some(number) = number_of(file) else { return true }
+        let fd: std.os.Fd = std.os.from_raw(number)
+        let cut = try std.sys.Fs.truncate(fd, 0)
+        let _ = std.os.into_raw(move fd)
+        cut is .Ok(_)
+    }
+}
+
+layer Scratch.Nowhere: Scratch {
+    fn open(_places: Vec<str>) -> bool { false }
+    fn write(_at: u64, _bytes: [u8]) -> bool { false }
+    fn read(_at: u64, _len: u64) -> Vec<u8> { [] }
+    fn give_up() -> bool { true }
+}
+
+priv fn number_of(file: std.sync.Shared<Mutex<Option<i32>>>) -> Option<i32> { std.sync.Shared.with_mutex<Option<i32>, Option<i32>>(file, { mut it: Option<i32> => it }) }
+
+priv const OWNER_ALONE: u32 = 0x180
+
+/// What is in it is of whoever has the state, so nobody else may open it, not even in between.
+priv fn nameless_in(place: str) -> i32 needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let random: Vec<u8> = std.sys.Random.bytes(12) ?? []
+    let path: str = "$place/restate-cache-${std.enc.base64_str(random.view_of(), .UrlNoPad)}"
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, OWNER_ALONE)?
+    let number: i32 = std.os.into_raw(move fd)
+    std.sys.Fs.remove(path)?
+    number
+}

@@ -17,8 +17,10 @@ the tail gets long, a commit is a checkpoint instead: it writes the pages that c
 **To open the tables** is to read the head, then the index and the tail. Pages come when SQLite asks for them, several at a time if it reads
 on, and all at once if there are no more than 16.
 
-**Nothing but the head ever changes**, as every name has a part that is never used again. So a process remembers the rest, up to 256 MiB for all actors,
-and never has to ask whether that is still right. If it has the key's pages, opening it costs one read.
+**Nothing but the head ever changes**, as every name has a part that is never used again. So a process remembers the rest, and never has to ask whether that is
+still right. Up to 256 MiB of it, for all actors, is in memory (`RESTATE_SQL_CACHE_MEMORY`). What nobody asked for in a while goes to a file,
+up to 1 GiB (`RESTATE_SQL_CACHE_DISK`, and `0` for none). It is in `TMPDIR`, or else in `/var/tmp`, and has no name there, so it is gone when the
+process is. A disk that is full or broken is as good as none: whatever the file doesn't have comes from Restate. If it has the key's pages, opening it costs one read.
 
 **What nobody needs any more** is cleared one checkpoint later than it could be. A view that opened the tables reads on from what it opened. If
 two checkpoints go by meanwhile, it finds a page missing, and Restate runs it again.
@@ -35,9 +37,10 @@ crashes in between, the next commit clears them before it writes its own.
 - `sql/tables_tests.blood` explores a handler that runs random statements with a crash at every point, and compares its tables with plain SQLite.
 - `sdk/e2e/run.py` does it on a real server, and kills the process in the middle of 300 commits.
 
-The model knows nothing of what a process remembers. That part is tested on the real state machine in `sdk/acting_tests.blood` and by the run on the server.
+The model knows nothing of what a process remembers. That part is tested in `sdk/memory_tests.blood`, with a file that loses things,
+on the real state machine in `sdk/acting_tests.blood`, and by the run on the server, which has hardly any memory for a while.
 
-Left out of what the shared core does: large databases in an object store, a cache on disk, and keeping a database open from one request to the next.
+Left out of what the shared core does: large databases in an object store, and keeping a database open from one request to the next.
 
 One thing to know if you restore processes from a memory snapshot: the names begin with a random number that is drawn at the first commit. Take
 the snapshot before that, or two copies use the same names.

@@ -33,7 +33,7 @@ test "what is asked for again and again stays" {
 
 test "no two processes make the same name" {
     let names: Vec<str> = []
-    for _ in 0..3 { provide { std.sys.Random.Live, Memory.OfProcess } { for _ in 0..3 { names.push(Memory.unique()) } } }
+    for _ in 0..3 { provide { std.sys.Random.Live, Scratch.Nowhere, Memory.OfProcess } { for _ in 0..3 { names.push(Memory.unique()) } } }
     for i in 0..names.len() { assert !names[..i].any({ name => name == names[i] }) }
 }
 
@@ -42,4 +42,109 @@ priv fn Remembered.bytes(all: Remembered) -> u64 {
     for key in all.new.keys() { let value: Option<str> = try all.new.get(key); bytes += key.len + (value ?? "").len }
     for key in all.old.keys() { let value: Option<str> = try all.old.get(key); bytes += key.len + (value ?? "").len }
     bytes
+}
+
+priv struct Torn { priv bytes: Vec<u8> = [], priv reads: u64 = 0 }
+
+/// A file that holds `most` bytes. Of what it has it loses something now and then: every nth time, if there is an `nth`.
+layer Scratch.Torn(most: u64, nth: u64): Scratch {
+    let all: std.sync.Shared<Mutex<Torn>> = std.sync.Shared.new_mutex<Torn>(Torn {})
+    fn open(_places: Vec<str>) -> bool { true }
+    fn write(at: u64, bytes: [u8]) -> bool {
+        let its: Vec<u8> = bytes.to_vec()
+        std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn =>
+            if at + its.len() > most { return false }
+            while all.bytes.len() < at + its.len() { all.bytes.push(0) }
+            for i in 0..its.len() { all.bytes[at + i] = its[i] }
+            true
+        })
+    }
+    fn read(at: u64, len: u64) -> Vec<u8> {
+        std.sync.Shared.with_mutex<Torn, Vec<u8>>(all, { mut all: Torn =>
+            all.reads += 1
+            let end: u64 = std.num.min(at + len, all.bytes.len())
+            let found: Vec<u8> = if at < end { all.bytes[at..end].to_vec() } else { [] }
+            if nth > 0 && all.reads % nth == 0 && !found.is_empty() { if all.reads % 2 == 0 { found[found.len() / 2] ^= 1 } else { found.truncate(found.len() - 1) } }
+            found
+        })
+    }
+    fn give_up() -> bool { std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn => all.bytes = []; true }) }
+}
+
+priv fn some_value(i: u64) -> str { "$i ${std.text.repeat("ab", i % 23)}" }
+
+/// Asks for each, and remembers what it isn't told. How often it was told, or `.None` if that was something else once.
+priv fn is_told(all: Vec<u64>) -> Option<u64> needs { Memory } {
+    let told: u64 = 0
+    for i in all {
+        if Memory.recall("key $i") is .Some(value) { if value != some_value(i) { return .None }; told += 1 } else { Memory.remember("key $i", some_value(i)) }
+    }
+    .Some(told)
+}
+
+test "whatever becomes of the file, what it tells is what was written" {
+    verify.property(.{ name: "a file is a memory", trials: 300 }) { mut t =>
+        let all: Vec<u64> = [t.pick(40) for _ in 0..200]
+        let (memory, disk): (u64, u64) = (t.uint_span(1, 300), t.uint_span(1, 3_000))
+        let (holds, nth): (u64, u64) = ([500u64, 100_000][t.pick(2)], t.pick(5))
+        provide { std.sys.Random.Fixed, Scratch.Torn(holds, nth), Memory.OfProcess } {
+            let _ = Memory.hold(memory, disk, [])
+            is_told(all) is .Some(_)
+        }
+    }
+}
+
+test "what memory has no place for is in the file" {
+    let all: Vec<u64> = [i * 7 % 40 for i in 0u64..400]
+    let with_file: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Torn(100_000, 0), Memory.OfProcess } { let _ = Memory.hold(300, 100_000, []); is_told(all) }
+    let without: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Nowhere, Memory.OfProcess } { let _ = Memory.hold(300, 100_000, []); is_told(all) }
+    // Each of the 40 is missing once.
+    assert with_file == .Some(360)
+    assert (without ?? 400) < 200
+}
+
+test "the file is never larger than it may be, and has what came last" {
+    provide { std.sys.Random.Fixed, Scratch.Torn(2_000, 0), Memory.OfProcess } {
+        let _ = Memory.hold(100, 2_000, [])
+        for i in 0u64..200 { Memory.remember("key $i", some_value(i)) }
+        // At least a half of it.
+        for i in 0u64..20 { assert Memory.recall("key ${199 - i}") is .Some(_) }
+        for i in 0u64..100 { assert Memory.recall("key $i") is .None }
+    }
+}
+
+test "a file that can't be written is given up" {
+    provide { std.sys.Random.Fixed, Scratch.Torn(200, 0), Memory.OfProcess } {
+        let _ = Memory.hold(100, 10_000, [])
+        for i in 0u64..40 { Memory.remember("key $i", some_value(i)) }
+        assert Scratch.read(0, 200).is_empty()
+        // Not even what was written before that.
+        for i in 0u64..30 { assert Memory.recall("key $i") is .None }
+    }
+}
+
+test "the file on the disk has no name, and what was written is there" {
+    provide { std.sys.Random.Live, std.sys.SystemFs, Scratch.OnDisk } {
+        let before: u64 = std.sys.Fs.list("/tmp")?.filter({ one => one.name.starts_with("restate-cache-") }).len()
+        assert !Scratch.open(["/nowhere/at/all"])
+        assert !Scratch.write(0, std.bytes.of_str("abc").view_of())
+        assert Scratch.open(["/nowhere/at/all", "/tmp"])
+        assert std.sys.Fs.list("/tmp")?.filter({ one => one.name.starts_with("restate-cache-") }).len() <= before
+        assert Scratch.write(5, std.bytes.of_str("abc").view_of())
+        assert Scratch.read(5, 3) == std.bytes.of_str("abc") && Scratch.read(6, 100) == std.bytes.of_str("bc")
+        assert Scratch.give_up()
+        assert Scratch.read(5, 3).is_empty()
+    }
+}
+
+test "sizes are as people write them" {
+    let read: fn(str) -> Option<u64> = { text => try size_of("X", .Some(text.clone()), 5) }
+    assert [read(text) for text in ["", "0", "4096", "1KiB", "64 MiB", "2GiB"]] == [.Some(5), .Some(0), .Some(4_096), .Some(1_024), .Some(64 * MEBIBYTE), .Some(2_048 * MEBIBYTE)]
+    for wrong in ["much", "-1", "1KB", "1.5GiB", "99999999999999GiB", "MiB"] { assert read(wrong) is .None }
+}
+
+test "what is read is for the key that it was written for" {
+    let bytes: Vec<u8> = written_as("mine", "one two")
+    assert read_from(bytes, "mine") == .Some("one two")
+    for other in ["mint", "min", "mine one", ""] { assert read_from(bytes, other) is .None }
 }
