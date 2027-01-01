@@ -68,7 +68,7 @@ test "a workflow hears of what it is told, in time or not" {
             stories.expect_sometimes("in time") { end => end.outcome == .Returned(5) }
             stories.expect_sometimes("too late") { end => end.outcome == .Returned(0) && end.time() == 1_000 }
             stories.expect_at_any_moment("it says that it waits") { now => now.state(STAGE.of("ann")).is_some() || now.time() == 0 }
-            stories.expect_follows(Trip.run_handler, durable.protocol<Trust>().on(.Open, VERDICT.gave().with(5), .Yes).on(.Yes, Trip.pack_action.asked().with(2), .Packed).may_return([.Packed, .Open]))
+            stories.expect_follows(Trip.run_handler, durable.protocol<Trust>().on(.Open, VERDICT.gave().with(5), .Yes).on(.Yes, Trip.pack_action.asked().with(2), .Packed).may_return([.Packed, .Open]).may_fail([.Open, .Packed]))
         }
     }
 }

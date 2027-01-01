@@ -45,11 +45,16 @@ pub fn Tables.open(tables: Tables) -> Db needs { durable.Actor } fails { durable
 priv fn Tables.file(tables: Tables, now_ms: u64) -> File needs { durable.Actor } fails { durable.Stop } {
     let head: Head = head_of(tables).get()? ?? Head {}
     provide { Source.Restate(tables) } {
-        let file: File = File.open(head)?
-        if head.pages <= FEW_PAGES { file.have([i for i in 0..head.pages])? }
+        let file: File = opened_with_few(head)?
         add_schema(mut file, now_ms, tables.schema)?
         file
     }
+}
+
+priv fn opened_with_few(head: Head) -> File needs { Source } fails { durable.Stop } {
+    let file: File = File.open(head)?
+    if head.pages <= FEW_PAGES { file.have([i for i in 0..head.pages])? }
+    file
 }
 
 layer Source.Restate(tables: Tables): Source needs { durable.Actor } {
@@ -84,7 +89,11 @@ pub fn Db.first<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> 
 /// If it fails nothing of it is, and `db` is what was committed last.
 pub fn Db.commit(mut db: Db, statements: Vec<Statement>, move also: Vec<durable.Write> = []) needs { durable.Actor } fails { durable.Stop } {
     let done = try db.try_commit(statements, move also)
-    if done is .Err(.Failed(_)) { db.file = db.tables.file(db.now_ms)? }
+    if done is .Err(.Failed(_)) {
+        db.file = db.tables.file(db.now_ms)?
+        // What was written ahead of it.
+        provide { Source.Restate(db.tables) } { db.tables.clear_ahead(db.file.head)? }
+    }
     done?
 }
 
@@ -107,13 +116,8 @@ priv fn Db.next(mut db: Db, statements: Vec<Statement>) -> Vec<durable.Write> ne
         let stamp: str = durable.Actor.unique()?
         let .Some(commit) = db.file.commit(stamp, in_short(statements), db.limits)? else { return [] }
         // Somebody wrote ahead, and then crashed. That may have been much, and is cleared before there is more.
-        let ahead: Vec<str> = newest.ahead.clone()
-        while ahead.try_remove(0) is .Some(list) {
-            let edits: Vec<Edit> = [Edit.Clear(name.clone()) for name in Source.read([list.clone()])?[0].split("\n")]
-            edits.push(.Clear(list))
-            durable.Actor.commit(db.tables.writes(edits, Head { ahead: ahead.clone(), ..was.clone() }))?
-        }
-
+        db.tables.clear_ahead(newest)?
+        let ahead: Vec<str> = []
         let edits: Vec<Edit> = [Edit.Set(name.clone(), value.clone()) for (name, value) in commit.new]
         // The version that is there doesn't need these either, so some may go before the rest.
         for name in commit.gone { edits.push(.Clear(name.clone())) }
@@ -128,6 +132,16 @@ priv fn Db.next(mut db: Db, statements: Vec<Statement>) -> Vec<durable.Write> ne
         let edits: Vec<Edit> = parts[parts.len() - 1].clone()
         for list in ahead { edits.push(.Clear(list.clone())) }
         db.tables.writes(edits, db.file.head)
+    }
+}
+
+/// Clears what was written ahead of a version that never came, one part after the other.
+priv fn Tables.clear_ahead(tables: Tables, head: Head) needs { durable.Actor, Source } fails { durable.Stop } {
+    let ahead: Vec<str> = head.ahead.clone()
+    while ahead.try_remove(0) is .Some(list) {
+        let edits: Vec<Edit> = [Edit.Clear(name.clone()) for name in Source.read([list.clone()])?[0].split("\n")]
+        edits.push(.Clear(list))
+        durable.Actor.commit(tables.writes(edits, Head { ahead: ahead.clone(), ..head.clone() }))?
     }
 }
 

@@ -14,10 +14,15 @@ priv struct Crowd {
     priv turned: u64 = 0,
 }
 
-/// Goes around a file. Who reads or writes waits until some of the others are done with all they do.
+/// Goes around a file. Who reads or writes waits until some of the others are done with all they do, and who wrote does so once more.
 layer Scratch.Crowded(all: std.sync.Shared<Mutex<Remembered>>, crowd: std.sync.Shared<Mutex<Crowd>>): Scratch needs { Scratch } {
     fn open(places: Vec<str>) -> bool { Scratch.open(places) }
-    fn write(at: u64, bytes: [u8]) -> bool { others_go(all, crowd); Scratch.write(at, bytes) }
+    fn write(at: u64, bytes: [u8]) -> bool {
+        others_go(all, crowd)
+        let is_written: bool = Scratch.write(at, bytes)
+        others_go(all, crowd)
+        is_written
+    }
     fn read(at: u64, len: u64) -> Vec<u8> { others_go(all, crowd); Scratch.read(at, len) }
     fn give_up() { Scratch.give_up() }
 }
@@ -67,10 +72,10 @@ test "whatever others do meanwhile, what it tells is what was written, in its pl
     reach.expect(.Sometimes, "the file is given up")
     let proof = verify.simulate_with("a crowd", .{ trials: 300 }, mut reach) { mut t, mut reach =>
         let mine: Vec<u64> = [t.pick(30) for _ in 0..t.uint_span(1, 60)]
-        let (memory, disk): (u64, u64) = (t.uint_span(1, 6_000), t.uint_span(1_100, 20_000))
-        // It holds all that may be written, or now and then less: then it is given up. It loses something, or nothing.
-        let (holds, nth): (u64, u64) = (if t.pick(6) == 0 { disk / 2 } else { disk }, t.pick(4))
-        let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered { most: memory, filed: Filed { half: disk / 2 } })
+        let (memory, disk): (u64, u64) = (t.uint_span(1, 6_000), t.uint_span(200, 5_000))
+        // It holds all that may be written, or now and then less: then it is given up, in the first half or in the second. It loses something, or nothing.
+        let (holds, nth): (u64, u64) = (if t.pick(4) == 0 { disk / [2u64, 4][t.pick(2)] } else { disk }, t.pick(4))
+        let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered { most: memory, filed: Filed { half: disk / 2, most: t.uint_span(5, 40) } })
         let crowd: std.sync.Shared<Mutex<Crowd>> = std.sync.Shared.new_mutex<Crowd>(Crowd { keys: [t.pick(30) for _ in 0..400], each: t.pick(12) })
         let flaw: Option<str> = .None
         provide { Scratch.Torn(holds, nth), Scratch.Crowded(all, crowd) } {
@@ -80,7 +85,7 @@ test "whatever others do meanwhile, what it tells is what was written, in its pl
                 if !is_told_right(all, i) { flaw = .Some("key $i is told wrong") }
                 let (its, bytes, limit): (Option<str>, u64, u64) = std.sync.Shared.with_mutex<Remembered, (Option<str>, u64, u64)>(all, { mut all: Remembered => (all.filed.flaw(), all.bytes(), all.most) })
                 if its is .Some(why) { flaw = .Some(why) }
-                if bytes > limit + 2 * (EACH + 60) { flaw = .Some("$bytes bytes are held, and $limit may be") }
+                if bytes > limit { flaw = .Some("$bytes bytes are held, and $limit may be") }
             }
         }
         let (wrong, turned): (u64, u64) = std.sync.Shared.with_mutex<Crowd, (u64, u64)>(crowd, { mut crowd: Crowd => (crowd.wrong, crowd.turned) })

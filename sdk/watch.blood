@@ -9,11 +9,17 @@ priv const SERVES: str = "DURABLE_SERVES"
 priv const A_LOOK: u64 = 100_000_000
 priv const A_BREAK: u64 = 1_000_000_000
 
+/// How long one that was told to stop has for it: a bit longer than its actions, and a bit less than the ten seconds that there often are.
+priv const A_GOODBYE: u64 = TO_FINISH + 500_000_000
+
 /// What a Blood program that crashes ends with.
 priv const CRASHED: u8 = 101
 
 /// Whether this process is to have another one serve.
 fn watches() -> bool needs { std.sys.Env, std.sys.Process } { std.sys.Env.var(SERVES).is_none() && std.sys.allows_native_spawn() }
+
+/// The input of one that is watched, which ends when the process that watches it is gone: see `watch`.
+fn tie_of() -> Option<i32> needs { std.sys.Env } { if std.sys.Env.var(SERVES).is_some() { .Some(0) } else { .None } }
 
 /// Until the one that serves ends by itself, or is told to stop. Gives the code to end with.
 fn watch() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
@@ -25,27 +31,30 @@ fn watch() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Si
         // Nobody writes to its input. That ends when this process is gone, and then so does the other. The signals that a terminal
         // sends to both would come twice, so it has a group of its own.
         let serves: std.sys.IoChild = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
-        let is_stopped: bool = false
-        let ended = try until_over(mut serves, signals, mut is_stopped)
+        let told: Option<u64> = .None
+        let ended = try until_over(mut serves, signals, mut told)
         serves.abort()
         let exit: std.sys.Exit = ended?
-        if is_stopped || !is_crash(exit) { return code_of(exit) }
+        if told.is_some() || !is_crash(exit) { return code_of(exit) }
         let pause: u64 = pause_after(std.sys.Clock.now() - began)
         std.sys.Stdio.eprintln("the service crashed (${why(exit)}), and starts again")
         if pause > 0 && std.sys.Signals.wait(signals, .Some(pause))? is .Some(_) { return 0 }
     }
 }
 
-/// Passes on what signals there are until then.
-priv fn until_over(mut serves: std.sys.IoChild, signals: std.sys.SignalWatcher, mut is_stopped: bool) -> std.sys.Exit needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+/// Passes on what signals there are until then. `told` is when the first one came.
+priv fn until_over(mut serves: std.sys.IoChild, signals: std.sys.SignalWatcher, mut told: Option<u64>) -> std.sys.Exit needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
     loop {
         if std.sys.Signals.wait(signals, .Some(A_LOOK))? is .Some(signal) {
-            is_stopped = true
+            if told is .None { told = .Some(std.sys.Clock.now()) }
             let _told = try std.sys.Process.kill(serves.pid().to_u64(), signal.number())
         }
         if serves.try_wait()? is .Some(exit) { return exit }
+        if is_overdue(told, std.sys.Clock.now()) { let _ended = try std.sys.Process.kill(serves.pid().to_u64(), 9) }
     }
 }
+
+fn is_overdue(told: Option<u64>, now: u64) -> bool { told is .Some(at) && now >= at + A_GOODBYE }
 
 fn is_crash(exit: std.sys.Exit) -> bool { match exit { .Code(code) => code == CRASHED, .Signal(_) | .Unknown => true } }
 

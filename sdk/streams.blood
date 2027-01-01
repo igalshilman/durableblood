@@ -9,10 +9,7 @@
 namespace durable;
 
 /// In nanoseconds: how long the actions that go on have when the service is stopped. Whoever runs it often gives it ten seconds.
-priv const TO_FINISH: u64 = 9_000_000_000
-
-/// It ends when the process that watches over this one is gone: see `watch`.
-priv const ITS_INPUT: i32 = 0
+const TO_FINISH: u64 = 9_000_000_000
 
 /// How often an actor whose action goes on says that it is there. Restate ends an attempt that it hears nothing of for a minute, or as long as
 /// whoever runs it has set, and has it start again: an action that takes longer would never be over. We aren't told how long that is.
@@ -31,8 +28,9 @@ struct Desk {
 }
 
 /// Serves on HTTP/2, without TLS, as Restate talks to who isn't told otherwise, until it is stopped or the port fails.
-fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most: u64, requests: u64) needs { Actions, Runtime, pulse.Sockets, Web, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let sockets: pulse.Loop = pulse.Loop.open(move listener, [.Term, .Int], .Some(ITS_INPUT))?
+/// `tie` is there when another process watches over this one, and ends when that is gone.
+fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most: u64, requests: u64, tie: Option<i32>) needs { Actions, Runtime, pulse.Sockets, Web, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let sockets: pulse.Loop = pulse.Loop.open(move listener, [.Term, .Int], tie)?
     defer sockets.close()
     let pool: pulse.Pool<Job, Done> = pulse.Pool.open<Job, Done>(sockets.waker()?)
     defer pool.close()
@@ -70,12 +68,12 @@ fn serve_streams(move listener: std.os.Fd, keys: Vec<restate.IdentityKey>, most:
 /// When it is to stop, actions that go on are finished, and Restate told what came of them.
 fn Desk.goes_on(desk: Desk, sockets: pulse.Loop) -> bool needs { std.sys.Clock } {
     let .Some(until) = desk.until else { return true }
-    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.orders.letters.going_on() + desk.steps > 0 || sockets.owes())
+    std.sys.Clock.now() < until && (desk.orders.tries.going_on() + desk.orders.letters.going_on() + desk.steps > 0 || desk.orders.letters.is_stuck() || sockets.owes() || desk.peers.any({ peer => peer.owes() }))
 }
 
 /// When there is something to do, if nobody says anything.
 fn Desk.wakes_at(desk: Desk) -> Option<u64> {
-    if desk.peers.all({ peer => peer.at_work.is_empty() }) { return desk.until }
+    if !desk.orders.letters.is_stuck() && desk.peers.all({ peer => peer.at_work.is_empty() }) { return desk.until }
     let next: u64 = desk.beat + BEAT
     .Some(if desk.until is .Some(until) { std.num.min(until, next) } else { next })
 }
@@ -84,6 +82,7 @@ fn Desk.keep_alive(mut desk: Desk) needs { std.sys.Clock } {
     let now: u64 = std.sys.Clock.now()
     if now < desk.beat + BEAT { return }
     desk.beat = now
+    desk.orders.letters.try_again()
     for peer in mut desk.peers { peer.beat(mut desk.orders) }
 }
 

@@ -8,6 +8,12 @@ test "only a service that crashed starts again" {
     assert !is_crash(.Code(0)) && !is_crash(.Code(1))
 }
 
+test "one that doesn't stop when it is told to is stopped" {
+    assert !is_overdue(.None, 60_000_000_000)
+    // It may take as long as its actions have.
+    assert !is_overdue(.Some(5_000_000_000), 5_000_000_000 + TO_FINISH) && is_overdue(.Some(5_000_000_000), 15_000_000_000)
+}
+
 test "whoever started it hears how it ended" { assert [code_of(.Code(0)), code_of(.Code(1)), code_of(.Signal(9))] == [0, 1, 1] }
 
 test "one that served for a while starts again at once, and one that can't start waits" {

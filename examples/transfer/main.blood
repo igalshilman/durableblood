@@ -1,7 +1,7 @@
 namespace transfer;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Transfer.Actions, durable.Live, Transfer.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Transfer.Actions, durable.Live, Transfer.Handlers } { durable.serve() }
 }
 
 /// Refuses what looks like fraud.

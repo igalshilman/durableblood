@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """What `make try` tells of what `blood test` says."""
-import os, sys, tempfile
+import contextlib, io, os, stat, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "template"))
 sys.dont_write_bytecode = True
-from service import told, unreached
+from service import lint, test, told, unreached
 
 SAID = """query-v2 test scope=reaching
 invoice.it works (depth 0, Direct) native
@@ -74,7 +74,7 @@ if sorted(unreached("examples/shop", SHOP)) != sorted(UNREACHED): sys.exit("temp
 with tempfile.TemporaryDirectory() as home:
     def write(name, text):
         with open(os.path.join(home, name), "w") as file: file.write(text)
-    write("package.blood", 'Package { name: "mail" }')
+    write("package.blood", 'Package { name: "mail", deps: [Dep { name: "durable" }] }')
     write("main.blood", "@derive(durable.Act)\npub fn tell(id: str, once: str) -> durable.Request<durable.Nothing> { durable.post(\"http://mail\", id, once) }\n")
     said = "mail.it is told (depth 0, Direct) native\n  pass cases=1\ndurable ran: tell\n"
     os.chdir(home)
@@ -83,4 +83,21 @@ with tempfile.TemporaryDirectory() as home:
     if unreached(".", said) != ["no test looks at what tell asks the server: `tell(..).asks`"]: sys.exit(f"template/service.py tells {unreached('.', said)} of a request")
     write("main_tests.blood", 'test "it is told" { assert tell("1", "k").asks.url == "http://mail" }\n')
     if unreached(".", said): sys.exit(f"template/service.py tells {unreached('.', said)} of a request that a test looks at")
+    # A test that fails is what matters, and not that all of them got somewhere.
+    with open("blood", "w") as file: file.write("#!/bin/sh\necho 'listed=0 picked=1 failed='$FAILS\nexit $FAILS\n")
+    os.chmod("blood", stat.S_IRWXU)
+    path = os.environ["PATH"]
+    for fails, wanted in (("1", ["not yet"]), ("0", ["no test gets to tell"])):
+        os.environ.update(PATH=home + os.pathsep + path, FAILS=fails)
+        with contextlib.redirect_stdout(io.StringIO()): got = test(["."])
+        if got != wanted: sys.exit(f"template/service.py tells {got} when {fails} fail")
+    os.environ["PATH"] = path
+
+    # What the compiler can't see.
+    if lint(["."]) != ["no bundle has tell.Acts, so nobody does it"]: sys.exit(f"template/service.py finds {lint(['.'])}")
+    declared = 'pub const {}: durable.State<u64> = durable.State {{ service: "{}", name: "count" }}\n'
+    write("main.blood", declared.format("ONE", "Stock") + declared.format("OTHER", "Shelf") + "pub bundle Actions = { tell.Acts }\n@derive(durable.Act)\npub fn tell(id: str, once: str) -> str {}\n")
+    if lint(["."]): sys.exit(f"template/service.py finds {lint(['.'])} where nothing is")
+    write("main.blood", declared.format("ONE", "Stock") + declared.format("OTHER", "Stock"))
+    if lint(["."]) != ["ONE and OTHER go by the same name, 'count'"]: sys.exit(f"template/service.py finds {lint(['.'])}")
     os.chdir("/")

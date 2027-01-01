@@ -123,7 +123,7 @@ priv layer Rings(how: str): Actions {
 test "whoever is sent an id, and isn't run here, completes it" {
     provide { Rings("rings"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } {
         let stories = explore(Ringer.wait_handler, Nothing {}, SMOOTH)
-        stories.expect_always("somebody rings") { end => end.outcome == .Returned(1) }
+        stories.expect_always("somebody rings") { end => end.outcome is .Returned(_) }
     }
     let silent: str = provide { Rings("never"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } { explore(Ringer.wait_handler, Nothing {}, SMOOTH).counterexample({ end => end.outcome is .Returned(_) }) ?? "" }
     assert silent.contains("waits")
@@ -276,7 +276,7 @@ test "a rule that is never used waits until the other laws were asked" {
         let stories: Stories<Format> = explore(Desk.letter_handler, "ann", SMOOTH)
         stories.is_patient = true
         stories.expect_follows(Desk.letter_handler, table)
-        assert stories.unused == .Some("in none of 1 stories: a timer gives 5 ms when it is `Day.Before`")
+        assert stories.unused == ["a timer gives 5 ms when it is `Day.Before`"]
     }
 }
 
@@ -290,4 +290,62 @@ test "what is kept in parts is left out, and told, as one" {
     }
     // No id makes one.
     assert !is_part(whole.at("/").at("a//b").name)
+}
+
+priv const ROOM: State<u64> = State { service: "Guest", name: "room" }
+priv const ONCE_THERE: Awakeable<bool> = Awakeable { name: "once there" }
+
+@derive(Act)
+priv fn knock(door: u64, _once: str) {}
+@derive(Act)
+priv fn ring(door: u64, _once: str) {}
+
+/// Who has a room goes to three doors, and never hears who answers meanwhile.
+@derive(Exclusive)
+priv fn Guest.walks() needs { Journal } fails { Stop } {
+    if ROOM.get()? is .None { return }
+    let answer: Ticket<bool> = ONCE_THERE.create()?
+    call_out.run(answer.id)?
+    for door in 1u64..4 { knock.run(door)? }
+}
+@derive(Act)
+priv fn call_out(id: str, _once: str) {}
+
+/// Fails before it does anything.
+@derive(Service)
+priv fn Guest.refuses() fails { Stop } { fail .Failed(Failure { message: "no" }) }
+@derive(Service)
+priv fn Guest.asks_in_vain() needs { Journal } { let _said = try Guest.refuses.call() }
+
+priv bundle Walks = { Nobody.Serves, Guest.walks.Serves, Guest.refuses.Serves, Guest.asks_in_vain.Serves }
+priv const SMOOTHLY: Start = Start { failures: 0, lost_answers: 0 }
+
+test "who has something at the start may miss an answer only then" {
+    provide { Anything, Walks } {
+        assert unheard_answers(Guest.walks_handler.of("ann"), Nothing {}, SMOOTHLY).is_empty()
+        let told: Vec<str> = unheard_answers(Guest.walks_handler.of("ann"), Nothing {}, Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY })
+        assert !told.is_empty() && told[0].contains("once there")
+    }
+}
+
+test "each of the values that are said in one place is doubted, and not only the first" {
+    provide { Anything, Walks } {
+        let start = Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY }
+        let wrong: Vec<str> = missed(Guest.walks_handler.of("ann"), Nothing {}, start, { mut stories =>
+            stories.expect_always("the first two doors") { end => end.asked(knock_action).len() == 3 && end.asked(knock_action)[..2].to_vec() == [1, 2] }
+        })
+        assert wrong.any { line => line.contains("knock (such as 4 instead of 3)") }
+    }
+}
+
+test "what ran is told, and who performs none of it" {
+    provide { Anything, Walks } {
+        let start = Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY }
+        let walked: Stories<Nothing> = explore(Guest.walks_handler.of("ann"), Nothing {}, start)
+        assert walked.functions() == ["Guest.walks", "call_out", "knock"]
+        // One that only fails may be green and do nothing right.
+        assert explore(Guest.asks_in_vain_handler, Nothing {}, SMOOTHLY).functions() == ["Guest.asks_in_vain"]
+        provide { Nobody.Acts, knock.Acts, ring.Acts } { assert walked.unperformed() == .Some("call_out") }
+        provide { Nobody.Acts, knock.Acts, call_out.Acts } { assert walked.unperformed() is .None }
+    }
 }

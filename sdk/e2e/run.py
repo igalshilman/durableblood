@@ -220,6 +220,13 @@ def transfer(process):
     os.kill(serves, signal.SIGKILL)
     expect("the one that serves is killed, and there is another", call(*run("ann", "bob", 1))[0], 200)
     expect("started by the same", (len(watched(process)), watched(process) != [serves], log_of("transfer").count("and starts again")), (1, True, 1))
+    # One that doesn't react any more. The other waits as long as its actions may take, and no longer.
+    [stuck] = watched(process)
+    os.kill(stuck, signal.SIGSTOP)
+    process.terminate()
+    eventually("one that is stuck is ended", lambda: process.poll() is not None, 15)
+    expect("with the one that started it", subprocess.run(["ps", "-o", "stat=", "-p", str(stuck)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z"), True)
+    start_example("transfer")
 
 def signup(_):
     invocation = waits(send("Signup/run", "ann@example.com"))
@@ -338,6 +345,10 @@ def wallet(process):
 
     expect("an actor's action may take longer than Restate waits", call("Shop/3/buy", order("3", "anvil", 10)), (200, "Sent"))
     expect("and happens once", log_of("wallet").count("ships anvil"), 1)
+
+    expect("an actor's action that never works is given up", call("Shop/9/buy", order("9", "vase", 10)), (200, "Refused"))
+    expect("after three times", log_of("wallet").count("drops vase"), 3)
+    eventually("and that money comes back", lambda: money() == 199_70 - 10)
 
     expect("who hears nothing in time goes on without", call("Family/smith/may_buy", order("8", "castle", 5)), (200, False))
 

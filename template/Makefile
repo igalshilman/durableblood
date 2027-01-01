@@ -41,4 +41,4 @@ restate:
 	cd .restate && RESTATE_BIND_IP=127.0.0.1 npx --yes @restatedev/restate-server@1.8.2
 
 register:
-	@curl -fsS localhost:9070/deployments --json '{"uri":"http://localhost:$(PORT)","force":true}'
+	@curl -sS --fail-with-body localhost:9070/deployments --json '{"uri":"http://localhost:$(PORT)","force":true}'

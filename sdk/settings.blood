@@ -9,7 +9,7 @@ pub shareable service Settings {
 
 /// These, by their names. For the environment of the process, in `main`:
 ///
-///     provide { durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve()? }
+///     provide { durable.Settings.Of(durable.environment()), Shop.Actions, durable.Live, Shop.Handlers } { durable.serve() }
 ///
 /// And in a test, with what is to be there: `durable.Settings.Of([("BANK", "http://bank")])`.
 pub layer Settings.Of(all: Vec<(str, str)>): Settings {

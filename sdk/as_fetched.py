@@ -34,11 +34,20 @@ def clone(to):
         shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
     shutil.copytree(os.path.join(ROOT, "template"), to, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".blood", "__pycache__"))
 
+def with_readme(copy):
+    """Has the test that the README shows run with the service of the template, which is the one that it shows."""
+    with open(os.path.join(ROOT, "README.md")) as file: shown = file.read()
+    with open(os.path.join(copy, "app.blood")) as file: service = re.sub(r" *//.*\n", "", file.read())
+    handler, test = (re.search(rf"^{start}.*?^}}\n", shown, re.M | re.S)[0] for start in ("pub fn Invoice.pay", "test "))
+    if handler not in service: sys.exit("README.md shows another `Invoice.pay` than template/app.blood has")
+    with open(os.path.join(copy, "app_tests.blood"), "a") as file: file.write("\n" + test)
+
 def main(where, *command):
     where = os.path.abspath(where)
     repo, copy = os.path.join(where, "sdk.git"), os.path.join(where, "template")
     os.makedirs(where, exist_ok=True)
     clone(copy)
+    with_readme(copy)
     made, revs, asked = commit(repo), set(), hashlib.sha256()
     for path in ("package.blood", "tutorial/package.blood"):
         with open(os.path.join(copy, path)) as file: text = file.read()

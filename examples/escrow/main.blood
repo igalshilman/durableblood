@@ -1,8 +1,8 @@
 /// Serves the escrow at port 9080, for Restate to call.
 namespace escrow;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Escrow.Actions, durable.Live, Escrow.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Escrow.Actions, durable.Live, Escrow.Handlers } { durable.serve() }
 }
 
 // The world, in small: a real one would call the payment provider here, with `once` as the idempotency key, and

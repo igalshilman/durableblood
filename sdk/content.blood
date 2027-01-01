@@ -207,5 +207,5 @@ priv fn Said.subject(said: Said) -> str { said.path.split("[")[0].split(".")[0].
 
 /// `send` is all that is said to the action, `send.text` a part of it.
 fn Said.is_part_of(said: Said, part: str) -> bool {
-    said.path == part || said.path.starts_with("$part.") || said.path.starts_with("$part[")
+    said.path == part || said.path.starts_with("$part.") || said.path.starts_with("$part[") || said.path.starts_with("$part/")
 }

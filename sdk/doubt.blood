@@ -16,26 +16,53 @@ struct Omission {
     priv answer: Option<str>,
 }
 
-/// Goes through all stories, as `explore` does, and checks the laws. Then does it again without each of
+/// Goes through all stories, as `explore` does, and checks the laws. What follows a protocol has to do so as well when somebody cancels it, or
+/// what it calls, and when two things fail for good: `start` needn't say so. Then does it again without each of
 /// the actions, calls, sends, writes and waits that there are, one at a time, and with something else for each number,
 /// text and choice in them. The laws have to break: be it an `expect_sometimes`. What may be anything is in
 /// `whatever` of the start. And it looks for answers of people that come at a bad time, and that nobody hears: when that
 /// is right, they are in `too_late`. In `laws` use nothing but `stories.expect_..`: an `assert` can't tell which is which.
 pub fn durable.check<In: std.Json, Out: std.Json + std.Draw + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start = Start {}, laws: (mut Stories<Out>) -> ()) needs { Handlers, Actions, Replay, std.test.Asserts, std.sys.Stdio } {
-    let stories: Stories<Out> = every_story(handler, input, start, .None)
-    stories.is_patient = true
-    laws(mut stories)
-    if (if stories.is_cut { stories.why_cut() } else { stories.unused.clone() }) is .Some(why) { std.test.fail_msg(why); return }
-    let told: Vec<str> = missed(handler, input, start, laws)
+    let told: Vec<str> = told_of(handler, input, start, laws)
     if told.is_empty() { return }
     for line in told { std.sys.Stdio.eprintln(line) }
     std.test.fail_msg(std.text.join(told, "\n"))
 }
 
-/// What the laws miss, and what isn't there to be missed.
-priv fn missed<In: std.Json, Out: std.Json + std.Draw + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
+/// What is wrong beside the laws that are broken: those fail the test by themselves.
+priv fn told_of<In: std.Json, Out: std.Json + std.Draw + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> ()) -> Vec<str> needs { Handlers, Actions, Replay } {
+    let stories: Stories<Out> = every_story(handler, input, start, .None)
+    stories.is_patient = true
+    laws(mut stories)
+    if stories.why_cut() is .Some(why) { return [why] }
+    // Rules that only these stories use, such as for how it ends when it is cancelled.
+    let only_others: Vec<str> = []
+    if stories.has_protocol && start.cancellations == 0 {
+        let others: Stories<Out> = when_cancelled(handler, input, start)
+        // The stories that the test asked for are all there.
+        if !others.is_cut { laws(mut others); only_others = stories.unused.filter { rule => !others.unused.contains(rule) } }
+    }
+    let unused: Vec<str> = stories.unused.filter { rule => !only_others.contains(rule) }
+    if !unused.is_empty() { return unused.map { rule => "never used: $rule" } }
+    missed(handler, input, start, laws, only_others)
+}
+
+/// The stories in which more goes wrong than the test asked for, for its protocols.
+priv fn when_cancelled<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start) -> Stories<Out> needs { Handlers, Actions, Replay } {
+    let stories: Stories<Out> = every_story(handler, input, start.cancelled(), .None)
+    stories.is_for_protocols = true
+    stories.is_patient = true
+    stories
+}
+
+/// Crashes are in the other stories.
+fn Start.cancelled(start: Start) -> Start { Start { lost_answers: 0, crashes: 0, early: 0, cancellations: 1, dropped: 1, failures: if start.failures == 0 { 0 } else { std.num.max(start.failures, 2) }, ..start.clone() } }
+
+/// What the laws miss, and what isn't there to be missed. `unused`: rules that these stories don't use, and needn't.
+priv fn missed<In: std.Json, Out: std.Json + std.Draw + std.Show + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, laws: (mut Stories<Out>) -> (), unused: Vec<str> = []) -> Vec<str> needs { Handlers, Actions, Replay } {
     let told: Vec<str> = []
     let stories: Stories<Out> = every_story(handler, input, start, .None, std.u64.MAX, MOST_MOMENTS, true)
+    stories.unused = unused.clone()
     for name in unnoticed_omissions(handler, input, start, mut stories, laws) { told.push("no law would notice: $name") }
     for line in unnoticed_slips(handler, input, start, mut stories, laws) { told.push("no law would notice: $line") }
     for part in stories.unsaid(start.whatever) { told.push("`whatever` has $part, and nobody says that") }
@@ -89,7 +116,7 @@ priv fn unnoticed_omissions<In: std.Json, Out: std.Json + std.Draw + std.Storabl
     for omission in omissions {
         let name: str = "${omission.who} leaves out: ${omission.step}"
         if noticed.contains(name) { continue }
-        let verdict = is_noticed(handler, input, start, .LeavesOut(omission.clone()), laws, most)
+        let verdict = is_noticed(handler, input, start, .LeavesOut(omission.clone()), laws, stories.unused, most)
         if verdict == .Noticed {
             noticed.push(name.clone())
             unnoticed = unnoticed.filter { other => other != name && other != "$name$UNKNOWN" }
@@ -112,7 +139,7 @@ priv fn unnoticed_slips<In: std.Json, Out: std.Json + std.Draw + std.Storable>(h
         if [one.json.clone() for one in all[..i] if one.who == said.who && one.path == said.path].len() >= VALUES { continue }
         if start.whatever.any({ part => said.is_part_of(part) }) || unnoticed.any({ slip => slip.said.who == said.who && slip.said.path == said.path }) { continue }
         let slip: Slip = said.slip(all, variants)
-        match is_noticed(handler, input, start, .SaysWrong(slip.clone()), laws, most) {
+        match is_noticed(handler, input, start, .SaysWrong(slip.clone()), laws, stories.unused, most) {
             .Noticed => {},
             .Unnoticed => unnoticed.push(slip),
             .Unknown => unknown.push(slip),
@@ -139,14 +166,16 @@ priv const UNKNOWN: str = " (or nobody can tell: there are too many stories with
 /// Of a handler with a mistake. It has more stories than one without, but not that many more.
 priv fn Stories.most_in_doubt<Out>(stories: Stories<Out>) -> u64 { 2_000 + 5 * stories.moments.len() }
 
-priv fn is_noticed<In: std.Json, Out: std.Json + std.Draw + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, laws: (mut Stories<Out>) -> (), most: u64) -> Verdict needs { Handlers, Actions, Replay } {
+priv fn is_noticed<In: std.Json, Out: std.Json + std.Draw + std.Storable>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, laws: (mut Stories<Out>) -> (), unused: Vec<str>, most: u64) -> Verdict needs { Handlers, Actions, Replay } {
     for enough in [A_FEW, SOME] {
         let few: Stories<Out> = every_story(handler, input, start, doubt, enough, most)
+        few.unused = unused.clone()
         if is_broken(mut few, laws) { return .Noticed }
         if few.is_cut { return .Unknown }
         if !few.is_partial { return .Unnoticed }
     }
     let all: Stories<Out> = every_story(handler, input, start, doubt, std.u64.MAX, most)
+    all.unused = unused.clone()
     if is_broken(mut all, laws) { .Noticed } else if all.is_cut { .Unknown } else { .Unnoticed }
 }
 

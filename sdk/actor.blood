@@ -35,7 +35,7 @@ pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.act
 /// in them. A trace tells only of the part "".
 pub fn Cell.part<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}$PART$id" } }
 /// A part that is written once, and never again. So what this process read or wrote of it, it doesn't ask Restate for. Have a name of
-/// `Actor.unique` in the id, or a test refuses it: what is written as such a part, and then isn't committed, this process believes all the same.
+/// `Actor.unique` in the id, or a test refuses it: a part that was cleared this process still knows, so its name must never come again.
 pub fn Cell.fixed<T>(cell: Cell<T>, id: str) -> Cell<T> { cell.part("$FIXED$id") }
 /// No id has this in it.
 const PART: str = "//"
@@ -112,7 +112,8 @@ pub fn Actor.unique() -> str needs { Actor } fails { Stop } { kept_as<str>(found
 pub fn Actor.is_cancelled() -> bool needs { Actor } fails { Stop } { kept_as<bool>(found(.IsCancelled)? ?? "null")? }
 
 /// Calls the handler, and waits for its result. `called` is any name for the call that is unique in this invocation. When this one runs
-/// again and calls it by the same name, it gets the result of the same call.
+/// again and calls it by the same name, it gets the result of the same call, as long as Restate remembers that: for a day, unless the handler
+/// that is called is set to another `idempotency_retention`.
 pub fn Handler.call_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Out needs { Actor } fails { Stop } {
     handler.start_as(called, input)?.wait()?
 }

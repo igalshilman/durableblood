@@ -8,14 +8,15 @@ priv fn an_order() -> Order { Order { id: "1", cents: 1500 } }
 
 /// Where the customer's money can be.
 @derive(durable.States, Copy)
-priv enum Money { Untouched, Asked, Paid, Back }
+priv enum Money { Untouched, Asked, Paid, GoingBack, Back }
 
 /// How it gets from one state to the next. A step that isn't listed here fails the test.
 priv fn money() -> durable.Protocol<Money> {
     durable.protocol<Money>()
         .on(.Untouched, charge_action.asked().with(an_order()), .Asked)
         .on(.Asked, charge_action.gave(), .Paid)
-        .on(.Asked, refund_action.asked().with("1"), .Back)
+        .on(.Asked, refund_action.asked().with("1"), .GoingBack)
+        .on(.GoingBack, refund_action.gave(), .Back)
         .may_return([.Paid])
         .may_fail([.Back])
 }

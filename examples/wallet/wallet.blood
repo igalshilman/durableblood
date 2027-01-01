@@ -107,17 +107,18 @@ pub fn Family.may_buy(order: Order) -> bool needs { durable.Actor } fails { dura
 pub const ALLOWED: durable.Awakeable<bool> = durable.Awakeable { name: "allowed" }
 
 pub const PATIENCE_MS: u64 = 2_000
+priv const A_DAY: u64 = 24 * 60 * 60 * 1_000
 
 /// An actor can't sleep, so it calls somebody who does.
 @derive(durable.Service)
 pub fn Guard.sleeps(ms: u64) needs { durable.Journal } fails { durable.Stop } { durable.sleep(ms)? }
 
-/// Asks a person.
+/// Asks a person, for a day. Whoever asked may have given up before that, and the guard never hears of it.
 @derive(durable.Service)
 pub fn Guard.allows(order: Order) -> bool needs { durable.Journal } fails { durable.Stop } {
     let asked: durable.Ticket<bool> = ALLOWED.create()?
     ask_guard.run("May ${order.who} buy ${order.item}? ${asked.id}")?
-    asked.future.wait()?
+    asked.future.wait_for(A_DAY)? ?? false
 }
 
 @derive(durable.Service)

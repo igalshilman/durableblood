@@ -1,7 +1,7 @@
 namespace lock;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Lock.Actions, durable.Live, Lock.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Lock.Actions, durable.Live, Lock.Handlers } { durable.serve() }
 }
 
 @derive(durable.Act)

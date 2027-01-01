@@ -33,11 +33,18 @@ pub fn Turns.over<J>(mut t: Turns<J>) requires t.going_on() > 0 {
     if t.room < t.most { t.room += 1 }
 }
 
-/// It is `over` as there was no room for it. So there are fewer from now on, and some is left for whatever else needs room.
+/// It is `over` as there was no room for it. So there are fewer from now on, and some is left for whatever else needs room. When none goes
+/// on there is none until `try_again`.
 pub fn Turns.over_for_want_of_room<J>(mut t: Turns<J>) requires t.going_on() > 0 {
     t.going_on -= 1
-    t.room = std.num.max(1, t.going_on - t.going_on / 4)
+    t.room = t.going_on - t.going_on / 4
 }
+
+/// Whether somebody waits, and nobody makes room by being over.
+pub fn Turns.is_stuck<J>(t: Turns<J>) -> bool { t.room == 0 && !(t.begun.is_empty() && (t.is_closed || t.waiting.is_empty())) }
+
+/// Some time went by, so there may be room for one.
+pub fn Turns.try_again<J>(mut t: Turns<J>) { t.room = std.num.max(t.room, 1) }
 
 pub fn Turns.going_on<J>(t: Turns<J>) -> u64 { t.going_on }
 

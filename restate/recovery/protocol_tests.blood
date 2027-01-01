@@ -1,0 +1,21 @@
+/// The numbers of the explicit recovery protocol, as the Rust `header.rs` has them. All else reads and writes by the same table, so nobody else would notice a wrong one.
+namespace restate.recovery;
+
+priv const NUMBERS: [(u16, str); 21] = [
+    (0x0000, "Start"), (0x0001, "Shutdown"), (0x0002, "Error"), (0x0003, "End"), (0x0004, "Heartbeat"), (0x0410, "GetStateAction"),
+    (0x0411, "GetStateKeysAction"), (0x0412, "SetStateAction"), (0x0413, "ClearStateAction"), (0x0414, "ClearAllStateAction"),
+    (0x0420, "CallAction"), (0x0421, "AttachInvocationAction"), (0x0422, "CancelInvocationAction"), (0x0430, "ReadSignalAction"),
+    (0x0431, "SendSignalAction"), (0x0440, "FlushAction"), (0x0441, "AtomicGroupAction"), (0x0450, "SpanStartAction"),
+    (0x0451, "SpanEndAction"), (0x8000, "ResultNotification"), (0x8001, "SignalNotification"),
+]
+
+test "each type of message has the number that Restate knows it by, and no other number is one" {
+    for (id, name) in NUMBERS {
+        let ty = try restate.Numbered.from_id<MessageType>(id)
+        let found: str = match ty { .Ok(it) => restate.Numbered.name(it), .Err(_) => "nothing" }
+        assert found == name
+    }
+    let known: u64 = 0
+    for id in 0u16..0xFC00 { let ty = try restate.Numbered.from_id<MessageType>(id); if ty is .Ok(_) { known += 1 } }
+    assert known == NUMBERS.len
+}

@@ -69,6 +69,26 @@ test "a service that stops waits for the answers it asked for, and asks for no m
     }
 }
 
+test "without a connection for anybody it tries again now and then, and not at once" {
+    let letter = Letter { peer: 1, stream: 1, slot: Slot { raw: 1 }, which: 0, asks: http.ClientRequest.get("http://bank"), addresses: [] }
+    let desk = Desk { orders: Orders.new(1, 8) }
+    desk.orders.letters.add(letter.clone())
+    provide { std.sys.Clock.Test } {
+        desk.keep_alive()
+        for _ in 0..3 {
+            let .Some(first) = desk.orders.letters.next() else { assert false; return }
+            desk.take(letter.over(.NoRoom(first)))
+            desk.orders.letters.add_again(letter.clone())
+            assert desk.orders.letters.next() is .None
+            let .Some(then) = desk.wakes_at() else { assert false; return }
+            assert then > std.sys.Clock.now()
+            std.sys.Clock.sleep(std.time.nanos(then - std.sys.Clock.now()))
+            desk.keep_alive()
+        }
+        assert desk.orders.letters.next() is .Some(_) && desk.wakes_at() is .None
+    }
+}
+
 test "a service that stops says first what it still has to say" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
         std.sim.Env.seed(1)
@@ -89,4 +109,35 @@ test "a service that stops says first what it still has to say" {
         for event in sockets.wait(.Some(std.sys.Clock.now() + 1))? { desk.note(event, [], mut sockets) }
         assert !desk.goes_on(sockets)
     }
+}
+
+/// A desk that still has an action to finish, and what it does when that is said to it, one after the other. Whether it goes on then, and
+/// whether somebody gets in.
+priv fn after(events: Vec<pulse.Event>) -> (bool, bool) needs { std.test.Asserts } fails { std.sys.IoError } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, Nobody.Serves } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        let port: u16 = std.sys.Net.local_port(listener) ?? 0
+        let sockets: pulse.Loop = pulse.Loop.open(move listener, [.Term, .Int])?
+        defer sockets.close()
+        let desk = Desk { orders: Orders.new(1, 1), steps: 1 }
+        for event in events { desk.note(event, [], mut sockets) }
+        let caller = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        if move caller is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+        for event in sockets.wait(.Some(std.sys.Clock.now() + 1))? { desk.note(event, [], mut sockets) }
+        let goes_on: bool = desk.goes_on(sockets)
+        // Without that handler there is nothing to wait for, unless nobody asked it to stop.
+        desk.steps = 0
+        assert desk.goes_on(sockets) == events.is_empty()
+        (goes_on, !desk.peers.is_empty())
+    }
+}
+
+test "a service finishes what goes on, unless it is told twice, or nobody is there to stop it" {
+    assert after([])? == (true, true)
+    assert after([.Signal(.Term)])? == (true, false)
+    // A Ctrl-C comes from a person, who may have no patience.
+    assert after([.Signal(.Int)])? == (true, false)
+    assert after([.Signal(.Int), .Signal(.Int)])? == (false, false)
+    assert after([.Signal(.Term), .Signal(.Term)])? == (true, false)
+    assert !after([.Alone])?.0
 }

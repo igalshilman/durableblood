@@ -1,8 +1,8 @@
 /// The agent with a model that repeats what it hears, or deletes something: put a call of a real one here.
 namespace agent;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Agent.Actions, durable.Live, Agent.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Agent.Actions, durable.Live, Agent.Handlers } { durable.serve() }
 }
 
 @derive(durable.Act)

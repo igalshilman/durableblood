@@ -185,7 +185,7 @@ pub fn Ending.story<Out: std.Show>(ending: Ending<Out>) -> str {
 /// shortest story that breaks it.
 pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
-    if stories.is_in_part() { return }
+    if stories.is_for_protocols || stories.is_in_part() { return }
     if stories.counterexample({ ending => holds(ending) }) is .Some(story) { stories.show_broken(law, story) }
 }
 
@@ -193,7 +193,7 @@ pub fn Stories.expect_always<Out: std.Show>(mut stories: Stories<Out>, law: str,
 /// `outcome` is `.Running` until the explored call is over. For what two do at the same time.
 pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stories<Out>, law: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
-    if stories.is_in_part() { return }
+    if stories.is_for_protocols || stories.is_in_part() { return }
     // Then it isn't known what the moments after that are.
     for ending in stories.endings { if ending.outcome is .Wrong(_) { stories.show_broken(law, ending.story()); return } }
     for i in 0..stories.moments.len() {
@@ -205,11 +205,16 @@ pub fn Stories.expect_at_any_moment<Out: std.Json + std.Show>(mut stories: Stori
 /// Checks that the `Actions` that are provided have all that was performed in the stories. For the real
 /// ones: the stories are told with those of the test, and don't notice.
 pub fn Stories.expect_performed_by_actions<Out>(stories: Stories<Out>) needs { Actions, std.test.Asserts } {
+    if stories.unperformed() is .Some(action) { std.test.fail_msg("nobody performs $action: the actions here lack $action.Acts") }
+}
+
+fn Stories.unperformed<Out>(stories: Stories<Out>) -> Option<str> needs { Actions } {
     for ending in stories.endings {
         for call in ending.story.calls {
-            for one in call.performed { if !is_performed(one.action, "") { std.test.fail_msg("nobody performs ${one.action}: the actions here lack ${one.action}.Acts"); return } }
+            for one in call.performed { if !is_performed(one.action, "") { return .Some(one.action.clone()) } }
         }
     }
+    .None
 }
 
 /// Whether some stories are missing, which it tells. A law could only be asked about the others.
@@ -246,6 +251,6 @@ pub fn Stories.counterexample<Out: std.Show>(stories: Stories<Out>, holds: (Endi
 /// Checks that things can go so at all: a law about what never happens proves nothing.
 pub fn Stories.expect_sometimes<Out>(mut stories: Stories<Out>, what: str, holds: (Ending<Out>) -> bool) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
-    if stories.is_in_part() { return }
+    if stories.is_for_protocols || stories.is_in_part() { return }
     if !stories.is_partial && !stories.endings.any({ ending => holds(ending) }) { stories.fail("in none of ${stories.endings.len()} stories: $what") }
 }

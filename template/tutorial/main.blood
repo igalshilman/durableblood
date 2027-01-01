@@ -1,8 +1,8 @@
 /// Serves the handlers of all lessons at port 9080, for Restate to call.
 namespace tutorial;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { durable.Settings.Of(durable.environment()), Actions, durable.Live, Handlers } { durable.serve() }
 }
 
 pub bundle Handlers = {

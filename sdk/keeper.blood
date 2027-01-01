@@ -51,7 +51,7 @@ pub struct Keeper {
     is_down: bool = true,
     /// What it is told next, with the id of the result that it is.
     news: Vec<(u32, Vec<u8>)> = [],
-    /// The result it waits for. Until it has that it says nothing, but for a cancellation.
+    /// The result it waits for. Until it has that it says nothing, but for a cancellation, and how often an action failed.
     awaited: Option<u32> = .None,
     /// The calls it waits for, by the id of the result.
     waits: Vec<(u32, str)> = [],
@@ -73,9 +73,15 @@ fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails { re
     k.awaited = .None
     k.visit = Visit.to(k.path, restate.recovery.CONTENT_TYPE)
     assert k.visit.head.status == 200 && k.visit.head.content_type == restate.recovery.CONTENT_TYPE
+    // As the server does it: what the invocation keeps for itself comes with the start, and nothing else.
+    let its_own: Vec<restate.pb.recovery.StartMessage_StateEntry> = []
+    for key in k.state.keys_cloned() {
+        if !key.starts_with("its own ") { continue }
+        its_own.push(restate.pb.recovery.StartMessage_StateEntry { r#scope: .SystemInvocation, key: std.bytes.of_str(key["its own ".len..]), value: .Some(restate.pb.recovery.Value { content: k.state.get_cloned(key) ?? [] }) })
+    }
     let start = restate.pb.recovery.StartMessage {
         id: std.bytes.of_str("inv"), debug_id: "inv", key: k.key.clone(), input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
-        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
+        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, state_map: its_own,
     }
     k.tell(restate.recovery.frame(start), false)?
 }
@@ -89,7 +95,7 @@ fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Run
     decoder.push(std.mem.take(mut k.visit.said).view_of())
     let is_waiting: bool = k.awaited.is_some() && !k.takes_first
     while decoder.next()? is .Some(raw) {
-        assert !is_waiting || raw.header.ty is .CancelInvocationAction
+        assert !is_waiting || raw.header.ty is .CancelInvocationAction | .SetStateAction
         k.obey(raw)?
     }
 }

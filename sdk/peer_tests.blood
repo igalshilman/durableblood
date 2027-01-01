@@ -384,3 +384,48 @@ test "an actor whose action goes on says so, until that is over" {
         assert desk.orders.steps.is_empty()
     }
 }
+
+test "an actor says so as long as one of its actions goes on" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        let c: Caller = Caller.new()
+        let stream: u32 = c.asks("/invoke/Tired/does_two", first_start(1), false, restate.recovery.CONTENT_TYPE)?
+        c.peer.beat(mut c.orders)
+        c.steps()
+        c.talks()
+        let before: u64 = c.has(stream).len()
+        c.performs(0, "1")
+        let performed: u64 = c.has(stream).len()
+        c.peer.beat(mut c.orders)
+        c.steps()
+        c.talks()
+        assert before == 8 && c.orders.tries.waiting() == 1 && c.has(stream).len() == performed + 8
+    }
+}
+
+test "a service that stops says a long answer to the end" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Signals.Test, OnRestate, PostOffice.Handlers } {
+        let sockets: pulse.Loop = pulse.Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?, [.Term])?
+        defer sockets.close()
+        let output: std.bytes.Bytes = std.bytes.Bytes.new()
+        let conn = http.H2Conn.open(.Client, http.H2Config { initial_stream_window: 65_535, connection_window: 65_535, ..http.H2Config.streaming() }, mut output)
+        let c = Caller { conn, output }
+        let stream: u32 = c.conn.open_stream([http.H2Field { name: std.bytes.of_str(name), value: std.bytes.of_str(value) } for (name, value) in [
+            (":method", "POST"), (":scheme", "http"), (":authority", "here"), (":path", "/invoke/Post/letter"), ("content-type", restate.Version.V9.content_type())]], false, mut c.output)?
+        c.conn.send_data(stream, journal_with("200000").view_of(), true, mut c.output)?
+        let asked: std.bytes.Bytes = std.mem.replace(mut c.output, std.bytes.Bytes.new())
+        assert c.peer.hear(asked.view_of(), [], mut c.orders)
+        c.steps()
+        let desk = Desk { orders: Orders.new(1, 1), until: .Some(std.sys.Clock.now() + 1_000) }
+        // It has all of it, and may send 64 kB before the other side says that it has room for more.
+        let first: std.bytes.Bytes = std.mem.replace(mut c.peer.output, std.bytes.Bytes.new())
+        assert first.len() < 100_000
+        desk.peers.push(std.mem.replace(mut c.peer, Peer.meet(8)))
+        assert desk.goes_on(sockets)
+        if desk.peers.try_remove(0) is .Some(peer) { c.peer = peer }
+        c.peer.output = first
+        c.talks()
+        assert c.over == [stream] && c.has(stream).len() > 200_000
+        desk.peers = [c.peer]
+        assert !desk.goes_on(sockets)
+    }
+}

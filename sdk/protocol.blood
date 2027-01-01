@@ -118,16 +118,19 @@ priv fn Protocol.state<S: std.Eq>(protocol: Protocol<S>, state: S) -> u64 { prot
 /// rule of it is used. Shows the shortest story that doesn't.
 pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
+    stories.has_protocol = true
     if stories.is_in_part() { return }
     match stories.deviation(handler, protocol) {
         .None => {},
         .Broken(story) => stories.show_broken("${handler.service}/${handler.name} follows its protocol", story),
-        .Unused(rules) => if !stories.is_partial {
-            // The failure itself is cut when it is long.
-            if !stories.is_doubted { for rule in rules { std.sys.Stdio.eprintln("never used: $rule") } }
-            let why: str = "in none of ${stories.endings.len()} stories: ${std.text.join(rules, ", or ")}"
+        .Unused(rules) => {
+            let more: Vec<str> = rules.filter { rule => !stories.unused.contains(rule) }
             // Another law may tell what is wrong in a story.
-            if stories.is_patient && !stories.is_doubted { stories.unused = .Some(why) } else { stories.fail(why) }
+            if stories.is_patient && !stories.is_doubted { stories.unused.append_cloned(more) } else if !more.is_empty() && !stories.is_partial && !stories.is_for_protocols {
+                // The failure itself is cut when it is long.
+                if !stories.is_doubted { for rule in more { std.sys.Stdio.eprintln("never used: $rule") } }
+                stories.fail("in none of ${stories.endings.len()} stories: ${std.text.join(more, ", or ")}")
+            }
         },
     }
 }

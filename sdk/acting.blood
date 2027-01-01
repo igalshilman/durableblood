@@ -15,6 +15,8 @@ struct Acting {
     priv waits: Vec<Awaits> = [],
     /// What it read or wrote of what may change. What is cleared is known to be nothing: a read that began before may still have an answer.
     priv known: std.Map<str, Option<str>> = std.Map.new(),
+    /// What it wrote that never changes, and hasn't committed.
+    priv new: Vec<(str, str)> = [],
     /// The actions that nobody began.
     priv to_begin: Vec<Try> = [],
     priv going_on: Vec<Try> = [],
@@ -38,6 +40,8 @@ priv struct Awaits {
     priv key: str = "",
     /// Of what never changes: what it is remembered by.
     priv remembered_by: str = "",
+    /// Of a commit: what never changes from then on.
+    priv remembers: Vec<(str, str)> = [],
     /// Of how often an action failed: the action.
     priv to_try: Option<Try> = .None,
 }
@@ -103,11 +107,7 @@ priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { Memory, resta
         if written is .Err(_) { return false }
         s.written += 1
     }
-    loop {
-        let next = try s.vm.take_next_notification()
-        let .Ok(.Some(news)) = next else { break }
-        s.note(mut a, news)
-    }
+    s.listen(mut a)
     // Once cancelled, so is what it calls. The handler then hears what became of that. If this fails Restate was told.
     let is_to_cancel: bool = a.is_to_be_cancelled()
     for i in 0..s.waits.len() {
@@ -119,16 +119,30 @@ priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { Memory, resta
     }
     if a.settled.len() > a.seen { return true }
     let .Waits(slots) = a.rest.clone() else { return false }
-    let .Some(nth) = s.failed.find_index({ one => slots.contains(one.0) }) else { s.start_tries(mut a, slots); return false }
+    let .Some(nth) = s.failed.find_index({ one => slots.contains(one.0) }) else {
+        s.start_tries(mut a, slots)
+        // How often one failed may have come with the start.
+        s.listen(mut a)
+        return a.settled.len() > a.seen
+    }
     // It runs again, after a while. But not before the others that go on are over: the next attempt would perform them beside this one.
     if s.going_on.is_empty() { s.vm.notify_error(restate.Error.new(500, s.failed[nth].1.clone())) }
     false
 }
 
-/// Has those performed that the handler waits for: see `chosen`.
+priv fn Acting.listen(mut s: Acting, mut a: Attempt) needs { Memory } {
+    loop {
+        let next = try s.vm.take_next_notification()
+        let .Ok(.Some(news)) = next else { return }
+        s.note(mut a, news)
+    }
+}
+
+/// Has all actions performed once the handler waits for one of them. An actor counts for each how often it failed, so one with a limit
+/// needn't be alone, as in `chosen`.
 priv fn Acting.start_tries(mut s: Acting, mut a: Attempt, slots: Vec<Slot>) needs { restate.Wire } {
-    for one in chosen(s.to_begin, s.going_on, slots) {
-        s.to_begin = s.to_begin.filter { other => other.slot != one.slot }
+    if !s.to_begin.any({ one => slots.contains(one.slot) }) { return }
+    for one in std.mem.take(mut s.to_begin) {
         s.going_on.push(one.clone())
         if !(one.retry is .AtMost(_)) || !s.is_again { a.tries.push(one.clone()); continue }
         // If this fails Restate was told.
@@ -151,6 +165,7 @@ priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notifi
         a.tries.push(Try { failed: (failed ?? 0).to_u32(), ..one.clone() })
         return
     }
+    if news.value is .Void { for (name, value) in waits.remembers { Memory.remember(name, value) } }
     if !waits.remembered_by.is_empty() && news.value is .Success(bytes) { Memory.remember(waits.remembered_by, std.text.from_utf8_lossy(bytes.view_of())) }
     if !waits.key.is_empty() && !s.known.contains(waits.key) { s.known.insert(waits.key.clone(), if news.value is .Success(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }) }
     a.settle(waits.at, match news.value {
@@ -179,12 +194,11 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { Memory, res
         .Keys { prefix, .. } => s.waits.push(Awaits { at, result: s.vm.state_get_keys(.UserObject)?, prefix: prefix.clone() }),
         .Set { key, value, .. } => {
             let _ = s.vm.state_set(scope_of(key), key, std.bytes.of_str(value))?
-            // Also before it is committed: if it never is, nobody knows its name.
-            if is_fixed(key) { Memory.remember(a.remembered(key), value) } else { s.known.insert(key.clone(), .Some(value.clone())) }
+            if is_fixed(key) { s.new.push((a.remembered(key), value.clone())) } else { s.known.insert(key.clone(), .Some(value.clone())) }
         },
         .Clear { key, .. } => { let _ = s.vm.state_clear(scope_of(key), key)?; s.known.insert(key.clone(), .None) },
         .Send { target, input, delay_ms } => { let _ = s.vm.send(to_core(target), std.bytes.of_str(input), later(delay_ms))? },
-        .Commit => if s.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { s.waits.push(Awaits { at, result }) } else { a.settle(at, .Ok(.None)) },
+        .Commit => if s.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { s.waits.push(Awaits { at, result, remembers: std.mem.take(mut s.new) }) } else { a.settle(at, .Ok(.None)) },
         .Call { target, input, once } => {
             let to: restate.Target = to_core(target)
             to.idempotency_key = .Some(known_as(a, once))

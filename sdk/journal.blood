@@ -142,7 +142,7 @@ priv fn is_steady(command: Command) -> bool { command is .Run { retry: .Forever,
 impl std.Show for Command {
     fn show(command: Self, mut out: str) {
         out.push(match command {
-            .Run { action, input, .. } => "$action($input)",
+            .Run { action, input, once, .. } => if once.is_empty() || once == action { "$action($input)" } else { "$action($input) as $once" },
             .Call { target, input, .. } => "call $target($input)",
             .Send { target, input, delay_ms } => if delay_ms == 0 { "send $target($input)" } else { "send $target($input) in $delay_ms ms" },
             .Sleep { ms } => "a timer of $ms ms",

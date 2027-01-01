@@ -1,14 +1,15 @@
 namespace wallet;
 
 /// Serves the actors at port 9080, over HTTP/2. It takes a Restate that knows the explicit recovery protocol.
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Wallet.Actions, durable.Live, Wallet.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Wallet.Actions, durable.Live, Wallet.Handlers } { durable.serve() }
 }
 
-/// Gives the number of the parcel. Who asks again for the same gets the same.
+/// Gives the number of the parcel. Who asks again for the same gets the same. After three times it gives up.
 @derive(durable.Act)
-pub fn ship(order: Order, once: str) -> str needs { std.sys.Stdio, std.sys.Clock } fails { durable.Trouble } {
+pub fn ship(order: Order, @durable.Act(at_most: 3) once: str) -> str needs { std.sys.Stdio, std.sys.Clock } fails { durable.Trouble } {
     if order.item == "piano" { fail .ForGood(durable.Failure { message: "too heavy" }) }
+    if order.item == "vase" { std.sys.Stdio.eprintln("drops ${order.item}"); fail .Retry("broken") }
     // It takes two to carry it, and Restate has no more patience than a second in our end-to-end test.
     if order.item == "anvil" { std.sys.Clock.sleep(std.time.millis(3_000)) }
     std.sys.Stdio.eprintln("ships ${order.item} as $once")

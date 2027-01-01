@@ -203,7 +203,8 @@ MUTANTS += [
      "        d.aside(\"result_completion_id\", recorded.result_completion_id, issued.result_completion_id)\n", ""),
     ("more go on at once than may", "pulse/turns.blood", "if t.going_on >= t.room {", "if false {"),
     ("where there is no room for more, there never is again", "pulse/turns.blood", "    if t.room < t.most { t.room += 1 }\n", ""),
-    ("want of room changes nothing", "pulse/turns.blood", "    t.room = std.num.max(1, t.going_on - t.going_on / 4)\n", ""),
+    ("want of room changes nothing", "pulse/turns.blood", "    t.room = t.going_on - t.going_on / 4\n", ""),
+    ("where there is no room at all it is tried at once", "pulse/turns.blood", "    t.room = t.going_on - t.going_on / 4\n", "    t.room = std.num.max(1, t.going_on - t.going_on / 4)\n"),
     ("a job is begun after all is closed", "pulse/turns.blood", "else if t.is_closed { .None } ", ""),
     ("who was begun is dropped when all is closed", "pulse/turns.blood", "if t.going_on >= t.room {", "if t.is_closed || t.going_on >= t.room {"),
     ("who was begun waits with the others", "pulse/turns.blood", "t.begun.push_back(job) }\n\n", "t.waiting.push_back(job) }\n\n"),
@@ -271,6 +272,9 @@ def run(original, mutant):
             out = subprocess.run(["blood", "test", *targets, "--timeout", "120"] + ([] if ALL else ["--fail-fast"]), cwd=copy, capture_output=True, text=True)
             text = out.stdout + out.stderr
             if "refused=0" not in text or not ALL and "failed=0" not in text: break
+        if path.startswith("sdk/") and "refused=0" in text and "failed=0" in text:
+            out = subprocess.run([sys.executable, "sdk/as_fetched.py", ".fetched", sys.executable, "service.py", "try", ".", "tutorial"], cwd=copy, capture_output=True, text=True)
+            if out.returncode: return name, "caught by the template", (out.stdout + out.stderr).splitlines()[:5]
     if "refused=0" not in text: return name, "DOESN'T COMPILE\n" + text[:1500], []
     found = re.findall(r"^\w+\.(.*?) \(depth.*\n  (fail|timeout|crash|error)", text, re.M)
     caught = [test + (" (only by a timeout)" if how == "timeout" else "") for test, how in found]
@@ -284,10 +288,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="only those with one of these in their name")
     parser.add_argument("--all", action="store_true", help="every test that catches it, not only the first")
+    parser.add_argument("--stale", action="store_true", help="only whether each has the code there is, for `make lint`")
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--shard", default="1/1")
     args = parser.parse_args()
     ALL, jobs, (shard, shards) = args.all, args.jobs, map(int, args.shard.split("/"))
+    if args.stale:
+        stale = [m[0] for m in MUTANTS if m[3] is not None and open(os.path.join(ROOT, m[1])).read().count(m[2]) != 1]
+        if stale: sys.exit("\n".join(["these mutants don't have the code there is:"] + stale))
+        return
     for name in args.names:
         if not any(name in m[0] for m in MUTANTS): sys.exit(f"no mutant has {name!r} in its name")
     chosen = [m for m in MUTANTS if not args.names or any(name in m[0] for name in args.names)][shard - 1::shards]

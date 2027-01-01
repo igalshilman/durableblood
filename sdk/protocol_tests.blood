@@ -22,7 +22,7 @@ priv fn sell(how: str) -> Nothing needs { Journal } fails { Stop } {
         PACK.of(ticket.id).send(1)?
         let _ = WRITE_DOWN.run(1)?
     }
-    let _ = PACK.of("a").call(1)?
+    let _ = if how == "packs for sure" { PACK.of("a").until_done(1)? } else { PACK.of("a").call(1)? }
     if how == "notes it" { let _ = WRITE_DOWN.run(1)? }
     Nothing {}
 }
@@ -121,7 +121,7 @@ test "small values of a type" {
     assert examples<bool>() == [false, true]
     assert examples<Option<bool>>() == [.None, .Some(false), .Some(true)]
     assert examples<Nothing>() == [Nothing {}]
-    assert examples<u64>() == [1] && examples<str>() == ["b"]
+    assert examples<u64>() == [1] && examples<u64>(true) == [1, 1_000_000] && examples<str>() == ["b"] && examples<u8>(true) == [1] && examples<(u64, u64)>(true) == [(1, 1), (1_000_000, 1_000_000)]
     let none: Vec<bool> = []
     assert examples<Vec<bool>>() == [none, [false].to_vec(), [true].to_vec()]
     assert examples<Paper>() == [Paper { pages: [] }, Paper { pages: [false] }, Paper { pages: [true] }]
@@ -287,9 +287,54 @@ test "a step that no law would miss is told" {
         assert !unnoticed_omissions(SELL, "", start, mut sells, { mut stories => stories.expect_always(law) { end => end.outcome is .Failed(_) || !end.performed(TAKE_MONEY).is_empty() } }).contains("Desk/sell leaves out: pay")
         // Of the laws that are broken anyway nothing can be told.
         assert unnoticed_omissions(SELL, "", start, mut sells, { mut stories => stories.expect_always("never") { _ => false } }).is_empty()
-        durable.check(SELL, "", Start { whatever: ["pay", "unpay"], ..start }) { mut stories =>
+        durable.check(SELL, "packs for sure", Start { whatever: ["pay", "unpay"], ..start }) { mut stories =>
             stories.expect_follows(SELL, sale())
             stories.expect_always("packed") { end => end.outcome is .Failed(_) || end.state(PACKED.of("a")) == .Some(1) }
         }
+    }
+}
+
+/// Only the protocol counts there.
+priv fn expect_sold(mut stories: Stories<Nothing>) needs { std.test.Asserts, std.sys.Stdio } {
+    stories.expect_always("never") { _ => false }
+    stories.expect_sometimes("never") { _ => false }
+    stories.expect_follows(SELL, sale())
+}
+
+test "whoever follows a protocol does so when it is cancelled, and when two things fail" {
+    provide { Anything, Desk.Handlers } {
+        let sure: Stories<Nothing> = when_cancelled(SELL, "packs for sure", FAILING)
+        assert !is_broken(mut sure, { mut stories => expect_sold(mut stories) })
+        // It has the money, and what it calls is cancelled.
+        let unsure: Stories<Nothing> = when_cancelled(SELL, "", FAILING)
+        assert is_broken(mut unsure, { mut stories => expect_sold(mut stories) })
+    }
+    assert FAILING.cancelled().dropped == 1 && FAILING.cancelled().failures == 2 && Start { failures: 0 }.cancelled().failures == 0
+}
+
+priv const SCORE: Action<Nothing, u64> = Action { name: "score" }
+priv const RATE: Handler<Nothing, str> = Handler { service: "Desk", name: "rate" }
+priv layer Rates: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(RATE) { _ => if SCORE.run(Nothing {})? >= 700 { "good" } else { "bad" } }? } }
+
+test "a handler that decides by a number does both" {
+    provide { Anything, Rates } {
+        let stories: Stories<str> = explore(RATE, Nothing {})
+        stories.expect_sometimes("good") { end => end.outcome == .Returned("good") }
+        stories.expect_sometimes("bad") { end => end.outcome == .Returned("bad") }
+    }
+}
+
+test "a rule for who is cancelled counts as used, and the rest is doubted as ever" {
+    provide { Anything, Desk.Handlers } {
+        // Nothing goes wrong here, so nobody gives back.
+        let calm = Start { failures: 0 }
+        assert told_of(SELL, "packs for sure", calm, { mut stories => stories.expect_follows(SELL, sale()) }) == [
+            "no law would notice: Shelf/pack leaves out: set packed",
+            "no law would notice: Desk/sell gets it wrong: pay (such as 6 instead of 5)",
+            "no law would notice: Desk/sell gets it wrong: Shelf/pack (such as 2 instead of 1)",
+            "no law would notice: Shelf/pack gets it wrong: packed (such as 2 instead of 1)",
+        ]
+        let twice: Protocol<Sale> = sale().on(.Done, TAKE_MONEY.failed(), .Done)
+        assert told_of(SELL, "packs for sure", calm, { mut stories => stories.expect_follows(SELL, twice) }) == ["never used: pay fails when it is `Sale.Done`"]
     }
 }

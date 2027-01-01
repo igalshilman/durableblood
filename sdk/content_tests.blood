@@ -117,7 +117,7 @@ test "all that is said is looked at, but for what may be anything" {
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) }
         }) == ["Office/run gets it wrong: send.cents (such as 6 instead of 5)"]
         // A whole step, and not one that starts the same.
-        assert Said { who: "", path: "send.to", json: "" }.is_part_of("send") && !Said { who: "", path: "sender", json: "" }.is_part_of("send")
+        assert Said { who: "", path: "send.to", json: "" }.is_part_of("send") && Said { who: "", path: "done/inv-1.at", json: "" }.is_part_of("done") && !Said { who: "", path: "sender", json: "" }.is_part_of("send")
         assert explore(RUN, 5, start).unsaid(whatever).is_empty() && explore(RUN, 5, start).unsaid(["send.too", "send"]) == ["send.too"]
         assert missed(RUN, 5, Start { whatever: ["send", "sand", "returns", "Office/print", "Desk/stamp"], ..start.clone() }, { mut stories =>
             stories.expect_always("counted") { end => end.state(COUNT.of("a")) == .Some(5) && !end.performed(SEND).is_empty() }

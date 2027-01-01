@@ -1,7 +1,7 @@
 namespace signup;
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Signup.Actions, durable.Live, Signup.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Signup.Actions, durable.Live, Signup.Handlers } { durable.serve() }
 }
 
 @derive(durable.Act)

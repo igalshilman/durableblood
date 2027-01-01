@@ -69,8 +69,15 @@ priv fn rows_of(lent: std.sync.Shared<std.sync.Mutex<File>>, now_ms: u64, text: 
     provide { Disk(lent) } {
         let db: bsqlite.Database = opened(now_ms, .Reader)?
         defer bsqlite.Database.close(move db)
-        let found: bsqlite.RowSet = said(try db.query_params(text, bound(values, text)?), text)?
-        let names: Vec<str> = [std.json.encode(column.name) for column in found.columns]
+        let asked = try db.query_params(text, bound(values, text)?)
+        if asked is .Err(why) && !is_query(text) { fail wrong(text, "a query only reads, and what changes something goes to `commit` (${bsqlite.error_text(why)})") }
+        let found: bsqlite.RowSet = said(move asked, text)?
+        let names: Vec<str> = []
+        for column in found.columns {
+            let name: str = std.json.encode(column.name)
+            if names.any({ other => other == name }) { fail wrong(text, "two columns are called $name: say what each is `AS`") }
+            names.push(name)
+        }
         let rows: Vec<str> = []
         for row in found.rows {
             let fields: Vec<str> = ["${names[i]}:${json_of(row.vals[i])}" for i in 0..names.len()]
@@ -85,7 +92,11 @@ priv fn opened(now_ms: u64, access: bsqlite.Access) -> bsqlite.Database needs { 
     match if access is .Reader { try bsqlite.Database.open(DATABASE) } else { try bsqlite.Database.open_writer_trusted(DATABASE, "/") } { .Ok(db) => { let db: bsqlite.Database = db; db.set_clock_wall_ns(now_ms.to_i64() * 1_000_000); db }, .Err(why) => fail failed("the database can't be read: ${bsqlite.error_text(why)}") }
 }
 
-priv fn said<T>(move result: Result<T, bsqlite.Error>, text: str) -> T fails { durable.Stop } { match move result { .Ok(it) => it, .Err(why) => fail wrong(text, bsqlite.error_text(why)) } }
+priv fn said<T>(move result: Result<T, bsqlite.Error>, text: str) -> T fails { durable.Stop } { match move result { .Ok(it) => it, .Err(why) => fail wrong(text, "${bsqlite.error_text(why)}${if is_one(text) { "" } else { ": it has to be one statement" }}") } }
+
+/// For what the message says, when SQLite refused it.
+priv fn is_query(text: str) -> bool { let word: str = text.trim().lower(); word.starts_with("select") || word.starts_with("with") || word.starts_with("values") || word.starts_with("pragma") }
+priv fn is_one(text: str) -> bool { !std.text.trim_bytes(text, { b => b == 59 || b <= 32 }).contains(";") }
 
 priv fn bound(values: Vec<Value>, text: str) -> Vec<bsqlite.OwnedVal> fails { durable.Stop } {
     let all: Vec<bsqlite.OwnedVal> = []

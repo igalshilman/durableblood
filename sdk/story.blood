@@ -3,8 +3,8 @@
 /// as far as the story does: see `Attempt`. What happens next is an event to add, and `explore` adds each there can be.
 namespace durable;
 
-/// An action without a result, that is performed at the same time as others. One with a limit is alone.
-fn has_company(entry: Entry) -> bool { entry.command is .Run { retry, .. } && !(retry is .AtMost(_)) && entry.result.is_none() }
+/// An action without a result, that is performed at the same time as others. One with a limit is alone where there is a journal: see `chosen`.
+fn Call.has_company(call: Call, i: u64) -> bool { call.entries[i].command is .Run { retry, .. } && (!(retry is .AtMost(_)) || call.target.kind == .Actor) && call.entries[i].result.is_none() }
 
 /// An invocation: who is called, and how far it is.
 struct Call {
@@ -141,7 +141,7 @@ fn Story.tell_of(mut story: Story, at: u64, line: str, move event: Event) {
     story.told.push(Told { line: line.clone(), call: id, service: target.service, handler: target.handler, event: .Some(event), faults: story.faults() })
 }
 
-fn Story.faults(story: Story) -> u32 { story.spent.lost_answers + story.spent.failures + story.spent.cancellations + story.spent.dropped + story.spent.early + story.spent.crashes }
+fn Story.faults(story: Story) -> u32 { story.spent.lost_answers + story.spent.failures + story.spent.cancellations + story.spent.dropped + story.spent.early + story.spent.crashes + story.spent.large }
 
 /// For people, a story is simple with few faults, and then if it is short.
 fn Story.simplicity(story: Story) -> (u32, u64) { (story.faults(), story.lines().len()) }
@@ -152,8 +152,8 @@ fn Story.lines(story: Story) -> Vec<str> { [told.line.clone() for told in story.
 /// them. What the calls say already isn't there: which promise is completed, and which workflow ran. Taken apart without `..`: what is added to a story doesn't compile until it is here too.
 fn Story.fingerprint(story: Story) -> str {
     let out: str = ""
-    let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early, crashes }, told: _, doubt: _, has_variants: _, workflows: _ } = story
-    out.push("$now $lost_answers $failures $cancellations $dropped $early $crashes")
+    let Story { calls, queues, state, promises: _, ran: _, now, timers, completed, spent: Bounds { lost_answers, failures, cancellations, dropped, early, crashes, large }, told: _, doubt: _, has_variants: _, workflows: _ } = story
+    out.push("$now $lost_answers $failures $cancellations $dropped $early $crashes $large")
     for call in calls {
         let Call { id, caller: _, who: _, target, input, headers: _, status, entries, past, crashes, settled, performed, is_cancel_coming } = call
         print_text(id, mut out); print_text("$target", mut out); print_text(input, mut out)

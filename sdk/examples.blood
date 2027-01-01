@@ -9,21 +9,31 @@ priv const MOST_CHOICES: u64 = 64
 /// Where there is more to choose from than this, it's a number.
 priv const MOST_VARIANTS: u64 = 16
 
+/// For a handler that decides by how large a number is. One action in a story gives such a one: if each could, each would double the stories.
+priv const A_LARGE_ONE: u64 = 1_000_000
+
 /// A few values of the type, the simplest first: every variant of an enum, `false` and `true`, with and
-/// without, an empty list and one of one element. One number and one text: nobody decides by those, or
+/// without, an empty list and one of one element. Each number is 1, and with `has_large` then each is large. One text: nobody decides by that, or
 /// the test answers with `on` and `on_any`.
 ///
 /// `std.Draw` makes a value from a list of choices. What there is to choose from, it tells when a
 /// choice is too large.
-priv fn examples<T: std.Draw>() -> Vec<T> {
-    let found: Vec<T> = []
+priv fn examples<T: std.Draw>(has_large: bool = false) -> Vec<T> {
+    let found: Vec<Vec<u64>> = examples_with<T>(1)
+    if has_large { for other in examples_with<T>(A_LARGE_ONE) { if found.len() < MOST_EXAMPLES && !found.contains(other) { found.push(other.clone()) } } }
+    found.map { choices => value_of_choices<T>(choices) }
+}
+
+/// The choices for each. `number`: what the numbers are.
+priv fn examples_with<T: std.Draw>(number: u64) -> Vec<Vec<u64>> {
+    let found: Vec<Vec<u64>> = []
     let open: Vec<Vec<u64>> = [[]]
     let at: u64 = 0
     while at < open.len() && found.len() < MOST_EXAMPLES {
         let choices: Vec<u64> = open[at].clone()
         at += 1
-        let ways: Vec<Vec<u64>> = ways_on<T>(choices)
-        if ways.is_empty() { found.push(value_of_choices<T>(choices)) }
+        let ways: Vec<Vec<u64>> = ways_on<T>(choices, number)
+        if ways.is_empty() { found.push(choices.clone()) }
         for way in ways { open.push(both(choices, way)) }
     }
     found
@@ -39,7 +49,7 @@ priv fn variations<T: std.Draw>() -> Vec<T> {
         let choices: Vec<u64> = open[at].clone()
         at += 1
         loop {
-            let ways: Vec<Vec<u64>> = ways_on<T>(choices)
+            let ways: Vec<Vec<u64>> = ways_on<T>(choices, 1)
             // A type that contains itself may go on forever.
             if ways.is_empty() || choices.len() > MOST_CHOICES { break }
             // The last has the most in it: a list isn't empty then, and an option is there.
@@ -56,21 +66,21 @@ priv fn json_variations<T: std.Json + std.Draw>() -> Vec<str> { variations<T>().
 priv fn both(some: Vec<u64>, more: Vec<u64>) -> Vec<u64> { let all: Vec<u64> = some.clone(); all.append_cloned(more); all }
 
 /// What may come after these choices: nothing when the value is complete.
-priv fn ways_on<T: std.Draw>(choices: Vec<u64>) -> Vec<Vec<u64>> {
+priv fn ways_on<T: std.Draw>(choices: Vec<u64>, number: u64) -> Vec<Vec<u64>> {
     let probe: Vec<u64> = choices.clone()
     probe.push(std.u64.MAX)
     let tape: std.Tape = std.Tape.replaying_strict(probe)
     let _one: T = tape.draw<T>()
     // None is too large for a number of 64 bits.
     let width: u64 = if tape.bad is .Some(drift) && drift.at == choices.len() { drift.width } else if tape.at > choices.len() { std.u64.MAX } else { return [] }
-    worth_trying<T>(choices, width)
+    worth_trying<T>(choices, width, number)
 }
 
 priv fn value_of_choices<T: std.Draw>(choices: Vec<u64>) -> T { let tape: std.Tape = std.Tape.replaying_strict(choices); tape.draw<T>() }
 
 /// What to choose next, of so many.
-priv fn worth_trying<T: std.Draw>(choices: Vec<u64>, width: u64) -> Vec<Vec<u64>> {
-    if !is_length<T>(choices) { return if width <= MOST_VARIANTS { [[c] for c in 0..width] } else { [[1]] } }
+priv fn worth_trying<T: std.Draw>(choices: Vec<u64>, width: u64, number: u64) -> Vec<Vec<u64>> {
+    if !is_length<T>(choices) { return if width <= MOST_VARIANTS { [[c] for c in 0..width] } else { [[if width > number { number } else { 1 }]] } }
     // The letter of a text is two choices: its kind, and which one.
     if width == std.draw.MAX_STR_SCALARS + 1 { [[1, 1, 1]] } else { [[0], [1]] }
 }
@@ -84,9 +94,11 @@ priv fn is_length<T: std.Draw>(choices: Vec<u64>) -> bool {
     tape.spans.any { span => span.len_slot == choices.len() }
 }
 
-priv fn json_examples<T: std.Json + std.Draw>() -> Vec<str> { examples<T>().map { value => std.json.encode(value) } }
+priv fn json_examples<T: std.Json + std.Draw>() -> Vec<str> { examples<T>(true).map { value => std.json.encode(value) } }
 
-/// For a handler that isn't to run in the test: any small value of its type may come back.
+fn is_large(example: str) -> bool { example.contains("$A_LARGE_ONE") }
+
+/// For a handler that isn't to run in the test: any small value of its type may come back, and each number is 1.
 pub fn Performing.any_call<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, handler: Handler<In, Out>) {
     if !handler.key.is_empty() && handler.key != call.key { return }
     call.on_any(Action<In, Out> { name: "${handler.service}/${handler.name}" }) { _ => examples<Out>() }

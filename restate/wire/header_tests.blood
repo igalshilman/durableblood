@@ -1,0 +1,29 @@
+/// The numbers of the invocation protocol, as the Rust `header.rs` has them. All else reads and writes by the same table, so nobody else would notice a wrong one.
+namespace restate;
+
+priv const NUMBERS: [(u16, str); 42] = [
+    (0x0000, "Start"), (0x0001, "Suspension"), (0x0002, "Error"), (0x0003, "End"), (0x0004, "CommandAck"),
+    (0x0005, "ProposeRunCompletion"), (0x0006, "AwaitingOn"), (0x0007, "ProposeRunCompletionAck"), (0x0200, "GetStateEphemeralCommand"),
+    (0x0300, "GetStateEphemeralNotification"), (0x0400, "InputCommand"), (0x0401, "OutputCommand"), (0x0402, "GetLazyStateCommand"),
+    (0x0403, "SetStateCommand"), (0x0404, "ClearStateCommand"), (0x0405, "ClearAllStateCommand"), (0x0406, "GetLazyStateKeysCommand"),
+    (0x0407, "GetEagerStateCommand"), (0x0408, "GetEagerStateKeysCommand"), (0x0409, "GetPromiseCommand"), (0x040A, "PeekPromiseCommand"),
+    (0x040B, "CompletePromiseCommand"), (0x040C, "SleepCommand"), (0x040D, "CallCommand"), (0x040E, "OneWayCallCommand"),
+    (0x0410, "SendSignalCommand"), (0x0411, "RunCommand"), (0x0412, "AttachInvocationCommand"), (0x0413, "GetInvocationOutputCommand"),
+    (0x0414, "CompleteAwakeableCommand"), (0x8002, "GetLazyStateCompletionNotification"),
+    (0x8006, "GetLazyStateKeysCompletionNotification"), (0x8009, "GetPromiseCompletionNotification"),
+    (0x800A, "PeekPromiseCompletionNotification"), (0x800B, "CompletePromiseCompletionNotification"),
+    (0x800C, "SleepCompletionNotification"), (0x800D, "CallCompletionNotification"), (0x800E, "CallInvocationIdCompletionNotification"),
+    (0x8011, "RunCompletionNotification"), (0x8012, "AttachInvocationCompletionNotification"),
+    (0x8013, "GetInvocationOutputCompletionNotification"), (0xFBFF, "SignalNotification"),
+]
+
+test "each type of message has the number that Restate knows it by, and no other number is one" {
+    for (id, name) in NUMBERS {
+        let ty = try Numbered.from_id<MessageType>(id)
+        let found: str = match ty { .Ok(it) => Numbered.name(it), .Err(_) => "nothing" }
+        assert found == name
+    }
+    let known: u64 = 0
+    for id in 0u16..0xFC00 { let ty = try Numbered.from_id<MessageType>(id); if ty is .Ok(it) && !(it is .CustomEntry(_)) { known += 1 } }
+    assert known == NUMBERS.len
+}

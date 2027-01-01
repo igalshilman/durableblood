@@ -24,12 +24,17 @@ It has no name there, so it is gone when the process is, and it is encrypted wit
 as good as none: whatever the file doesn't have comes from Restate. Opening tables that are remembered costs one read, of the head.
 
 **What nobody needs any more** is cleared one checkpoint later than it could be. A view that opened the tables reads on from what it opened. If
-two checkpoints go by meanwhile, it finds a page missing, and Restate runs it again.
+two checkpoints go by meanwhile, it finds a page missing, and Restate runs it again. A view that takes longer than that each time, as handlers write all the
+while, never gets done: have it read less, or keep what it asks for in a table of its own.
+
+So up to twice the size of the tables is stored. After a `DELETE` and a `VACUUM` the old pages stay until the second checkpoint from then.
 
 **A large change** is written in parts of 4 MiB, ahead of the commit that makes it visible. The head lists those parts, so if the process
 crashes in between, the next commit clears them before it writes its own.
 
-**A commit that fails** leaves nothing behind, neither in Restate nor in the handler's `Db`: that is then what was committed last.
+**A commit that fails** leaves nothing behind. Parts that were written ahead are cleared at once, and the handler's `Db` is what was committed last.
+
+**What comes out of a query** is JSON: a blob is its base64, and `true`, which SQLite keeps as 1, is a number.
 
 ## What is checked
 

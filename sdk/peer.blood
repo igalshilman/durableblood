@@ -73,8 +73,10 @@ struct Peer {
     /// To send.
     priv output: std.bytes.Bytes,
     priv talks: std.BTreeMap<u32, Talk> = std.BTreeMap.new(),
-    /// The requests of actors with an action that goes on.
+    /// The requests of actors, once for each of their actions that goes on.
     priv at_work: Vec<u32> = [],
+    /// The requests that have their answer, as long as Restate has no room for all of it.
+    priv parting: Vec<u32> = [],
     /// How many more requests it may call off. Each that is answered to the end allows for another.
     priv patience: u64 = PATIENCE,
 }
@@ -158,7 +160,7 @@ fn Peer.came(mut peer: Peer, move done: Done, mut orders: Orders) {
         .Again(letter) | .NoRoom(letter) => if peer.is_asking(stream, letter.slot) { orders.letters.add_again(letter) },
         .Performed(one, result) => {
             if !one.asked.is_empty() { peer.stop_asking(stream, one, mut orders) }
-            peer.at_work = peer.at_work.filter { other => other != stream }
+            if peer.at_work.find_index({ other => other == stream }) is .Some(at) { let _ = peer.at_work.try_remove(at) }
             peer.tell(stream, .Performed(one, result), mut orders)
         },
         .WentOn(exchange, reply) => {
@@ -243,18 +245,30 @@ priv fn Peer.go_on(mut peer: Peer, stream: u32, mut orders: Orders) {
 }
 
 /// Has the actors that are at work say so.
-fn Peer.beat(mut peer: Peer, mut orders: Orders) { for stream in peer.at_work.clone() { peer.tell(stream, .TimeWent, mut orders) } }
+fn Peer.beat(mut peer: Peer, mut orders: Orders) {
+    let at_work: Vec<u32> = peer.at_work.clone()
+    for i in 0..at_work.len() { if !at_work[..i].any({ other => other == at_work[i] }) { peer.tell(at_work[i], .TimeWent, mut orders) } }
+}
 
 /// Has Restate make another connection for whatever it asks next.
 fn Peer.part(mut peer: Peer) { peer.conn.drain(mut peer.output) }
 
+/// Whether some of an answer waits until Restate has room for it.
+fn Peer.owes(peer: Peer) -> bool { peer.parting.any { stream => peer.conn.queued_out(stream) > 0 } }
+
 priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders) {
     let said = try peer.say(stream, reply)
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
-    if reply.is_last && said is .Ok(_) { peer.patience = std.num.min(peer.patience + 1, PATIENCE) }
+    if reply.is_last && said is .Ok(_) {
+        peer.patience = std.num.min(peer.patience + 1, PATIENCE)
+        peer.parting = peer.parting.filter { other => peer.conn.queued_out(other) > 0 }
+        peer.parting.push(stream)
+    }
     if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
-    if reply.tries.any({ one => one.is_of_actor }) && !peer.at_work.contains(stream) { peer.at_work.push(stream) }
-    for one in reply.tries { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
+    for one in reply.tries {
+        if one.is_of_actor { peer.at_work.push(stream) }
+        orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) })
+    }
 }
 
 priv fn Peer.say(mut peer: Peer, stream: u32, reply: Reply) fails { http.H2Error } {

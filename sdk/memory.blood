@@ -24,9 +24,11 @@ layer Memory.OfProcess: Memory needs { Scratch, std.sys.Random } {
     fn hold(memory: u64, disk: u64, places: Vec<str>) -> bool {
         let random: Vec<u8> = std.sys.Random.bytes(32) ?? []
         let is_open: bool = disk > 0 && random.len() == 32 && Scratch.open(places)
-        let filed = Filed { half: if is_open { disk / 2 } else { 0 } }
+        // Where things are in the file takes memory too: a quarter of it, in two halves.
+        let index: u64 = if is_open { memory / 4 } else { 0 }
+        let filed = Filed { half: if is_open { disk / 2 } else { 0 }, most: std.num.max(1_000, index / 2 / EACH_PLACE) }
         for i in 0..random.len() { filed.secret[i] = random[i] }
-        std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.most = memory; all.filed = filed })
+        std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => all.most = memory - index; all.filed = filed })
         is_open
     }
 }
@@ -78,8 +80,10 @@ struct Remembered {
 /// In bytes.
 const MOST_REMEMBERED: u64 = 256 * 1_024 * 1_024
 
-/// What an entry takes beside its key and value, about: its place among the others, and where it is in the file.
-const EACH: u64 = 200
+/// What an entry takes beside its key and value, about.
+const EACH: u64 = 130
+/// And its place in the file.
+const EACH_PLACE: u64 = 70
 
 /// Where it is. What isn't among the new has to be remembered once more, or it is forgotten.
 enum Found {
@@ -97,20 +101,26 @@ fn Remembered.find(all: Remembered, key: str) -> Found {
     if all.filed.find(key) is .Some(there) { .Filed(there, all.filed.secret) } else { .Nowhere }
 }
 
-/// Gives back what it forgets for that.
+/// Gives back what it forgets for that. Something so large that everything else would have to go isn't remembered.
 fn Remembered.remember(mut all: Remembered, key: str, value: str) -> std.Map<str, str> {
-    if all.new.contains(key) { return std.Map.new() }
-    all.size += EACH + key.len + value.len
+    let takes: u64 = EACH + key.len + value.len
+    if takes > all.most / 2 || all.new.contains(key) { return std.Map.new() }
+    let forgotten: std.Map<str, str> = std.Map.new()
+    if all.size + takes > all.most / 2 {
+        forgotten = std.mem.replace(mut all.old, std.mem.replace(mut all.new, std.Map.new()))
+        all.size = 0
+    }
+    all.size += takes
     all.new.insert(key.clone(), value.clone())
-    if all.size * 2 < all.most { return std.Map.new() }
-    all.size = 0
-    std.mem.replace(mut all.old, std.mem.replace(mut all.new, std.Map.new()))
+    forgotten
 }
 
 /// Where things are in the file. It has two halves. When one is full the other is written over from its start, and what was there is forgotten.
 struct Filed {
     /// How large each is. 0: there is no file.
     priv half: u64 = 0,
+    /// How many things there may be in each.
+    priv most: u64 = 1_000,
     /// Which one is written, and how much of it was.
     priv turn: u64 = 0,
     priv used: u64 = 0,
@@ -125,23 +135,19 @@ struct Filed {
 @derive(Copy)
 struct Stretch { priv turn: u64, priv at: u64, priv len: u64 }
 
-/// So much of the file even a smaller one has, as memory has its place. So there are at most 2 million in 1 GiB.
-priv const LEAST_LEN: u64 = 512
-
 priv fn number_for(key: str) -> u64 { std.crypto.siphash13(0, 0, std.bytes.of_str(key).view_of()) }
 
 /// Where a value of this length may be written, unless it is there already.
 fn Filed.place(mut all: Filed, key: str, value_len: u64) -> Option<(Stretch, [u8; 32])> {
     let len: u64 = value_len + SEAL_LEN
-    let takes: u64 = std.num.max(len, LEAST_LEN)
-    if takes > all.half || all.new.contains(number_for(key)) { return .None }
-    if all.used + takes > all.half {
+    if len > all.half || all.new.contains(number_for(key)) { return .None }
+    if all.used + len > all.half || all.new.len() >= all.most {
         all.old = std.mem.replace(mut all.new, std.Map.new())
         all.turn += 1
         all.used = 0
     }
     let at: u64 = all.turn % 2 * all.half + all.used
-    all.used += takes
+    all.used += len
     .Some((Stretch { turn: all.turn, at, len }, all.secret))
 }
 

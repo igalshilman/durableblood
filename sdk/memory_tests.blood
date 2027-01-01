@@ -50,11 +50,35 @@ test "what memory has no place for is in the file" {
 test "the file is never larger than it may be, and has what came last" {
     provide { std.sys.Random.Fixed, Scratch.Torn(20_000, 0), Memory.OfProcess } {
         let _ = Memory.hold(1_000, 20_000, [])
-        for i in 0u64..200 { Memory.remember("key $i", some_value(i)) }
+        for i in 0u64..200 { Memory.remember("key $i", "x".repeat(480)) }
         // At least a half of it.
         for i in 0u64..20 { assert Memory.recall("key ${199 - i}") is .Some(_) }
         for i in 0u64..100 { assert Memory.recall("key $i") is .None }
     }
+}
+
+test "one value that is larger than all there may be isn't remembered, and nothing is forgotten for it" {
+    let all = Remembered { most: 2_000 }
+    let _ = all.remember("mine", "here")
+    let _ = all.remember("huge", "x".repeat(900))
+    assert all.find("huge") is .Nowhere && all.find("mine") is .New(_) && all.bytes() < 1_000
+    let _ = all.remember("large", "x".repeat(800))
+    assert all.find("large") is .New(_) && all.find("mine") is .Old(_) && all.bytes() <= 2_000
+}
+
+test "however small things are, where they are in the file takes no more memory than it may" {
+    let filed = Filed { half: 1_000_000, most: 10 }
+    for i in 0u64..95 {
+        let .Some((there, _)) = filed.place("key $i", 4) else { assert false; return }
+        filed.note("key $i", there)
+        assert filed.new.len() <= 10 && filed.old.len() <= 10
+    }
+    assert filed.find("key 94") is .Some(_) && filed.find("key 80") is .Some(_) && filed.find("key 79") is .None
+}
+
+test "a service says which port is none" {
+    let read: fn(str) -> Option<u16> = { text => try port_of(.Some(text.clone()), 9_080) }
+    assert [read(text) for text in ["", "1", " 8080 ", "65535", "0", "65536", "abc"]] == [.Some(9_080), .Some(1), .Some(8_080), .Some(65_535), .None, .None, .None]
 }
 
 test "a file that can't be written is given up" {

@@ -1,8 +1,8 @@
 namespace warehouse;
 
 /// Serves the warehouses at port 9080, over HTTP/2. It takes a Restate that knows the explicit recovery protocol.
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
-    provide { Warehouse.Actions, durable.Live, Warehouse.Handlers } { durable.serve()? }
+pub fn main() needs { std.sys.Host } {
+    provide { Warehouse.Actions, durable.Live, Warehouse.Handlers } { durable.serve() }
 }
 
 @derive(durable.ActForever)

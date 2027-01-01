@@ -47,9 +47,9 @@ pub struct Start {
 
 /// What goes wrong: at most, or up to here.
 @derive(Copy)
-struct Bounds { priv lost_answers: u32 = 0, priv failures: u32 = 0, priv cancellations: u32 = 0, priv dropped: u32 = 0, priv early: u32 = 0, priv crashes: u32 = 0 }
+struct Bounds { priv lost_answers: u32 = 0, priv failures: u32 = 0, priv cancellations: u32 = 0, priv dropped: u32 = 0, priv early: u32 = 0, priv crashes: u32 = 0, priv large: u32 = 0 }
 
-fn Start.bounds(start: Start) -> Bounds { Bounds { lost_answers: start.lost_answers, failures: start.failures, cancellations: start.cancellations, dropped: start.dropped, early: start.early, crashes: start.crashes } }
+fn Start.bounds(start: Start) -> Bounds { Bounds { lost_answers: start.lost_answers, failures: start.failures, cancellations: start.cancellations, dropped: start.dropped, early: start.early, crashes: start.crashes, large: 1 } }
 
 /// A value of one object, for a test: `COUNT.of("book")`.
 pub struct Kept<T> { priv at: str }
@@ -105,7 +105,11 @@ pub struct Stories<Out> {
     priv start: Vec<str> = [],
     /// Whether another law may tell more than a rule that no story uses, which then is in `unused`: see `check`.
     priv is_patient: bool = false,
-    priv unused: Option<str> = .None,
+    /// The rules of protocols that no story uses, as far as that was told, or is fine.
+    priv unused: Vec<str> = [],
+    /// Whether the test has a protocol, and whether only that is asked about.
+    priv has_protocol: bool = false,
+    priv is_for_protocols: bool = false,
     /// Whether there are more: what isn't in these may be in one of the others.
     priv is_partial: bool = false,
     /// Whether there were too many to go on, which is more than so many.
@@ -224,7 +228,7 @@ fn Stories.tell_functions<Out>(mut stories: Stories<Out>) needs { std.sys.Stdio 
 }
 
 /// The handlers that ran, and the actions that were tried, by the names of their functions.
-priv fn Stories.functions<Out>(stories: Stories<Out>) -> Vec<str> {
+fn Stories.functions<Out>(stories: Stories<Out>) -> Vec<str> {
     let found: Vec<str> = []
     for ending in stories.endings {
         for call in ending.story.calls {
@@ -535,14 +539,14 @@ fn Story.end_timer(mut story: Story, timer: Timer) {
 fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
     let ran: Call = story.calls[at].clone()
     // Restate stores their results one after the other, and the handler may go on after the first.
-    let waits_for_all: bool = slots.any { slot => has_company(ran.entries[slot.index()]) }
+    let waits_for_all: bool = slots.any { slot => ran.has_company(slot.index()) }
     let to_perform: Vec<u64> = []
     let under_way: Vec<u64> = []
     for i in 0..ran.entries.len() {
         let entry: Entry = ran.entries[i].clone()
         if entry.under_way.is_some() { under_way.push(i); continue }
         if entry.result.is_some() { continue }
-        if waits_for_all && has_company(entry) { to_perform.push(i); continue }
+        if waits_for_all && ran.has_company(i) { to_perform.push(i); continue }
         let is_early: bool = !slots.contains(Slot { raw: i.to_u32() })
         if is_early && story.spent.early >= bounds.early { continue }
         let come: Vec<Story> = []
@@ -585,6 +589,7 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
         if i != to_perform[0] {
             if !under_way.is_empty() { break }
             if !slots.contains(Slot { raw: i.to_u32() }) {
+                if ran.target.kind == .Actor { story.try_and_crash(at, i, bounds, mut next)? }
                 if story.spent.early >= bounds.early { continue }
                 ahead.spent.early += 1
             }
@@ -641,18 +646,8 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
     if retry != .Forever && story.spent.failures < bounds.failures {
         next.push(story.with { s => s.spent.failures += 1; s.end_action(at, i, is_alone, .Err(Failure { message: "$action failed" }), "world: $action fails for good") })
     }
-    let call = Performing { name: action.clone(), input: input.clone(), once: if once.is_empty() { "${story.calls[at].id}/$i" } else { "${story.calls[at].id}/$once" } }
-    let tried = try Actions.perform(mut call)
-    if call.is_there_twice { fail Mistake { why: "finds two answers to $action: do two actions go by that name?" } }
-    let done: Story = story.clone()
-    done.calls[at].entries[i].tries += 1
-    done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })
-    done.complete(call)?
-    // An actor crashes before it hears of it. That is no failure of the action, so it was tried only so often.
-    if is_actor && done.spent.crashes < bounds.crashes {
-        let came: str = match tried { .Ok(_) => "works", .Err(.ForGood(_)) => "is refused", .Err(.Retry(_)) => "fails" }
-        next.push(done.with { s => s.spent.crashes += 1; s.calls[at].entries[i].tries = entry.tries; s.tell("world: $action $came"); s.crash(at) })
-    }
+    if is_actor { story.try_and_crash(at, i, bounds, mut next)? }
+    let (done, call, tried): (Story, Performing, Result<(), Trouble>) = story.perform(at, i, action, input, once)?
     match tried {
         .Err(.ForGood(failure)) => {
             if retry == .Forever { fail Mistake { why: "refuses $action, which has to work: ${failure.message}" } }
@@ -671,14 +666,41 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
         },
         .Ok(_) => match call.output {
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
-            said => for answer in if said is .Some(.Ok(output)) { every_answer(output, call.others) } else { entry.examples.clone() } {
+            said => for answer in if said is .Some(.Ok(output)) { every_answer(output, call.others) } else { entry.examples.filter { one => done.spent.large < bounds.large || !is_large(one) } } {
                 if !is_actor && is_first && done.spent.lost_answers < bounds.lost_answers {
                     next.push(done.with { s => s.spent.lost_answers += 1; s.tell("world: $action works, then the service crashes before the result is journaled, so it runs again") })
                 }
-                next.push(done.with { s => s.end_action(at, i, is_alone, .Ok(.Some(answer.clone())), "world: $action gives $answer") })
+                next.push(done.with { s =>
+                    if call.output is .None && is_large(answer) { s.spent.large += 1 }
+                    s.end_action(at, i, is_alone, .Ok(.Some(answer.clone())), "world: $action gives $answer")
+                })
             },
         },
     }
+}
+
+priv fn Story.perform(story: Story, at: u64, i: u64, action: str, input: str, once: str) -> (Story, Performing, Result<(), Trouble>) needs { Actions } fails { Mistake } {
+    let id: str = story.calls[at].id.clone()
+    let call = Performing { name: action.clone(), input: input.clone(), once: if once.is_empty() { "$id/$i" } else { "$id/$once" } }
+    let tried = try Actions.perform(mut call)
+    if call.is_there_twice { fail Mistake { why: "finds two answers to $action: do two actions go by that name?" } }
+    let done: Story = story.clone()
+    done.calls[at].entries[i].tries += 1
+    done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })
+    done.complete(call)?
+    (done, call, tried)
+}
+
+/// An actor that crashes may have done any one of those that go on.
+priv fn Story.try_and_crash(story: Story, at: u64, i: u64, bounds: Bounds, mut next: Vec<Story>) needs { Actions } fails { Mistake } {
+    let .Run { action, input, once, retry } = story.calls[at].entries[i].command.clone() else { return }
+    if story.spent.crashes >= bounds.crashes { return }
+    let (done, _, tried): (Story, Performing, Result<(), Trouble>) = story.perform(at, i, action, input, once)?
+    done.spent.crashes += 1
+    done.tell("world: $action ${match tried { .Ok(_) => "works", .Err(.ForGood(_)) => "is refused", .Err(.Retry(_)) => "fails" }}")
+    // It noted that it failed, or didn't get to that.
+    if retry is .AtMost(_) && tried is .Err(.Retry(_)) { next.push(done.with { s => s.crash(at) }) }
+    next.push(done.with { s => s.calls[at].entries[i].tries = story.calls[at].entries[i].tries; s.crash(at) })
 }
 
 fn Story.end_action(mut story: Story, at: u64, i: u64, is_alone: bool, move result: Result<Option<str>, Failure>, told: str) {

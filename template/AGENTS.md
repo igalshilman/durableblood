@@ -78,7 +78,7 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
 - **Actions that are started run at the same time**: `start` each, then `wait` for each, or take the `first`. One with `at_most`
-  runs alone.
+  runs alone, except in an actor.
 - **A type that changes** still has to read what is stored of the old one, such as with a new field that has a default. A handler that can't
   read a result is run again, until a version comes that can.
 - **A deadline doesn't stop a slow action**: the handler goes on, and the action still does what it does. If that is a payment, undo it.
@@ -93,8 +93,8 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 
 ## Long workflows
 
-The more handlers and people take part, the more stories there are, and they multiply. `check` goes through all of them
-again for each mistake it plants. So:
+Each handler and each person who takes part multiplies the number of stories, and `check` goes through all of them again for each mistake
+it plants. So:
 
 - **`check` each handler alone**, with all its laws, and answer for those it calls: `call.on_call(HANDLER) { input => answer }`. For a handler that
   gets the id of an awakeable, `AWAKEABLE.example_id()` is one, and `end.resolved(AWAKEABLE)` what it was told.
@@ -133,12 +133,13 @@ again for each mistake it plants. So:
 
 `make serve` serves it at `PORT`, or 9080. It takes a Restate server that speaks protocol V7 or later, such as 1.8:
 
-    make restate     # one of your own, from npm, that forgets everything when it ends
+    make restate     # one of your own, from npm. What it knows is in .restate: delete that to start over
     make register    # tells it where the service is, again whenever its handlers change
     curl localhost:8080/Invoice/pay --json '{"id":"1","cents":1500}'
 
 With actors it takes a server that knows them, and there is only an image of that yet: `ghcr.io/restatedev/restate:1.8.2-actors`,
-in place of `make restate`.
+in place of `make restate`. Any other server refuses a service that has an actor: `make register` then
+prints ``unknown field `explicitRecoveryProtocol` ``.
 
 The service speaks HTTP/2 only. To see whether it is up: `curl --http2-prior-knowledge localhost:9080/health`.
 
@@ -154,6 +155,20 @@ shows the public one under Developers > Security. A signature is good for a minu
 traffic, put something with TLS in front of the service.
 
 Any number of handlers can wait at the same time, and one that waits takes no thread. Handlers have as many threads as there are cores, so a long computation belongs in an action: that keeps the cores for the others, and its result is stored.
+
+On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends.
+
+A handler or action that divides by zero, or reads past the end of a list, takes its process with it. The service runs in two for that
+reason: the one you start only starts the other again when it crashes, and Restate has everything that was running continue there. Restate
+also tries the handler that crashed again, until you deploy a fix or kill it in the Restate UI, and each time the others are interrupted for
+a moment. So use `checked_add`, `get` and the like on what comes from outside. `main` runs in both processes up to `durable.serve`, so open no
+port and take no lock before it. Don't keep anything in memory between requests: state belongs in an object.
+
+Addresses and keys come from the environment, by `durable.Settings.get("BANK")` in an action with `needs { durable.Settings }`. Never write
+a key in a file here. In a test, `durable.Settings.Of([("BANK", "http://bank")])` says what is set. `std.sys.Env` is refused in actions, as it
+can't be used by several at the same time.
+
+## What an action can do
 
 An action that returns a `durable.Request` takes a connection while the server thinks, and no thread. So thousands can go on at once: as
 many as the system lets a process have connections (`ulimit -n`), and more wait for their turn. Any other action has a thread while it
@@ -186,25 +201,14 @@ Any other action can do several things at the same time, in tasks of its own. Wi
 
     @derive(durable.Act)
     pub fn widest(photos: Vec<str>, _once: str) -> u64 needs { Store, std.tasks.Tasks } fails { durable.Trouble } {
-        let widths: [Result<u64, durable.Trouble>] = std.tasks.par_map(photos) { photo => try width(Store.load(photo)?) }
+        let widths: [Result<u64, durable.Trouble>] = std.tasks.par_map(photos) { photo => try { width(Store.load(photo)?)? } }
         ..
     }
 
-`main` stays as it is. A test that runs such an action provides `std.tasks.PoolTasks`. Only the result of the whole action is stored, and a retry does all
+`Store` is a service of your own. Several tasks use it at once, so declare it as a `shareable service`. `main` stays as it is, and a test
+that runs such an action provides `std.tasks.PoolTasks`. Only the result of the whole action is stored, and a retry does all
 of it again. When each part should be stored by itself, `start` one action for each in the handler. These tasks have the same 250 threads as the
 actions, and when all are taken they run one after another. If yours wait for each other, set a lower limit for the actions, so that there are threads left.
-
-On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends.
-
-A handler or action that divides by zero, or reads past the end of a list, takes its process with it. The service runs in two for that
-reason: the one you start only starts the other again when it crashes, and Restate has everything that was running continue there. Restate
-also tries the handler that crashed again, until you deploy a fix or kill it in the Restate UI, and each time the others are interrupted for
-a moment. So use `checked_add`, `get` and the like on what comes from outside. `main` runs in both processes up to `durable.serve`, so open no
-port and take no lock before it. Don't keep anything in memory between requests: state belongs in an object.
-
-Addresses and keys come from the environment, by `durable.Settings.get("BANK")` in an action with `needs { durable.Settings }`. Never write
-a key in a file here. In a test, `durable.Settings.Of([("BANK", "http://bank")])` says what is set. `std.sys.Env` is refused in actions, as it
-can't be used by several at the same time.
 
 # Reference
 
@@ -271,7 +275,7 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 | --- | --- |
 | `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
 | `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
-| `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. In a handler with a journal it is `call` and `run` instead |
+| `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. Restate remembers the answer of a call for a day. In a handler with a journal it is `call` and `run` instead |
 | `let paid = Bank.pay.start_as("name", x)?`, `let sent = post.start_as("name", x)?`, then `paid.wait()?`, `sent.wait()?` | several at the same time: start all of them, then wait for each. They are `durable.Pending<T>`, and a `Vec` of them will do. An action begins when the actor waits for one |
 | `durable.Actor.first([paid.slot(), sent.slot()])?` | the index of the first to come. `wait` has its result, and the others go on |
 | `durable.Actor.key()`, `.header("..")`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, a header of the request, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
@@ -323,21 +327,29 @@ the world saw, twice after a crash, and `end.asked(..)` and `end.called(..)` cou
 | | |
 | --- | --- |
 | `fail .Retry(why)`, `fail .ForGood(failure)` | try again, or don't |
-| `durable.post(url, input, once)` | a request to return, `-> durable.Request<Out>`, with JSON there and back: a 4xx is `.ForGood`; busy (408, 409, 425, 429), broken, away or silent for a minute is tried again. Without an answer to read, `Out` is `durable.Nothing` |
+| `durable.post(url, input, once)` | a request to return, `-> durable.Request<Out>`, with JSON there and back: a 4xx is `.ForGood`, and so is a redirect, which isn't followed; busy (408, 409, 425, 429), broken, away or silent for a minute is tried again. Without an answer to read, `Out` is `durable.Nothing` |
 | `durable.request(http.ClientRequest.get(url), once)` | any other request |
 | `.header("authorization", "Bearer $key")?`, `.within(ms)`, `.or(404, value)` | what goes along (then it `fails { durable.Trouble }`), how long the server has, and what a status means |
 | `charge(order, "key").asks`, `.answered(status, body)` | in a test: what is sent (`url`, `body`, `headers`), and what comes of an answer |
 | `durable.ask(request)?`, `request.start()`, `answer.wait()?` | in an action that `needs { durable.Http }`: sends it and waits, or goes on in between. Each `post` needs a key of its own, such as `"$once/login"` |
 | `provide { durable.Http.Answers([(200, "\"token\""), (402, "")]) }` | in a test: what servers say to one request after the other, for calling such a function. `durable.Asked.all()` is what they were asked, each with `url`, `body`, `headers` and `method` |
-| `ACTION.perform(input, once)` | in a test: performs one that has a thread. `std.sys.Stdio.Capture` is a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
+| `ACTION.perform(input, once)` | in a test that provides the real `Actions`: performs one that has a thread. `std.sys.Stdio.Capture` is a console, that `std.sys.Stdio.CaptureControl.stderr_text()?` reads |
 | `stories.expect_performed_by_actions()` | in a test, with the real actions: each that the stories ask for is there |
 
 ## In the world of a test
 
 `{ durable.Anything, Shop.Handlers }` needs no world: an action may give any small value of its type, which is each variant
-of an enum, both `bool`s, one number, one text, an empty list and one of one. Whoever gets the id of an awakeable
+of an enum, both `bool`s, 1 and then a million, one text, an empty list and one of one. Whoever gets the id of an awakeable
 by an action completes it with any small value, sooner or later: but always in the end. To say more, write a layer
 `World: durable.Actions`, for `{ durable.Journal.Model, Shop.Handlers, World }`. What it doesn't mention is as above.
+
+```blood
+priv layer World: durable.Actions {
+    fn perform(mut call: durable.Performing) fails { durable.Trouble } {
+        call.on(charge_action) { order, _ => if order.cents > 1000 { fail .ForGood(durable.Failure { message: "too much", code: 402 }) } else { "payment-1" } }?
+    }
+}
+```
 
 | | |
 | --- | --- |
@@ -351,16 +363,18 @@ by an action completes it with any small value, sooner or later: but always in t
 ## What a test explores
 
 `durable.check(HANDLER, input, start) { mut stories => .. }` goes through all stories, and then again with each step left
-out, as if there was nothing whenever a handler looks (`STATE.get`, `CELL.ids`, `PROMISE.peek`), with each value changed, also how long a timer is, and once with answers of people that come at a bad time. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
+out, as if there was nothing whenever a handler looks (`STATE.get`, `CELL.ids`, `PROMISE.peek`), with each value changed, also how long
+a timer is, and once with answers of people that come at a bad time. If the test has a protocol, `check` also tries that somebody cancels, that a call is dropped, and that two
+things fail, and asks the protocols alone about it. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
 
 | `durable.Start` | |
 | --- | --- |
 | `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
 | `headers: [("x-tenant", "acme")]` | what the request says beside its input |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
-| `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state, `timer` for how long the waits are, or `returns` |
+| `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state or a cell with all its parts, `timer` for how long the waits are, or `returns` |
 | `too_late: ["verdict while pay_out"]` | an answer that nobody has to hear any more at that time; `["verdict"]` is any time that it isn't heard |
-| `cancellations: 1` | somebody cancels it while it waits, or whoever is `beside`. Off unless you say so: do it for whatever has something to undo |
+| `cancellations: 1` | somebody cancels it while it waits, or whoever is `beside`. Off for laws unless you say so: do it for whatever has something to undo |
 | `dropped: 1` | also off: a call or a `send` is cancelled before it starts, and never does |
 | `early: 1` | also off: an answer or a deadline is there while the handler waits for something else. Use laws there: a protocol takes an answer for heard when it is there |
 | `lost_answers`, `failures` | 1 unless you say so. For "too many stories", or many seconds, see "Long workflows" |

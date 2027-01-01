@@ -7,7 +7,7 @@ test "a request says what, and that it is the same as before" {
     assert r.asks.headers.get("idempotency-key") == .Some("inv/1") && r.asks.timeout.total_ms == 60_000
     // Whatever an actor calls it.
     let odd: Request<str> = post("http://bank/charges", "five", "a\nb")
-    assert odd.asks.headers.get("idempotency-key") == .Some("a%0Ab") && odd.within(5).asks.timeout.total_ms == 5
+    assert odd.asks.headers.get("idempotency-key") == .Some("a%0Ab") && odd.clone().within(5).asks.timeout.total_ms == 5 && odd.within(0).asks.timeout.total_ms == 1
 }
 
 test "a header that can't be one is a mistake, and nobody hears its value" {
@@ -19,7 +19,7 @@ test "a header that can't be one is a mistake, and nobody hears its value" {
 test "who says no means it, and who can't tell is asked again" {
     let r: Request<str> = post("http://me:pw@bank/pay?key=secret", 5u64, "once")
     assert (try r.answered(201, "\"paid\"")) == .Ok("paid")
-    for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .None), (500, .None), (503, .None)] {
+    for (status, code) in [(400u16, Option.Some(400u16)), (402, .Some(402)), (404, .Some(404)), (408, .None), (409, .None), (425, .None), (429, .None), (301, .Some(500)), (304, .Some(500)), (500, .None), (503, .None)] {
         let found = try r.answered(status, "no")
         assert if found is .Err(.ForGood(why)) { code == .Some(why.code) && why.message == "http://bank says $status: no" } else { found is .Err(.Retry(_)) && code.is_none() }
     }

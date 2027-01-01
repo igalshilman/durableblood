@@ -179,6 +179,7 @@ test "what can't be done is refused, and says why" {
         ([run("INSERT INTO notes (id, words) VALUES (?, 'a')", [value(18_446_744_073_709_551_615u64)])], "larger"),
         ([run("INSERT INTO notes (id, words) VALUES (random(), 'a')")], "random"),
         ([adds("a"), run("PRAGMA user_version = 0")], "user_version"),
+        ([run("INSERT INTO notes (words) VALUES ('a'); INSERT INTO notes (words) VALUES ('b')")], "one statement"),
     ]
     let missed: Vec<str> = []
     for (wrong, why) in refused {
@@ -186,6 +187,22 @@ test "what can't be done is refused, and says why" {
         if !said.contains(why) { missed.push("$why: $said") }
     }
     assert std.text.join(missed, "\n") == ""
+}
+
+test "a query that isn't one is refused, and says why" {
+    let file: File = made(NOTES.schema)?
+    provide { Source.Of(std.Map.new()) } { change(mut file, 0, [adds("a")])? }
+    let missed: Vec<str> = []
+    for (text, why) in [
+        ("INSERT INTO notes (words) VALUES ('b') RETURNING id, words", "commit"), ("DELETE FROM notes", "commit"), ("CREATE TABLE more (x)", "commit"),
+        ("SELECT id, words FROM notes; DELETE FROM notes", "one statement"), ("SELECT 1 AS id, 2 AS id, 'x' AS words", "two columns"), ("SELECT id FROM notes", "expects"),
+    ] {
+        let tried = try rows<Note>(mut file, text)
+        let said: str = match tried { .Ok(found) => "$found", .Err(.Failed(failure)) => failure.message.clone(), _ => "" }
+        if !said.contains(why) { missed.push("$text: $said") }
+    }
+    assert std.text.join(missed, "\n") == ""
+    assert rows<Note>(mut file, "SELECT * FROM notes")? == [Note { id: 1, words: "a" }]
 }
 
 test "what a table refers to has to be there" {
@@ -464,4 +481,103 @@ test "the head stays small, whatever the statements were" {
 test "what is written ahead is in parts, and so is what is gone" {
     let edits: Vec<Edit> = [.Set("a", "12345"), .Set("b", "12345"), .Clear("cccc"), .Clear("dddd"), .Set("e", std.text.repeat("1", 50)), .Clear("f")]
     assert [part.len() for part in in_parts(edits, 10)] == [1, 2, 1, 1, 1]
+}
+
+/// The rows are written in parts, and then the cell is too large.
+@derive(durable.ActorHandler)
+priv fn Diary.fail_much() -> bool needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = NOTES.open()?
+    db.limits = Limits { pages: 1, at_once: 8_000 }
+    let tried = try db.commit([adds("${noise(7, 2_000)} $i") for i in 0u64..6], [LARGE.set(std.text.repeat("x", 17_000_000))])
+    tried is .Err(.Failed(why)) && why.message.contains("a commit of") && notes_of(mut db)?.is_empty()
+}
+
+test "a large commit that fails leaves nothing behind" {
+    provide { durable.Anything, durable.Nobody.Serves, Diary.fail_much.Serves } {
+        let stories = durable.explore(Diary.fail_much_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0, crashes: 0 })
+        stories.expect_sometimes("some of it was written") { end => end.story().contains("\"ahead\":[\"ahead") }
+        stories.expect_always("nothing is left, and it knows why") { end => end.outcome == .Returned(true) && kept(end).is_empty() && (end.state(head_of(NOTES).of("ann")) ?? Head {}).ahead.is_empty() }
+    }
+}
+
+/// Writes so much each time that it is a checkpoint again and again.
+@derive(durable.ActorHandler)
+priv fn Diary.pour(times: u64) needs { durable.Actor } fails { durable.Stop } {
+    let db = Db { limits: Limits { commits: 2, pages: 2 }, ..TALE.open()? }
+    for i in 0..times {
+        if !db.query<Count>("SELECT step AS n FROM done WHERE step = ?", [value(i)])?.is_empty() { continue }
+        let all: Vec<Statement> = [run("INSERT INTO lines (words) VALUES (?)", [value(noise(i * 3 + j, 1_500))]) for j in 0u64..3]
+        all.push(run("INSERT INTO done VALUES (?)", [value(i)]))
+        db.commit(all)?
+    }
+}
+
+/// Reads the same in three ways, one after the other.
+@derive(durable.ActorView)
+priv fn Diary.looks() -> Vec<u64> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = TALE.open()?
+    let lines: u64 = db.query<Count>("SELECT count(*) AS n FROM lines")?[0].n
+    let by_words: u64 = db.query<Note>("SELECT id, words FROM lines ORDER BY words")?.len()
+    [lines, by_words, 3 * db.query<Count>("SELECT count(*) AS n FROM done")?[0].n]
+}
+
+test "a view reads one version, whatever a handler commits meanwhile" {
+    provide { durable.Anything, durable.Nobody.Serves, Diary.pour.Serves, Diary.looks.Serves } {
+        let stories = durable.explore(Diary.looks_handler.of("ann"), durable.Nothing {}, durable.Start { beside: [Diary.pour_handler.of("ann").with(3)], failures: 0 })
+        let seen: Vec<u64> = []
+        for end in stories.endings {
+            match end.outcome {
+                .Returned(all) => { assert all[0] == all[1] && all[1] == all[2]; if !seen.contains(all[0]) { seen.push(all[0]) } },
+                // Two checkpoints went by. Restate runs it again.
+                .Wrong(why) => { assert why.contains("changed much") },
+                _ => { assert false },
+            }
+        }
+        seen.sort()
+        assert seen == [0, 3, 6, 9]
+    }
+}
+
+test "the tail doesn't get longer than it may" {
+    let file: File = made(NOTES.schema)?
+    let shelf = Shelf {}
+    let (longest, most, checkpoints): (u64, u64, u64) = (0, 0, 0)
+    // So that the size isn't what counts for the short ones.
+    provide { Source.Of(std.Map.new()) } {
+        change(mut file, 0, [adds(std.text.repeat("long ", 20_000))])?
+        if file.commit("first", "", Limits { commits: 1 })? is .Some(commit) { shelf.keep(commit, file.head) }
+    }
+    for i in 0u64..300 {
+        provide { Source.Of(shelf.all) } {
+            change(mut file, 0, [if i < 200 { adds("short $i") } else { run("UPDATE notes SET words = ? WHERE id = 1", [value(noise(i, 9_000))]) }])?
+            let was: str = file.head.checkpoint.clone()
+            if file.commit("$i", "")? is .Some(commit) { shelf.keep(commit, file.head) }
+            if file.head.checkpoint != was { checkpoints += 1 }
+        }
+        longest = std.num.max(longest, file.head.tail.len())
+        most = std.num.max(most, file.head.tail_bytes)
+    }
+    let limits = Limits {}
+    // The first are many, and the others large.
+    assert longest == limits.commits - 1 && checkpoints >= 4
+    assert most > limits.least_bytes && most <= std.num.max(limits.least_bytes, file.len())
+}
+
+test "the pages of a small database are read at once, and those of a large one when they are needed" {
+    for (notes, pages_first) in [(8u64, true), (100, false)] {
+        let file: File = made(NOTES.schema)?
+        let shelf = Shelf {}
+        provide { Source.Of(std.Map.new()) } {
+            change(mut file, 0, [adds("${noise(i, 900)}") for i in 0..notes])?
+            if file.commit("a", "", Limits { commits: 1 })? is .Some(commit) { shelf.keep(commit, file.head) }
+        }
+        assert shelf.head.pages > 4 && pages_first == (shelf.head.pages <= FEW_PAGES)
+        provide { Source.Noted(shelf.all, "nothing") } {
+            let opened: File = opened_with_few(shelf.head)?
+            // The index comes first, as it has the names of the pages.
+            assert Asked.times() == (if pages_first { 2 } else { 1 })
+            assert read<Count>(mut opened, 0, "SELECT count(*) AS n FROM notes", [])?[0].n == notes
+            assert !pages_first || Asked.times() == 2
+        }
+    }
 }

@@ -37,6 +37,7 @@ priv const ACTING: Handler<Vec<Deed>, Vec<str>> = Handler { service: "Actor", na
 priv const PEER: Handler<u64, u64> = Handler { service: "Peer", name: "peer", kind: .Exclusive }
 priv const WORK: Action<u64, u64> = Action { name: "work" }
 priv const WORK_TWICE: Action<u64, u64> = Action { name: "work twice", retry: .AtMost(2) }
+priv const WORK_THRICE: Action<u64, u64> = Action { name: "work thrice", retry: .AtMost(3) }
 
 /// Does all of it, and gives back what it saw.
 priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
@@ -63,7 +64,6 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Juggle(n) => {
                 let asks: Pending<u64> = PEER.of("k").start_as("ask $i", n)?
                 let works: Pending<u64> = WORK.start_as("work $i", n)?
-                // One that has a limit is performed alone.
                 let toils: Pending<u64> = (if n == 3 { WORK_TWICE } else { WORK }).start_as("toil $i", 2)?
                 if n == 0 { seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?); seen.push(heard(try works.wait())?) }
                 else { seen.push(heard(try works.wait())?); seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?) }
@@ -217,8 +217,11 @@ priv fn is_foretold(mut t: std.Tape, deeds: Vec<Deed>, stories: Stories<Vec<str>
 /// Tells it all that Restate has to say.
 priv fn Keeper.go_through(mut k: Keeper, deeds: Vec<Deed>) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     k.output = .None
-    k.begin(std.json.encode(deeds))?
-    for _ in 0..50 { if !k.news.is_empty() { k.tell_next(false)? } }
+    k.is_down = true
+    for _ in 0..50 {
+        if k.output.is_some() { return }
+        if k.is_down { k.begin(std.json.encode(deeds))? } else if !k.news.is_empty() { k.tell_next(false)? }
+    }
 }
 
 test "what never changes is asked for once in a process, and not at all where it was written" {
@@ -347,7 +350,7 @@ test "all that it calls at the same time is cancelled, also what gets its id lat
 test "what fails waits for the others, and then it runs again" {
     provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
         for fails_first in [true, false] {
-            let v: Visit = opening("/invoke/Tired/does two", 1)
+            let v: Visit = opening("/invoke/Tired/does_two", 1)
             assert v.said.is_empty() && v.going_on.map({ one => one.once.clone() }) == ["inv/one", "inv/two"]
             v.perform(if fails_first { 0 } else { 1 })
             assert v.said.is_empty() && v.going_on.len() == 1
@@ -363,11 +366,11 @@ test "what fails waits for the others, and then it runs again" {
 
 test "who takes the first does with the one that worked" {
     provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
-        let works_first: Visit = opening("/invoke/Tired/does either", 1)
+        let works_first: Visit = opening("/invoke/Tired/does_either", 1)
         works_first.perform(1)
         assert works_first.text().contains("1 2")
         // The busy one has to be tried again, and only another attempt can. Not if the other one works.
-        let fails_first: Visit = opening("/invoke/Tired/does either", 1)
+        let fails_first: Visit = opening("/invoke/Tired/does_either", 1)
         fails_first.perform(0)
         assert fails_first.said.is_empty() && fails_first.going_on.len() == 1
         fails_first.perform(0)
@@ -384,6 +387,12 @@ test "an action that was started and isn't waited for is a mistake" {
 // --- The edges
 
 priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
+priv const THRICE: Handler<Vec<Deed>, u64> = Handler { service: "Tired", name: "thrice", kind: .Actor }
+priv const WRITES_FIRST: Handler<Nothing, u64> = Handler { service: "Tired", name: "writes_first", kind: .Actor }
+priv const MIXED: Handler<Nothing, u64> = Handler { service: "Tired", name: "mixed", kind: .Actor }
+priv const DRAFT: Cell<str> = Cell { actor: "Tired", name: "draft" }
+priv const DRAFT_PAGES: Cell<u64> = Cell { actor: "Tired", name: "draft pages" }
+priv const DRAFTS: Handler<Vec<Deed>, str> = Handler { service: "Tired", name: "drafts", kind: .Actor }
 priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "stubborn", kind: .Actor }
 priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
 priv const PEEKS: Handler<Nothing, bool> = Handler { service: "Tired", name: "peeks", kind: .View }
@@ -393,8 +402,8 @@ priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
 priv const CALLS_TWO: Handler<Nothing, str> = Handler { service: "Tired", name: "calls two", kind: .Actor }
-priv const DOES_TWO: Handler<Nothing, u64> = Handler { service: "Tired", name: "does two", kind: .Actor }
-priv const DOES_EITHER: Handler<Nothing, str> = Handler { service: "Tired", name: "does either", kind: .Actor }
+priv const DOES_TWO: Handler<Nothing, u64> = Handler { service: "Tired", name: "does_two", kind: .Actor }
+priv const DOES_EITHER: Handler<Nothing, str> = Handler { service: "Tired", name: "does_either", kind: .Actor }
 priv const FORGETS: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "forgets", kind: .Actor }
 
 priv fn calls_two() -> str needs { Actor } fails { Stop } {
@@ -427,6 +436,16 @@ layer Tired.Handlers: Handlers needs { Actor, Journal } {
         call.on(CALLS_TWO) { _ => calls_two()? }?
         call.on(DOES_TWO) { _ => does_two()? }?
         call.on(DOES_EITHER) { _ => does_either()? }?
+        call.on(THRICE) { _ => WORK_THRICE.run_as("work", 1)? }?
+        call.on(MIXED) { _ => let all: Vec<Slot> = [WORK_TWICE.start_as("a", 1)?.slot(), WORK_THRICE.start_as("b", 2)?.slot(), WORK.start_as("c", 3)?.slot()]; Actor.first(all)? }?
+        call.on(WRITES_FIRST) { _ => let works: Pending<u64> = WORK.start_as("one", 2)?; Actor.commit([TIRES.set(1)])?; works.wait()? }?
+        call.on(DRAFTS) { _ =>
+            if DRAFT.get()? is .Some(name) { return "page ${DRAFT_PAGES.fixed(name).get()? ?? 99}" }
+            let name: str = Actor.unique()?
+            Actor.commit([DRAFT.set(name)])?
+            Actor.commit([DRAFT_PAGES.fixed(name).set(5)])?
+            "wrote"
+        }?
         call.on(FORGETS) { _ => let _ = WORK.start_as("one", 1)?; Nothing {} }?
         call.on(SPEAK) { words => "$words!" }
     }
@@ -460,6 +479,69 @@ test "an actor's action is tried as often as it says, whatever else failed befor
             while !k.news.is_empty() { k.tell_next(false)? }
         }
         assert k.performed.len() == 2 && k.output == .Some(.Err(Failure { message: "busy" }))
+    }
+}
+
+test "one that may fail three times is tried three times" {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        let k: Keeper = Keeper.new()
+        k.path = "/invoke/Tired/thrice"
+        k.go_through([])?
+        assert k.performed.len() == 3 && k.attempts == 3 && k.output == .Some(.Err(Failure { message: "busy" }))
+    }
+}
+
+test "one that fails is tried once more if it crashes before that is noted" {
+    provide { Journal.Model, Busy.World, Tired.Handlers } {
+        let stories = explore(TIRED.of("k"), Nothing {}, Start { failures: 0, crashes: 1 })
+        let crashes_at_first: fn(Ending<u64>) -> bool = { end => end.story().contains("as work\n  world: work twice fails\n") }
+        stories.expect_sometimes("it was noted") { end => crashes_at_first(end) && end.performed(WORK_TWICE).len() == 2 }
+        stories.expect_sometimes("it wasn't") { end => crashes_at_first(end) && end.performed(WORK_TWICE).len() == 3 }
+        stories.expect_always("no more than that") { end => end.performed(WORK_TWICE).len() <= 3 }
+    }
+}
+
+test "an action begins when the handler waits for one, and not while it writes" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        assert opening("/invoke/Tired/writes_first", 1).going_on.is_empty()
+        let k: Keeper = Keeper.new()
+        k.path = "/invoke/Tired/writes_first"
+        k.go_through([])?
+        assert k.performed.len() == 1 && k.output == .Some(.Ok("2"))
+    }
+}
+
+test "of actions with a limit and without, all go on at the same time" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        assert opening("/invoke/Tired/mixed", 1).going_on.map({ one => one.name.clone() }) == ["work twice", "work thrice", "work"]
+    }
+}
+
+test "what wasn't committed is not remembered" {
+    let k: Keeper = Keeper.new()
+    k.path = "/invoke/Tired/drafts"
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        // It is written down which one is the last. Then the page itself isn't.
+        k.begin("[]")?
+        k.tell_next(false)?
+        k.tell_next(false)?
+        k.state.remove("apart draft pages//=${std.json.decode<str>(std.text.from_utf8_lossy((k.state.get_cloned("draft") ?? []).view_of()))?}")
+        k.go_through([])?
+        assert k.output == .Some(.Ok("\"page 99\""))
+    }
+}
+
+test "when it runs again it makes another name" {
+    provide { std.sys.Clock.Test, Busy.World, OnRestate, Tired.Handlers } {
+        let names: Vec<str> = []
+        for _ in 0..2 {
+            let k: Keeper = Keeper.new()
+            k.path = "/invoke/Tired/drafts"
+            k.begin("[]")?
+            k.tell_next(false)?
+            names.push(std.text.from_utf8_lossy((k.state.get_cloned("draft") ?? []).view_of()))
+        }
+        assert names[0].len() > 2 && names[0] != names[1]
     }
 }
 

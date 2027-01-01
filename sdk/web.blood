@@ -37,7 +37,7 @@ pub fn Request.within<Out>(move r: Request<Out>, ms: u64) -> Request<Out> { r.as
 pub fn Request.or<Out: std.Json>(move r: Request<Out>, status: u16, value: Out) -> Request<Out> { r.means.push(Meaning { status, value: std.json.encode(value) }); r }
 
 /// What comes of it when this is the answer, which is JSON. When the server says that the request is wrong (4xx) it fails for good, with that
-/// as the code; when it is busy (408, 409, 425, 429), broken or away it is worth another try. No answer, such as with a 204, is enough for
+/// as the code, and so it does when the server sends it elsewhere (3xx); when it is busy (408, 409, 425, 429), broken or away it is worth another try. No answer, such as with a 204, is enough for
 /// `durable.Nothing`.
 pub fn Request.answered<Out: std.Json>(r: Request<Out>, status: u16, says: str) -> Out fails { Trouble } {
     if r.means.find({ one => one.status == status }) is .Some(meant) { return std.json.decode<Out>(meant.value) catch { _ => fail .Retry("not itself as JSON: ${meant.value}") } }
@@ -48,6 +48,8 @@ pub fn Request.answered<Out: std.Json>(r: Request<Out>, status: u16, says: str) 
             // Timeout, already at it, too early, too many.
             408 | 409 | 425 | 429 => fail .Retry(message),
             _ if status >= 400 && status < 500 => fail .ForGood(Failure { message, code: status }),
+            // It would be sent there each time.
+            _ if status >= 300 && status < 400 => fail .ForGood(Failure { message }),
             _ => fail .Retry(message),
         }
     }
@@ -64,8 +66,8 @@ fn place_of(url: str) -> str {
     "${url[..from]}${url[host..to]}"
 }
 
-/// A server has this long to pick up the phone.
-priv fn within(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: 5_000, headers_ms: ms, total_ms: ms, idle_ms: ms } }
+/// A server has 5 seconds to pick up the phone. For the client 0 is as long as it takes.
+priv fn within(asked: u64) -> http.ClientTimeout { let ms: u64 = std.num.max(1, asked); http.ClientTimeout { connect_ms: 5_000, headers_ms: ms, total_ms: ms, idle_ms: ms } }
 
 /// A request of an action, whatever comes of it.
 struct Sent { priv asks: http.ClientRequest, priv means: Vec<Meaning> = [] }

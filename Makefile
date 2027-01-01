@@ -65,7 +65,7 @@ lint: build
 	@python3 sdk/layout.py --check
 	@if grep -n 'CoreVm\|Wire\|needs {' restate/core/*.blood restate/log/*.blood restate/inbox/*.blood | grep -v '^[^:]*:[0-9]*: *//\|needs { std.test.Asserts }'; then echo "a slice reaches into the VM"; exit 1; fi
 	@if grep -n 'std\.sys\.' $(filter-out %_tests.blood,$(foreach part,core log inbox wire vm recovery,$(wildcard restate/$(part)/*.blood))); then echo "the VMs touch the world"; exit 1; fi
-	@python3 sdk/service_tests.py && python3 template/service.py lint
+	@python3 sdk/service_tests.py && python3 template/service.py lint && python3 mutants/run.py --stale
 	@out=$$($(BLOOD) lint 2>&1) || failed=yes; \
 	names=$$(echo restate pulse pulse_bench durable sql $(EXAMPLES) | tr ' ' '|'); \
 	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.\(Future\|Pending\))' || true); \
