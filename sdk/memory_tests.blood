@@ -61,7 +61,8 @@ test "a file that can't be written is given up" {
     provide { std.sys.Random.Fixed, Scratch.Torn(200, 0), Memory.OfProcess } {
         let _ = Memory.hold(100, 10_000, [])
         for i in 0u64..40 { Memory.remember("key $i", some_value(i)) }
-        assert Scratch.read(0, 200).is_empty()
+        // Also when somebody was about to write.
+        assert Scratch.read(0, 200).is_empty() && !Scratch.write(0, [1])
         // Not even what was written before that.
         for i in 0u64..30 { assert Memory.recall("key $i") is .None }
     }
@@ -77,8 +78,8 @@ test "the file on the disk has no name, and what was written is there, until the
         assert Scratch.read(5, 3) == [1, 2, 3] && Scratch.read(6, 100) == [2, 3]
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 20 })
         assert !Scratch.write(8, [7; 100])
-        assert Scratch.give_up()
-        assert Scratch.read(5, 3).is_empty()
+        Scratch.give_up()
+        assert Scratch.read(5, 3).is_empty() && !Scratch.write(0, [1])
     }
 }
 

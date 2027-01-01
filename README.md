@@ -54,7 +54,7 @@ Or do it yourself:
 
 ```
 npx degit igalshilman/durableblood/template my-service && cd my-service
-make setup         # installs the compiler, Blood 0.0.28, and the SDK
+make setup         # installs the compiler, Blood 0.0.30, and the SDK
 make try           # tests everything, without a server
 make lesson N=1    # the first lesson of the tutorial
 ```

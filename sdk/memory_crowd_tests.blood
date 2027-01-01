@@ -19,7 +19,7 @@ layer Scratch.Crowded(all: std.sync.Shared<Mutex<Remembered>>, crowd: std.sync.S
     fn open(places: Vec<str>) -> bool { Scratch.open(places) }
     fn write(at: u64, bytes: [u8]) -> bool { others_go(all, crowd); Scratch.write(at, bytes) }
     fn read(at: u64, len: u64) -> Vec<u8> { others_go(all, crowd); Scratch.read(at, len) }
-    fn give_up() -> bool { Scratch.give_up() }
+    fn give_up() { Scratch.give_up() }
 }
 
 priv fn others_go(all: std.sync.Shared<Mutex<Remembered>>, crowd: std.sync.Shared<Mutex<Crowd>>) needs { Scratch } {
@@ -74,6 +74,7 @@ test "whatever others do meanwhile, what it tells is what was written, in its pl
         let crowd: std.sync.Shared<Mutex<Crowd>> = std.sync.Shared.new_mutex<Crowd>(Crowd { keys: [t.pick(30) for _ in 0..400], each: t.pick(12) })
         let flaw: Option<str> = .None
         provide { Scratch.Torn(holds, nth), Scratch.Crowded(all, crowd) } {
+            assert Scratch.open([])
             for i in mine {
                 if flaw is .Some(_) { break }
                 if !is_told_right(all, i) { flaw = .Some("key $i is told wrong") }

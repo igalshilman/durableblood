@@ -1,6 +1,6 @@
 Workspace {
     members: [".", "tutorial"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     // What the dependencies of the dependencies may touch.
     grants: [
         Grant { via: ["durable", "pulse"], source: .Git { url: "https://github.com/igalshilman/durableblood.git", path: "pulse" }, caps: [.Clock, .Net, .Process, .Scheduler] }

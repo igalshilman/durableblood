@@ -47,7 +47,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
 
 ## Checking it
 
-    make toolchain    # Blood 0.0.28, in ~/.blood
+    make toolchain    # Blood 0.0.30, in ~/.blood
     make fast         # type check, lint, and all tests but the simulations: while you work, and before every push
     make verify       # and the simulations, if what they run changed: before you push something big
     make hooks        # has git run `make fast` by itself, when you commit

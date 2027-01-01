@@ -48,7 +48,7 @@ fn remember_in(all: std.sync.Shared<Mutex<Remembered>>, key: str, value: str) ne
         let is_written: bool = Scratch.write(there.at, sealed(key, value, there, secret).view_of())
         std.sync.Shared.with_mutex<Remembered, ()>(all, { mut all: Remembered => if is_written { all.filed.note(key, there) } else { all.filed = Filed {} } })
         // The disk is full, and it may be this that fills it.
-        if !is_written { let _ = Scratch.give_up() }
+        if !is_written { Scratch.give_up() }
     }
     // There may be many, so they go when nobody waits for the lock.
     let _forgotten: std.Map<str, str> = std.sync.Shared.with_mutex<Remembered, std.Map<str, str>>(all, { mut all: Remembered => all.remember(key, value) })

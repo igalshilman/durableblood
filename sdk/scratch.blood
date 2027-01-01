@@ -8,71 +8,74 @@ shareable service Scratch {
     fn write(at: u64, bytes: [u8]) -> bool;
     /// Perhaps not all of it, and perhaps not what was written.
     fn read(at: u64, len: u64) -> Vec<u8>;
-    /// Gives back what it takes of the disk. If it can't, that is so when the process is over.
-    fn give_up() -> bool;
+    /// Gives back what it takes of the disk. There is no file after that.
+    fn give_up();
 }
 
-/// The file has no name once it is open, so it is gone when the process is, however that ends.
+/// The file has no name once it is open, so it is gone when the process is, however that ends. One thread has it at a time: what is read
+/// and written is mostly in the memory of the system.
 layer Scratch.OnDisk: Scratch needs { std.sys.Fs, std.sys.Random } {
-    let file: std.sync.Shared<Mutex<Option<i32>>> = std.sync.Shared.new_mutex<Option<i32>>(.None)
+    let file: std.sync.Shared<Mutex<Option<std.os.Fd>>> = std.sync.Shared.new_mutex<Option<std.os.Fd>>(.None)
+    defer forget_file(move file)
     fn open(places: Vec<str>) -> bool {
         for place in places {
-            let opened: Option<i32> = try nameless_in(place)
-            if opened is .None { continue }
-            std.sync.Shared.with_mutex<Option<i32>, ()>(file, { mut it: Option<i32> => it = opened })
-            return true
+            match try nameless_in(place) { .Ok(fd) => { change_to(file, .Some(move fd)); return true }, .Err(_) => continue }
         }
         false
     }
     fn write(at: u64, bytes: [u8]) -> bool {
-        let .Some(number) = number_of(file) else { return false }
-        let fd: std.os.Fd = std.os.from_raw(number)
-        let done: u64 = 0
-        while done < bytes.len {
-            let wrote: Option<u64> = try std.sys.Fs.write_at(fd, at + done, bytes[done..])
-            if (wrote ?? 0) == 0 { break }
-            done += wrote ?? 0
-        }
-        let _ = std.os.into_raw(move fd)
-        done == bytes.len
+        std.sync.Shared.with_mutex<Option<std.os.Fd>, bool>(file, { mut it: Option<std.os.Fd> =>
+            let .Some(fd) = it else { return false }
+            let done: u64 = 0
+            while done < bytes.len {
+                let wrote: Option<u64> = try std.sys.Fs.write_at(fd, at + done, bytes[done..])
+                if (wrote ?? 0) == 0 { break }
+                done += wrote ?? 0
+            }
+            done == bytes.len
+        })
     }
     fn read(at: u64, len: u64) -> Vec<u8> {
-        let .Some(number) = number_of(file) else { return [] }
-        let fd: std.os.Fd = std.os.from_raw(number)
-        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
-        while bytes.len() < len {
-            let read: Option<u64> = try std.sys.Fs.read_at(fd, at + bytes.len(), len - bytes.len(), mut bytes)
-            if (read ?? 0) == 0 { break }
-        }
-        let _ = std.os.into_raw(move fd)
-        bytes.view_of().to_vec()
+        std.sync.Shared.with_mutex<Option<std.os.Fd>, Vec<u8>>(file, { mut it: Option<std.os.Fd> =>
+            let .Some(fd) = it else { return [] }
+            let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+            while bytes.len() < len {
+                let read: Option<u64> = try std.sys.Fs.read_at(fd, at + bytes.len(), len - bytes.len(), mut bytes)
+                if (read ?? 0) == 0 { break }
+            }
+            bytes.view_of().to_vec()
+        })
     }
-    fn give_up() -> bool {
-        let .Some(number) = number_of(file) else { return true }
-        let fd: std.os.Fd = std.os.from_raw(number)
-        let cut = try std.sys.Fs.truncate(fd, 0)
-        let _ = std.os.into_raw(move fd)
-        cut is .Ok(_)
-    }
+    fn give_up() { change_to(file, .None) }
 }
+
+/// A file without a name is gone when it is closed.
+priv fn change_to(file: std.sync.Shared<Mutex<Option<std.os.Fd>>>, move next: Option<std.os.Fd>) needs { std.sys.Fs } {
+    let last: Option<std.os.Fd> = std.sync.Shared.with_mutex<Option<std.os.Fd>, Option<std.os.Fd>>(file, { mut it: Option<std.os.Fd> => std.mem.replace(mut it, move next) })
+    close(move last)
+}
+
+priv fn forget_file(move file: std.sync.Shared<Mutex<Option<std.os.Fd>>>) needs { std.sys.Fs } { std.sync.Shared.release_mutex_with<Option<std.os.Fd>>(move file, { move last => close(move last) }) }
+
+priv fn close(move last: Option<std.os.Fd>) needs { std.sys.Fs } { match move last { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => () } }
 
 layer Scratch.Nowhere: Scratch {
     fn open(_places: Vec<str>) -> bool { false }
     fn write(_at: u64, _bytes: [u8]) -> bool { false }
     fn read(_at: u64, _len: u64) -> Vec<u8> { [] }
-    fn give_up() -> bool { true }
+    fn give_up() {}
 }
 
-priv struct Torn { priv bytes: Vec<u8> = [], priv reads: u64 = 0 }
+priv struct Torn { priv is_open: bool = false, priv bytes: Vec<u8> = [], priv reads: u64 = 0 }
 
 /// A file that holds `most` bytes. Of what it has it loses something now and then: every nth time, if there is an `nth`.
 pub layer Scratch.Torn(most: u64, nth: u64): Scratch {
     let all: std.sync.Shared<Mutex<Torn>> = std.sync.Shared.new_mutex<Torn>(Torn {})
-    fn open(_places: Vec<str>) -> bool { true }
+    fn open(_places: Vec<str>) -> bool { std.sync.Shared.with_mutex<Torn, ()>(all, { mut all: Torn => all.is_open = true }); true }
     fn write(at: u64, bytes: [u8]) -> bool {
         let its: Vec<u8> = bytes.to_vec()
         std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn =>
-            if at + its.len() > most { return false }
+            if !all.is_open || at + its.len() > most { return false }
             while all.bytes.len() < at + its.len() { all.bytes.push(0) }
             for i in 0..its.len() { all.bytes[at + i] = its[i] }
             true
@@ -87,19 +90,17 @@ pub layer Scratch.Torn(most: u64, nth: u64): Scratch {
             found
         })
     }
-    fn give_up() -> bool { std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn => all.bytes = []; true }) }
+    fn give_up() { std.sync.Shared.with_mutex<Torn, ()>(all, { mut all: Torn => all.bytes = []; all.is_open = false }) }
 }
-
-priv fn number_of(file: std.sync.Shared<Mutex<Option<i32>>>) -> Option<i32> { std.sync.Shared.with_mutex<Option<i32>, Option<i32>>(file, { mut it: Option<i32> => it }) }
 
 priv const OWNER_ALONE: u32 = 0x180
 
 /// What is in it is of whoever has the state, so nobody else may open it, not even in between.
-priv fn nameless_in(place: str) -> i32 needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+priv fn nameless_in(place: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let random: Vec<u8> = std.sys.Random.bytes(12) ?? []
     let path: str = "$place/restate-cache-${std.enc.base64_str(random.view_of(), .UrlNoPad)}"
     let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, OWNER_ALONE)?
-    let number: i32 = std.os.into_raw(move fd)
-    std.sys.Fs.remove(path)?
-    number
+    let removed = try std.sys.Fs.remove(path)
+    if removed is .Err(why) { std.sys.Fs.close_quiet(move fd); fail why }
+    fd
 }

@@ -28,7 +28,7 @@ setup:
 		curl -fsSL --retry 3 -o "$$installer" https://raw.githubusercontent.com/anomalyco/blood/v$(BLOOD_VERSION)/tools/install/install.sh; \
 		sh "$$installer" --version $(BLOOD_VERSION); \
 	fi
-	@command -v clang > /dev/null || echo "clang isn't there: install version 16 or later"
+	@command -v clang > /dev/null || echo "clang isn't there: install version 18 or later, or the Xcode tools"
 	$(BLOOD) pkg fetch
 
 serve:

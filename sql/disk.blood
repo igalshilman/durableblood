@@ -3,9 +3,6 @@
 namespace sql;
 
 const DATABASE: str = "/db"
-/// A file is open under its number. Were one to get to the computer, it would be none there.
-priv const FIRST: u64 = 1_000_000
-
 priv struct Journal { name: str, is_there: bool, bytes: Vec<u8> }
 
 layer Disk(lent: std.sync.Shared<std.sync.Mutex<File>>): std.sys.Fs needs { Source } {
@@ -15,12 +12,12 @@ layer Disk(lent: std.sync.Shared<std.sync.Mutex<File>>): std.sys.Fs needs { Sour
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { stat_of(number_in(fd), lent, journals) }
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { stat_of(number_in(fd), lent, journals).len }
     fn exists(path: str) -> bool fails { std.sys.IoError } { (try number_of(journals, path)) is .Ok(_) }
-    fn open(path: str, _how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw((FIRST + number_of(journals, path)?).to_i32()) }
+    fn open(path: str, _how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { as_open(number_of(journals, path)?)? }
     fn open_mode_os(path: std.path.OsPath, _how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } {
         let name: str = path.to_str_lossy()
         if (try number_of(journals, name)) is .Ok(_) { fail std.sys.io(.Exists, name) }
         journals.with_mutex(|mut all: Vec<Journal>| { all.push(Journal { name: name.clone(), is_there: true, bytes: [] }) })
-        std.os.from_raw((FIRST + number_of(journals, name)?).to_i32())
+        as_open(number_of(journals, name)?)?
     }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let _ = std.os.into_raw(move fd) }
     fn remove(path: str) fails { std.sys.IoError } { journals.with_mutex(|mut all: Vec<Journal>| { for i in 0..all.len() { if all[i].name == path { all[i].is_there = false } } }) }
@@ -95,7 +92,10 @@ layer Disk(lent: std.sync.Shared<std.sync.Mutex<File>>): std.sys.Fs needs { Sour
 
 priv fn not_done() -> std.sys.IoError { std.sys.io(.Denied, "not for the tables of an actor") }
 
-priv fn number_in(fd: std.os.Fd) -> u64 { fd.borrow().raw_fd().to_u64() - FIRST }
+/// A file is open under its number, which is none of the computer.
+priv fn as_open(number: u64) -> std.os.Fd fails { std.sys.IoError } { std.os.Fd.virtual(number.to_u32()) ?? fail std.sys.io(.Invalid, "too many files") }
+
+priv fn number_in(fd: std.os.Fd) -> u64 { (fd.borrow().virtual_id() ?? 0).to_u64() }
 
 /// The database is 0, and the journals come after it.
 priv fn number_of(journals: std.sync.Shared<std.sync.Mutex<Vec<Journal>>>, path: str) -> u64 fails { std.sys.IoError } {
