@@ -141,7 +141,7 @@ one after the other or several at once, and one thread waits for the answers to 
 they never take the threads of the handlers.
 Each result is stored as soon as it's there, and a handler can go on with the first one.
 When you stop a service it finishes the actions that are running. When it crashes it ends, so have whatever runs it start it again.
-An actor performs one action at a time. HTTP/1.1 isn't supported.
+HTTP/1.1 isn't supported.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
 it checks the signature of every request, and refuses anyone else. [The guide](template/AGENTS.md#running-it) says how to get the key.

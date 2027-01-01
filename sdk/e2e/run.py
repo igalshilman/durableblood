@@ -315,6 +315,9 @@ def wallet(process):
     expect("it is too heavy", call("Shop/2/buy", order("2", "piano")), (200, "Refused"))
     eventually("the money comes back", lambda: money() == 199_70)
     expect("a view reads ids", call("Wallet/ann/payments"), (200, ["1", "2"]))
+    call("Wallet/bob/fill", {"id": "salary", "cents": 30})
+    expect("an actor asks several at the same time", call("Family/smith/share", ["ann", "bob"]), (200, 200_00))
+    expect("and does several things", sorted(re.findall(r"(\w+): together you have 20000 cents", log_of("wallet"))), ["ann", "bob"])
 
     expect("an actor's action may take longer than Restate waits", call("Shop/3/buy", order("3", "anvil", 10)), (200, "Sent"))
     expect("and happens once", log_of("wallet").count("ships anvil"), 1)

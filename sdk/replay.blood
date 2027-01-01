@@ -136,7 +136,8 @@ pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
         came?
     }
     fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Option<str>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.take(slot) })? }
-    fn does(commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.does(commands, examples, variants); put_back(all, a); came? }
+    fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })?.slot }
+    fn finish(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.finish(slot); put_back(all, a); came? }
     fn misread(slot: Option<Slot>, why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(slot, why) }) }
     fn cant_read(why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(.None, why) }) }
     fn is_awakeable(id: str) -> bool { if std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.side is .Story }) { id.starts_with("awakeable ") } else { is_awakeable_id(id) } }
@@ -284,11 +285,9 @@ priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
 fn Attempt.is_to_be_cancelled(a: Attempt) -> bool { a.is_cancelled || a.settled[a.seen..].any({ came => came == CANCEL }) }
 
 /// For an actor.
-priv fn Attempt.does(mut a: Attempt, commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> needs { News } fails { Stop } {
-    let last: Slot = CANCEL
-    for command in commands { last = a.issue(command, examples, variants)?.slot }
-    let _ = a.first([last])?
-    a.take(last)?
+priv fn Attempt.finish(mut a: Attempt, slot: Slot) -> Option<str> needs { News } fails { Stop } {
+    let _ = a.first([slot])?
+    a.take(slot)?
 }
 
 fn Slot.index(slot: Slot) -> u64 { slot.raw.to_u64() }

@@ -6,13 +6,14 @@ namespace durable;
 /// `@durable.Act(at_most: 3) once: str` so many times. For `fn charge(order: Order, once: str) -> str`:
 ///
 /// - `charge.run(order)?` and `charge.start(order)?` are for handlers;
+/// - `charge.run_as("charge", order)?` and `charge.start_as("charge", order)?` are the same for an actor: the first is a name for it;
 /// - `charge_action` is the action itself, for tests;
 /// - `charge.Acts` is a layer that performs it. It goes after another layer of `Actions`, or `durable.Nobody.Acts`.
 @deriver(
     derive_act,
     attrs: ActAttrs,
-    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.run_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
+    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "fn {T}.start_as", "layer {T}.Acts"],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait Act {}
 
@@ -22,8 +23,8 @@ pub struct ActAttrs { pub at_most: i64 = 0 }
 /// The same, and tried until it works, whatever it fails with: for what undoes things.
 @deriver(
     derive_act_forever,
-    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Action.run_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
+    outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "fn {T}.start_as", "layer {T}.Acts"],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait ActForever {}
 
@@ -35,8 +36,8 @@ pub trait ActForever {}
 /// - `Shop.checkout.Serves` is a layer that serves it. It goes after another layer of `Handlers`, or `durable.Nobody.Serves`.
 @deriver(
     derive_service,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Service {}
 
@@ -44,16 +45,16 @@ pub trait Service {}
 /// `Stock.add.call("book", 1)?`.
 @deriver(
     derive_exclusive,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Exclusive {}
 
 /// The same beside the exclusive ones: it only reads state.
 @deriver(
     derive_shared,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Shared {}
 
@@ -62,29 +63,29 @@ pub trait Shared {}
 /// `until_done`, as it doesn't run twice.
 @deriver(
     derive_workflow,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Workflow {}
 
 /// The same of an actor: one at a time for each key, and it `needs { durable.Actor }` instead of the journal. It remembers what
 /// it commits, and runs again from its first line when it crashes.
 ///
-/// - `Account.pay.call_as("pay", "ann", 5)?` calls it from an actor: the first is a name for the call;
+/// - `Account.pay.call_as("pay", "ann", 5)?` calls it from an actor, and so does `.start_as(..)`, which doesn't wait: the first is a name for the call;
 /// - `Account.pay.message("ann", 5)` and `.message_later("ann", 5, ms)` are for an actor to commit;
 /// - `.call(..)`, `.start(..)` and `.send(..)` are for the handlers with a journal, as ever.
 @deriver(
     derive_actor_handler,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait ActorHandler {}
 
 /// The same beside those, and it only reads: what is committed when it starts.
 @deriver(
     derive_actor_view,
-    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Write, Handler.call_as, Handler.message],
+    outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait ActorView {}
 
@@ -238,7 +239,10 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     for one in params { named_params.push(one.clone()) }
     let said: std.meta.Expr = if it.takes { std.meta.param(mut b, 1) } else { quote { $nothing {} } }
     let named_answer: std.meta.Expr = quote { $to_do_as::<$input, $output>($action, $first, $said)? }
+    let to_start_as = std.meta.declared_use(s, "durable.Action.start_as")?
+    let pending_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Pending")?, args: [output] })
     std.meta.items(b, [
+        std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [actor], overflow: .Default, body: quote { $to_start_as::<$input, $output>($action, $first, $said)? } },
         std.meta.Item.Fn { name: "$name.run_as", params: named_params, return_type: it.returns, needs: [actor], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } },
         std.meta.Item.Const { name: "${name}_action", ty: action_ty, value: action },
         std.meta.Item.Fn { name: "$name.run", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { ran } else { quote { $nothing_of($ran) } } },
@@ -327,6 +331,9 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let named_params: Vec<std.meta.ParamSig> = [read("called", str_ty)]
     for one in insisted { named_params.push(one.clone()) }
     let named_answer: std.meta.Expr = quote { $to_do_as::<$input, $output>($there, $call_id, $said)? }
+    let to_start_as = std.meta.declared_use(s, "durable.Handler.start_as")?
+    let pending_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Pending")?, args: [output] })
+    made_of_it.push(std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [actor], overflow: .Default, body: quote { $to_start_as::<$input, $output>($there, $call_id, $said)? } })
     made_of_it.push(std.meta.Item.Fn { name: "$name.call_as", params: named_params, return_type: it.returns, needs: [actor], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } })
     made_of_it.push(std.meta.Item.Fn { name: "$name.message", params: insisted.clone(), return_type: write_ty, needs: [], overflow: .Default, body: quote { $to_message::<$input, $output>($target, $value, $zero) } })
     made_of_it.push(std.meta.Item.Fn { name: "$name.message_later", params: later_again, return_type: write_ty, needs: [], overflow: .Default, body: quote { $to_message::<$input, $output>($target, $value, $ms) } })

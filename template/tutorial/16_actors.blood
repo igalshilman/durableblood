@@ -9,6 +9,8 @@
 /// - Commit a note that something is done, together with the change itself. At the start, look for that note.
 /// - Ask others by a name, with `X.call_as("a name", ..)` and `do_it.run_as("a name", ..)`. When the actor runs again it asks by the same
 ///   name, and they do it only once.
+///   To do several things at the same time, start each with `X.start_as("a name", ..)` or `do_it.start_as("a name", ..)`, and then `.wait()?`
+///   for each.
 /// - Put a message in the commit, with `X.message(..)`. It is sent if the commit happens, and not otherwise.
 ///
 /// An actor `needs { durable.Actor }` where other handlers need the journal. The compiler doesn't let you mix the two in one handler. Actors

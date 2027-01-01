@@ -78,6 +78,22 @@ priv fn over(status: Status, move others: Vec<durable.Write>) -> Status needs { 
     status
 }
 
+// --- A family, which has more than one wallet
+
+/// Tells each of them what they have together. All wallets are asked at the same time, and then all letters are posted.
+@derive(durable.ActorHandler)
+pub fn Family.share(names: Vec<str>) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let asked: Vec<durable.Pending<u64>> = []
+    for name in names { asked.push(Wallet.money.start_as("money of $name", name)?) }
+    let cents: u64 = 0
+    for money in move asked { cents += money.wait()? }
+
+    let letters: Vec<durable.Pending<durable.Nothing>> = []
+    for name in names { letters.push(post.start_as("letter to $name", "$name: together you have $cents cents")?) }
+    for letter in move letters { let _ = letter.wait()? }
+    cents
+}
+
 // --- Those with a journal, which an actor calls like any other
 
 pub const ALLOWED: durable.Awakeable<bool> = durable.Awakeable { name: "allowed" }
@@ -98,5 +114,5 @@ pub fn Returns.fetch(order: Order) needs { durable.Journal } fails { durable.Sto
 
 pub bundle Wallet.Handlers = {
     durable.Nobody.Serves, Wallet.fill.Serves, Wallet.pay.Serves, Wallet.give_back.Serves, Wallet.money.Serves, Wallet.payments.Serves,
-    Shop.buy.Serves, Guard.allows.Serves, Letters.write.Serves, Returns.fetch.Serves,
+    Shop.buy.Serves, Family.share.Serves, Guard.allows.Serves, Letters.write.Serves, Returns.fetch.Serves,
 }

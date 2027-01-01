@@ -2,7 +2,7 @@
 /// it committed.
 namespace durable;
 
-/// The side of an actor: see `Attempt`. It waits for one thing at a time, which is what it did last.
+/// The side of an actor: see `Attempt`.
 struct Acting {
     priv vm: restate.recovery.RecoveryVm,
     /// Whether Restate said what is to be done.
@@ -11,17 +11,25 @@ struct Acting {
     priv is_again: bool = false,
     /// How many of the entries Restate was told of.
     priv written: u64 = 0,
-    /// `.None` when the handler can go on.
-    priv waits: Option<Awaits> = .None,
+    /// What Restate has yet to answer.
+    priv waits: Vec<Awaits> = [],
+    /// The actions that nobody began.
+    priv to_begin: Vec<Try> = [],
+    priv going_on: Vec<Try> = [],
+    /// Why it has to run again, once the others that go on are over: else the next attempt would perform them beside this one.
+    priv failed: Option<str> = .None,
 }
 
-/// What it waits for.
+/// An answer to come.
 priv struct Awaits {
-    /// `.None` for an action that somebody performs.
-    priv result: Option<restate.NotificationHandle> = .None,
+    /// What it is for: the place of that among what the handler did.
+    priv at: u64,
+    priv result: restate.NotificationHandle,
     /// Of a call: where its id comes, and the id once it did, until it is cancelled by that.
     priv callee: Option<restate.NotificationHandle> = .None,
     priv callee_id: str = "",
+    /// Somebody cancelled this one while it waited for the call.
+    priv is_to_cancel: bool = false,
     /// Of keys: what they start with.
     priv prefix: str = "",
     /// Of how often an action failed: the action.
@@ -34,7 +42,7 @@ fn Acting.take_note(mut s: Acting, mut a: Attempt, happened: Happened) -> bool n
         .Heard(said, is_all) => s.hear(mut a, said.view_of(), is_all),
         .Performed(one, result) => s.came(mut a, one, result),
         // Restate can't see an action, and has whoever is silent for long start again.
-        .TimeWent => { if s.waits is .Some(waits) && waits.result.is_none() { let _said = try s.vm.heartbeat() }; false },
+        .TimeWent => { if !s.going_on.is_empty() { let _said = try s.vm.heartbeat() }; false },
         .Asked => s.more(mut a),
         // If it fails Restate was told, or it was before.
         .Ended(result) => { let _ = s.more(mut a); let _ended = try s.vm.end(value_of(result)); false },
@@ -61,31 +69,30 @@ priv fn Acting.begin(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire
     true
 }
 
-/// The result of its action.
+/// The result of an action.
 priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.RunExitResult) -> bool needs { restate.Wire } {
-    if s.vm.state() == .Closed || !(s.waits is .Some(waits) && waits.result.is_none()) { return false }
-    s.waits = .None
-    a.settle(one.slot.index(), match result {
-        .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
-        .TerminalFailure(why) => .Err(failure_of(why)),
-        // Restate has it run again, after a while.
-        .RetryableFailure { error, .. } => {
-            let failed: u32 = one.failed + 1
-            if one.retry is .AtMost(most) {
-                if failed >= most { a.settle(one.slot.index(), .Err(Failure { message: error.message.clone() })); return true }
-                // There is no journal that knows. If this fails Restate was told.
-                let _noted = try s.vm.state_set(.SystemInvocation, failures_of(one), std.bytes.of_str("$failed"))
-            }
-            s.vm.notify_error(restate.Error.new(500, error.message.clone()))
-            return false
+    let .Some(nth) = s.going_on.find_index({ other => other.slot == one.slot }) else { return false }
+    let _ = s.going_on.try_remove(nth)
+    if s.vm.state() == .Closed { return false }
+    let at: u64 = one.slot.index()
+    match result {
+        .Success(bytes) => a.settle(at, .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of())))),
+        .TerminalFailure(why) => a.settle(at, .Err(failure_of(why))),
+        .RetryableFailure { error, .. } => if one.retry is .AtMost(most) && one.failed + 1 >= most { a.settle(at, .Err(Failure { message: error.message.clone() })) } else {
+            // There is no journal that knows. If this fails Restate was told.
+            if one.retry is .AtMost(_) { let _noted = try s.vm.state_set(.SystemInvocation, failures_of(one), std.bytes.of_str("${one.failed + 1}")) }
+            s.failed = .Some(error.message.clone())
         },
-    })
-    true
+    }
+    let .Some(why) = s.failed.clone() else { return true }
+    // Restate has it run again, after a while.
+    if s.going_on.is_empty() { s.vm.notify_error(restate.Error.new(500, why)) }
+    false
 }
 
 /// Does what the handler did, and tells whether there is more for it to know.
 priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire, std.sys.Clock } {
-    if s.vm.state() == .Closed { return false }
+    if s.vm.state() == .Closed || s.failed.is_some() { return false }
     let before: u64 = a.settled.len()
     for at in s.written..a.entries.len() {
         let written = try s.write(mut a, at)
@@ -99,26 +106,46 @@ priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire,
         s.note(mut a, news)
     }
     // Once cancelled, so is what it calls. The handler then hears what became of that. If this fails Restate was told.
-    if s.waits.clone() is .Some(waits) && !waits.callee_id.is_empty() && a.is_to_be_cancelled() {
-        s.waits = .Some(Awaits { callee_id: "", ..waits })
-        let _asked = try s.vm.cancel_invocation(waits.callee_id)
+    let is_to_cancel: bool = a.is_to_be_cancelled()
+    for i in 0..s.waits.len() {
+        let waits: Awaits = s.waits[i].clone()
+        if waits.callee.is_none() || !is_to_cancel && !waits.is_to_cancel { continue }
+        // It may have no id yet.
+        s.waits[i] = Awaits { is_to_cancel: true, callee_id: "", ..waits.clone() }
+        if !waits.callee_id.is_empty() { let _asked = try s.vm.cancel_invocation(waits.callee_id) }
     }
-    a.settled.len() > before
+    if a.settled.len() > before { return true }
+    if a.rest is .Waits(slots) { s.start_tries(mut a, slots) }
+    false
+}
+
+/// Has those performed that the handler waits for: see `chosen`.
+priv fn Acting.start_tries(mut s: Acting, mut a: Attempt, slots: Vec<Slot>) needs { restate.Wire } {
+    for one in chosen(s.to_begin, s.going_on, slots) {
+        s.to_begin = s.to_begin.filter { other => other.slot != one.slot }
+        s.going_on.push(one.clone())
+        if !(one.retry is .AtMost(_)) || !s.is_again { a.tries.push(one.clone()); continue }
+        // If this fails Restate was told.
+        let asked = try s.vm.state_get(.SystemInvocation, failures_of(one))
+        if asked is .Ok(result) { s.waits.push(Awaits { at: one.slot.index(), result, to_try: .Some(one.clone()) }) }
+    }
 }
 
 priv fn Acting.note(mut s: Acting, mut a: Attempt, news: restate.recovery.Notification) {
     if news.handle == restate.CANCEL_HANDLE { return a.settled.push(CANCEL) }
-    let .Some(waits) = s.waits.clone() else { return }
-    if waits.callee == .Some(news.handle) && news.value is .InvocationId(id) { s.waits = .Some(Awaits { callee_id: id.clone(), ..waits.clone() }) }
-    if waits.result != .Some(news.handle) { return }
+    let .Some(i) = s.waits.find_index({ waits => waits.result == news.handle || waits.callee == .Some(news.handle) }) else { return }
+    let waits: Awaits = s.waits[i].clone()
+    if waits.result != news.handle {
+        if news.value is .InvocationId(id) { s.waits[i] = Awaits { callee_id: id.clone(), ..waits } }
+        return
+    }
+    let _ = s.waits.try_remove(i)
     if waits.to_try is .Some(one) {
         let failed: Option<u64> = if news.value is .Success(count) { try std.num.parse_u64(std.text.from_utf8_lossy(count.view_of())) } else { .None }
         a.tries.push(Try { failed: (failed ?? 0).to_u32(), ..one.clone() })
-        s.waits = .Some(Awaits {})
         return
     }
-    s.waits = .None
-    a.settle(s.written - 1, match news.value {
+    a.settle(waits.at, match news.value {
         .Success(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))),
         .Failure(why) => .Err(failure_of(why)),
         .StateKeys(keys) => .Ok(.Some(ids_of(keys, waits.prefix))),
@@ -132,25 +159,21 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { restate.Wir
     let command: Command = a.entries[at].command.clone()
     if command is .Set { .. } | .Clear { .. } | .Send { .. } | .Commit && !s.vm.is_in_group() { s.vm.atomic_group_start()? }
     match command {
-        .Get { key, .. } => s.waits = .Some(Awaits { result: .Some(s.vm.state_get(.UserObject, key)?) }),
-        .Keys { prefix, .. } => s.waits = .Some(Awaits { result: .Some(s.vm.state_get_keys(.UserObject)?), prefix: prefix.clone() }),
+        .Get { key, .. } => s.waits.push(Awaits { at, result: s.vm.state_get(.UserObject, key)? }),
+        .Keys { prefix, .. } => s.waits.push(Awaits { at, result: s.vm.state_get_keys(.UserObject)?, prefix: prefix.clone() }),
         .Set { key, value, .. } => { let _ = s.vm.state_set(.UserObject, key, std.bytes.of_str(value))? },
         .Clear { key, .. } => { let _ = s.vm.state_clear(.UserObject, key)? },
         .Send { target, input, delay_ms } => { let _ = s.vm.send(to_core(target), std.bytes.of_str(input), later(delay_ms))? },
-        .Commit => if s.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { s.waits = .Some(Awaits { result: .Some(result) }) } else { a.settle(at, .Ok(.None)) },
+        .Commit => if s.vm.atomic_group_end(restate.recovery.ActionOptions {}, true)? is .Some(result) { s.waits.push(Awaits { at, result }) } else { a.settle(at, .Ok(.None)) },
         .Call { target, input, once } => {
             let to: restate.Target = to_core(target)
             to.idempotency_key = .Some(known_as(a, once))
             let made: restate.CallHandle = s.vm.call(to, std.bytes.of_str(input))?
-            s.waits = .Some(Awaits { result: .Some(made.result), callee: .Some(made.invocation_id) })
+            s.waits.push(Awaits { at, result: made.result, callee: .Some(made.invocation_id) })
         },
         .Now => a.settle(at, .Ok(.Some("${now_ms()}"))),
         .IsCancelled => a.settle(at, .Ok(.Some("${a.settled.contains(CANCEL)}"))),
-        .Run { action, input, retry, once } => {
-            let one = Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once), is_of_actor: true }
-            if retry is .AtMost(_) && s.is_again { s.waits = .Some(Awaits { result: .Some(s.vm.state_get(.SystemInvocation, failures_of(one))?), to_try: .Some(one) }) }
-            else { a.tries.push(one); s.waits = .Some(Awaits {}) }
-        },
+        .Run { action, input, retry, once } => s.to_begin.push(Try { slot: Slot { raw: at.to_u32() }, name: action.clone(), input: input.clone(), retry, once: known_as(a, once), is_of_actor: true }),
         // They need a journal, and so don't compile in an actor.
         .Sleep { .. } | .Awakeable { .. } | .Complete { .. } | .AwaitPromise { .. } | .PeekPromise { .. } | .CompletePromise { .. } => return,
     }

@@ -16,6 +16,8 @@ priv enum Deed {
     /// Calls, by one of two names.
     Ask(u64)
     Work(u64)
+    /// Starts a call and two actions, and waits for them: one of these first, or the call.
+    Juggle(u64)
     /// Something that never works, and is tried twice.
     Strain
 }
@@ -41,6 +43,14 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
             .Clock => { let _ = Actor.now()? },
             .Ask(n) => seen.push(heard(try PEER.of("k").call_as("ask $i", n))?),
             .Work(n) => seen.push(heard(try WORK.run_as("work $i", n))?),
+            .Juggle(n) => {
+                let asks: Pending<u64> = PEER.of("k").start_as("ask $i", n)?
+                let works: Pending<u64> = WORK.start_as("work $i", n)?
+                // One that has a limit is performed alone.
+                let toils: Pending<u64> = (if n == 3 { WORK_TWICE } else { WORK }).start_as("toil $i", 2)?
+                if n == 0 { seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?); seen.push(heard(try works.wait())?) }
+                else { seen.push(heard(try works.wait())?); seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?) }
+            },
             .Strain => seen.push(heard(try WORK_TWICE.run_as("strain $i", 1))?),
         }
     }
@@ -89,6 +99,8 @@ priv struct Keeper {
     priv cancels: u64 = 0,
     /// What it did to the world: the names of the actions.
     priv performed: Vec<str> = [],
+    /// Whether an action takes a while, and others are over before it.
+    priv takes_time: bool = false,
 }
 
 priv fn Keeper.new() -> Keeper {
@@ -115,11 +127,22 @@ priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails
 /// `is_lost`: it dies, and nothing it says to that arrives.
 priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     k.visit.hear(said.clone(), false)
-    while !k.visit.going_on.is_empty() { k.performed.push(k.visit.going_on[0].name.clone()); k.visit.perform(0) }
+    while !k.takes_time && !k.visit.going_on.is_empty() { k.performed.push(k.visit.going_on[0].name.clone()); k.visit.perform(0) }
     if is_lost { k.is_down = true; return }
     let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
     decoder.push(std.mem.take(mut k.visit.said).view_of())
-    while decoder.next()? is .Some(raw) { k.obey(raw)? }
+    let is_waiting: bool = k.awaited.is_some()
+    while decoder.next()? is .Some(raw) {
+        assert !is_waiting || raw.header.ty is .CancelInvocationAction
+        k.obey(raw)?
+    }
+}
+
+/// One of the actions that go on is over.
+priv fn Keeper.finish(mut k: Keeper, i: u64) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.performed.push(k.visit.going_on[i].name.clone())
+    k.visit.perform(i)
+    k.tell([], false)?
 }
 
 priv fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
@@ -129,7 +152,6 @@ priv fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Actions, Runtime 
 }
 
 priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.MessageType>) fails { restate.recovery.Fault } {
-    assert k.awaited.is_none() || raw.header.ty is .CancelInvocationAction
     match raw.header.ty {
         .GetStateAction => {
             let get: restate.pb.recovery.GetStateActionMessage = restate.recovery.decode<restate.pb.recovery.GetStateActionMessage>(raw)?
@@ -214,12 +236,14 @@ priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key)
 /// Has random things happen until the invocation is over.
 priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     let k: Keeper = Keeper.new()
+    k.takes_time = true
     let has_crashed: bool = false
     for _ in 0..500 {
         if k.output.is_some() { break }
         if k.is_down { k.begin(input)?; continue }
         let picked: u64 = t.pick(8)
         if picked == 0 && !has_crashed { has_crashed = true; k.is_down = true; continue }
+        if !k.visit.going_on.is_empty() && t.pick(3) > 0 { k.finish(t.pick(k.visit.going_on.len()))?; continue }
         if picked == 1 && !k.is_cancelled {
             k.cancel()?
             continue
@@ -243,11 +267,15 @@ priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runt
 priv fn some_deeds(mut t: std.Tape, most: u64) -> Vec<Deed> {
     let deeds: Vec<Deed> = []
     for _ in 0..t.uint_span(1, most) {
-        deeds.push(match t.pick(12) {
-            0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, 10 => .IsOff, _ => .Work(t.pick(2)),
-        })
+        deeds.push(some_deed(mut t))
     }
     deeds
+}
+
+priv fn some_deed(mut t: std.Tape) -> Deed {
+    match t.pick(12) {
+        0 => .Read, 1 => .Write(t.pick(3)), 2 => .Erase, 3 | 4 => .Tell(t.pick(3)), 5 => .Ids, 6 => .Clock, 7 | 8 => .Ask(t.pick(3)), 9 => .Strain, 10 => .IsOff, _ => .Work(t.pick(2)),
+    }
 }
 
 /// The messages that were committed.
@@ -265,28 +293,42 @@ priv fn called_in(story: Story) -> Vec<str> {
     called
 }
 
-/// How often it did what never works.
-priv fn strained(names: Vec<str>) -> u64 { names.filter({ name => name == WORK_TWICE.name }).len() }
+priv fn in_order(names: Vec<str>) -> Vec<str> { let all: Vec<str> = names.clone(); all.sort(); all }
+
+priv const ANY_TIME: Start = Start { state: [NOTE_KEPT.of("key").holding(7)], cancellations: 1, failures: 0 }
 
 test "whatever happens to an actor on the real state machine is one of the stories" {
     verify.property(.{ name: "an actor is foretold", trials: 1_000 }) { mut t =>
         let deeds: Vec<Deed> = some_deeds(mut t, 5)
-        let start = Start { state: [NOTE_KEPT.of("key").holding(7)], cancellations: 1, failures: 0 }
-        let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, start) }
+        let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
         let there: Keeper = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
-        let kept: Option<str> = if there.state.get_cloned("kept") is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }
-        let is_told: bool = stories.endings.any { ending =>
-            let is_same: bool = match there.output {
-                .Some(.Ok(text)) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
-                .Some(.Err(why)) => ending.outcome is .Failed(expected) && expected == why,
-                .None => false,
-            }
-            is_same && ending.story.state.get_cloned("Actor/key kept") == kept && sent_in(ending.story) == there.sent && called_in(ending.story) == there.called()
-                && strained(ending.story.calls[0].performed.map({ one => one.action.clone() })) == strained(there.performed)
-        }
-        if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, called ${there.called()}, and did ${there.performed}") }
-        is_told
+        is_foretold(mut t, deeds, stories, there)
     }
+}
+
+test "and so is what happens to one that does several things at the same time" {
+    verify.property(.{ name: "one that juggles is foretold", trials: 200 }) { mut t =>
+        let juggle: Deed = .Juggle(t.pick(4))
+        let deeds: Vec<Deed> = if t.bool() { [some_deed(mut t), juggle] } else { [juggle, some_deed(mut t)] }
+        let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
+        let there: Keeper = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
+        is_foretold(mut t, deeds, stories, there)
+    }
+}
+
+priv fn is_foretold(mut t: std.Tape, deeds: Vec<Deed>, stories: Stories<Vec<str>>, there: Keeper) -> bool {
+    let kept: Option<str> = if there.state.get_cloned("kept") is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }
+    let is_told: bool = stories.endings.any { ending =>
+        let is_same: bool = match there.output {
+            .Some(.Ok(text)) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
+            .Some(.Err(why)) => ending.outcome is .Failed(expected) && expected == why,
+            .None => false,
+        }
+        is_same && ending.story.state.get_cloned("Actor/key kept") == kept && sent_in(ending.story) == there.sent && called_in(ending.story) == there.called()
+            && in_order(ending.story.calls[0].performed.map({ one => one.action.clone() })) == in_order(there.performed)
+    }
+    if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, called ${there.called()}, and did ${there.performed}") }
+    is_told
 }
 
 test "whoever is cancelled cancels what it calls, until one has failed of it" {
@@ -349,6 +391,51 @@ test "the id of a call that is over already changes nothing" {
     }
 }
 
+test "all that it calls at the same time is cancelled, also what gets its id later" {
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Tired.Handlers } {
+        let k: Keeper = Keeper.new()
+        k.takes_time = true
+        k.path = "/invoke/Tired/calls two"
+        k.begin("null")?
+        assert k.called() == ["inv/one 1", "inv/two 2"] && k.waits.len() == 2
+        k.cancel()?
+        k.tell_next(false)?
+        assert k.has_cancelled("inv/one") && !k.has_cancelled("inv/two")
+        // The handler hears of it, and goes on with the other.
+        let (_, its_id): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
+        k.fail_call(CANCELLED)
+        k.tell_next(false)?
+        k.tell(its_id, false)?
+        assert k.has_cancelled("inv/two") && k.cancels == 2
+        k.answer(k.waits[0].0, .Value(restate.pb.recovery.Value { content: std.bytes.of_str("3") }))
+        k.tell_next(false)?
+        assert k.output == .Some(.Ok("\"cancelled (409) 3\""))
+    }
+}
+
+test "what fails waits for the others, and then it runs again" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        for fails_first in [true, false] {
+            let v: Visit = opening("/invoke/Tired/does two", 1)
+            assert v.said.is_empty() && v.going_on.map({ one => one.once.clone() }) == ["inv/one", "inv/two"]
+            v.perform(if fails_first { 0 } else { 1 })
+            assert v.said.is_empty() && v.going_on.len() == 1
+            // It says that it is there for as long as one goes on.
+            v.beat()
+            assert v.said == [0, 4, 0, 0, 0, 0, 0, 0]
+            v.said = []
+            v.perform(0)
+            assert v.text().contains("busy") && v.is_over == false
+        }
+    }
+}
+
+test "an action that was started and isn't waited for is a mistake" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        assert opening("/invoke/Tired/forgets", 1).text().contains("starts work, and never waits for it")
+    }
+}
+
 // --- The edges
 
 priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
@@ -358,6 +445,21 @@ priv const WHOSE: Handler<Nothing, str> = Handler { service: "Tired", name: "who
 priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
 priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
+priv const CALLS_TWO: Handler<Nothing, str> = Handler { service: "Tired", name: "calls two", kind: .Actor }
+priv const DOES_TWO: Handler<Nothing, u64> = Handler { service: "Tired", name: "does two", kind: .Actor }
+priv const FORGETS: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "forgets", kind: .Actor }
+
+priv fn calls_two() -> str needs { Actor } fails { Stop } {
+    let (one, two): (Pending<u64>, Pending<u64>) = (PEER.of("k").start_as("one", 1)?, PEER.of("k").start_as("two", 2)?)
+    "${heard(try one.wait())?} ${two.wait()?}"
+}
+
+/// The first is busy: see `Half.World`.
+priv fn does_two() -> u64 needs { Actor } fails { Stop } {
+    let (one, two): (Pending<u64>, Pending<u64>) = (WORK.start_as("one", 1)?, WORK.start_as("two", 2)?)
+    two.wait()? + one.wait()?
+}
+
 layer Tired.Handlers: Handlers needs { Actor, Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(TIRED) { _ => WORK_TWICE.run_as("work", 1)? }?
@@ -365,9 +467,15 @@ layer Tired.Handlers: Handlers needs { Actor, Journal } {
         call.on(STUBBORN) { _ => let _ = try TIRES.get(); let _ = try Actor.commit([TIRES.set(1)]); Nothing {} }
         call.on(GAZE) { _ => TIRES.ids()? }?
         call.on(WHOSE) { _ => Actor.header("x-who") ?? "nobody" }
+        call.on(CALLS_TWO) { _ => calls_two()? }?
+        call.on(DOES_TWO) { _ => does_two()? }?
+        call.on(FORGETS) { _ => let _ = WORK.start_as("one", 1)?; Nothing {} }?
         call.on(SPEAK) { words => "$words!" }
     }
 }
+
+/// Works for even numbers.
+layer Half.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on(WORK) { n, _ => if n % 2 == 1 { fail .Retry("busy") }; n }? } }
 
 layer Busy.World: Actions { fn perform(mut _call: Performing) fails { Trouble } { fail .Retry("busy") } }
 

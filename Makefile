@@ -67,7 +67,7 @@ lint: build
 	@python3 sdk/service_tests.py && python3 template/service.py lint
 	@out=$$($(BLOOD) lint 2>&1) || failed=yes; \
 	names=$$(echo restate pulse pulse_bench durable $(EXAMPLES) | tr ' ' '|'); \
-	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.Future)' || true); \
+	found=$$(grep -E "^($$names)\.|^[a-z]+/|^error" <<< "$$out" | grep -v 'restate\.pb\|unmarked_copy. (durable\.\(Future\|Pending\))' || true); \
 	if [ -n "$$found" ]; then echo "$$found"; exit 1; fi; \
 	if [ -n "$${failed:-}" ]; then echo "$$out"; exit 1; fi; echo "ok: lint"
 

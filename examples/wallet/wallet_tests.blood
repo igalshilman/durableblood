@@ -71,6 +71,18 @@ test "a payment that filled the wallet is no order that was refused" {
     }
 }
 
+test "a family hears what it has together" {
+    provide { durable.Anything, Wallet.Handlers } {
+        let start = durable.Start { state: [MONEY.of("ann").holding(5), MONEY.of("bob").holding(7)], failures: 0 }
+        durable.check(Family.share_handler.of("smith"), ["ann", "bob"], start) { mut stories =>
+            stories.expect_always("five and seven") { end => end.outcome == .Returned(12) }
+            stories.expect_always("both are told") { end => end.asked(post_action) == ["ann: together you have 12 cents", "bob: together you have 12 cents"] }
+            stories.expect_sometimes("it crashes when one letter is posted, and posts both") { end => end.performed(post_action).len() == 3 }
+            stories.expect_sometimes("or when both are") { end => end.performed(post_action).len() == 4 }
+        }
+    }
+}
+
 test "views read" {
     provide { durable.Anything, Wallet.Handlers } {
         let start = durable.Start { state: [MONEY.of("ann").holding(5), PAID.at("b").of("ann").holding(1), PAID.at("a").of("ann").holding(0)] }

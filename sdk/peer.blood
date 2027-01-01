@@ -253,7 +253,7 @@ priv fn Peer.reply(mut peer: Peer, stream: u32, reply: Reply, mut orders: Orders
     if said is .Err(_) { peer.conn.reset(stream, .Internal, mut peer.output) }
     if reply.is_last && said is .Ok(_) { peer.patience = std.num.min(peer.patience + 1, PATIENCE) }
     if reply.is_last || said is .Err(_) { return peer.forget(stream, mut orders) }
-    if reply.tries.any({ one => one.is_of_actor }) { peer.at_work.push(stream) }
+    if reply.tries.any({ one => one.is_of_actor }) && !peer.at_work.contains(stream) { peer.at_work.push(stream) }
     for one in reply.tries { orders.tries.add(Job { peer: peer.id, stream, work: .Perform(one.clone()) }) }
 }
 

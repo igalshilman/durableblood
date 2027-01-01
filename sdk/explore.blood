@@ -645,6 +645,11 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
     done.calls[at].entries[i].tries += 1
     done.calls[at].performed.push(Performed { action: action.clone(), input: input.clone() })
     done.complete(call)?
+    // An actor crashes before it hears of it. That is no failure of the action, so it was tried only so often.
+    if is_actor && done.spent.crashes < bounds.crashes {
+        let came: str = match tried { .Ok(_) => "works", .Err(.ForGood(_)) => "is refused", .Err(.Retry(_)) => "fails" }
+        next.push(done.with { s => s.spent.crashes += 1; s.calls[at].entries[i].tries = entry.tries; s.tell("world: $action $came"); s.crash(at) })
+    }
     match tried {
         .Err(.ForGood(failure)) => {
             if retry == .Forever { fail Mistake { why: "refuses $action, which has to work: ${failure.message}" } }
@@ -652,7 +657,6 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
             next.push(done)
         },
         .Err(.Retry(why)) => {
-            if is_actor && story.spent.crashes < bounds.crashes { next.push(story.with { s => s.spent.crashes += 1; s.calls[at].performed = done.calls[at].performed.clone(); s.tell("world: $action fails"); s.crash(at) }) }
             if retry is .AtMost(most) && entry.tries + 1 >= most {
                 done.end_action(at, i, is_alone, .Err(Failure { message: why.clone() }), "world: $action fails the last time: $why")
             } else if is_actor {
@@ -665,10 +669,6 @@ priv fn Story.try_action(story: Story, at: u64, i: u64, is_last: bool, is_first:
         .Ok(_) => match call.output {
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
             said => for answer in if said is .Some(.Ok(output)) { every_answer(output, call.others) } else { entry.examples.clone() } {
-                if is_actor && done.spent.crashes < bounds.crashes {
-                    // That is no failure of it.
-                    next.push(done.with { s => s.spent.crashes += 1; s.calls[at].entries[i].tries = entry.tries; s.tell("world: $action works"); s.crash(at) })
-                }
                 if !is_actor && is_first && done.spent.lost_answers < bounds.lost_answers {
                     next.push(done.with { s => s.spent.lost_answers += 1; s.tell("world: $action works, then the service crashes before the result is journaled, so it runs again") })
                 }

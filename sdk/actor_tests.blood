@@ -129,6 +129,52 @@ test "a workflow doesn't tell twice what came of it" {
     }
 }
 
+/// Packs two at the same time, and waits for them the other way round.
+@derive(ActorHandler)
+priv fn Shop.wrap_both() -> Vec<u64> needs { Actor } fails { Stop } {
+    let pen: Pending<u64> = Shop.wrap.start_as("pen", "pen")?
+    let book: Pending<u64> = Shop.wrap.start_as("book", "book")?
+    let boxes: u64 = book.wait()?
+    [pen.wait()?, boxes]
+}
+
+/// Pays for two at the same time.
+@derive(ActorHandler)
+priv fn Shop.pay_both(who: Vec<str>) -> Vec<bool> needs { Actor } fails { Stop } {
+    let all: Vec<Pending<bool>> = []
+    for one in who { all.push(Purse.pay.start_as("pay $one", one, Due { id: Actor.id(), cents: 30 })?) }
+    let paid: Vec<bool> = []
+    for one in move all { paid.push(one.wait()?) }
+    paid
+}
+
+test "an actor does several things at the same time" {
+    provide { Purses, Shop.wrap.Acts, Shop.wrap_both.Serves } {
+        durable.check(Shop.wrap_both_handler.of("ann"), Nothing {}, RICH) { mut stories =>
+            stories.expect_always("each has its own result") { end => end.outcome == .Returned([3, 4]) }
+            stories.expect_always("each is asked for once") { end => end.asked(Shop.wrap_action) == ["pen", "book"] }
+            stories.expect_sometimes("nothing goes wrong") { end => end.performed(Shop.wrap_action) == ["pen", "book"] }
+            stories.expect_sometimes("the other is faster") { end => end.performed(Shop.wrap_action) == ["book", "pen"] }
+            stories.expect_sometimes("it crashes before the second") { end => end.performed(Shop.wrap_action) == ["pen", "pen", "book"] }
+            stories.expect_sometimes("it crashes after both") { end => end.performed(Shop.wrap_action) == ["pen", "book", "pen", "book"] }
+        }
+    }
+}
+
+test "and calls several others, which are all cancelled with it" {
+    provide { Purses, Shop.pay_both.Serves } {
+        let start = Start { state: [BALANCE.of("ann").holding(100), BALANCE.of("bob").holding(10)], failures: 0 }
+        durable.check(Shop.pay_both_handler.of("k"), ["ann", "bob"], start) { mut stories =>
+            stories.expect_always("one can, the other can't") { end => end.outcome == .Returned([true, false]) }
+            stories.expect_always("both remember it for this one") { end => end.state(SEEN.at("inv").of("ann")) == .Some(true) && end.state(SEEN.at("inv").of("bob")) == .Some(false) }
+            stories.expect_always("and pays once") { end => end.state(BALANCE.of("ann")) == .Some(70) && end.state(BALANCE.of("bob")) == .Some(10) }
+        }
+        let cancelled = explore(Shop.pay_both_handler.of("k"), ["ann", "bob"], Start { cancellations: 1, crashes: 0, ..start })
+        cancelled.expect_sometimes("both are") { end => end.outcomes(Purse.pay_handler).all { outcome => outcome == Outcome<bool>.Failed(CANCELLED) } }
+        cancelled.expect_sometimes("one was done already") { end => end.outcome == .Failed(CANCELLED) && end.state(BALANCE.of("ann")) == .Some(70) }
+    }
+}
+
 // --- What is refused
 
 @derive(ActorView)

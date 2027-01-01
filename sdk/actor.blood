@@ -9,8 +9,10 @@ namespace durable;
 
 /// The effect of an actor's handler, as `Journal` is of the others: with one of them it can't use what is for the other.
 pub shareable service Actor {
-    /// Does all of it, and gives the result of the last. `examples`, `variants`: see `Journal.issue`.
-    fn does(commands: Vec<Command>, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Option<str> fails { Stop };
+    /// See `Journal.issue`.
+    fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop };
+    /// Waits for its result.
+    fn finish(slot: Slot) -> Option<str> fails { Stop };
     fn running() -> Invocation;
     /// See `Journal.misread`.
     fn cant_read(why: str) -> Stop;
@@ -30,13 +32,13 @@ priv fn without_slash(id: str) -> str { std.text.replace(std.text.replace(id, "%
 fn with_slash(name: str) -> str { std.text.replace(std.text.replace(name, "%2F", "/"), "%25", "%") }
 
 pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Actor } fails { Stop } {
-    if Actor.does([.Get { service: cell.actor.clone(), key: cell.name.clone() }], nothing_to_say, nothing_to_say)? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
+    if found(.Get { service: cell.actor.clone(), key: cell.name.clone() })? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
 }
 
 /// The ids that have a value: `PAID.at(id)` for each. In the order of the alphabet. Restate gives the names of all that the actor keeps for it,
 /// so whoever keeps many thousands and needs a few has a cell with their ids.
 pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Actor } fails { Stop } {
-    kept_as<Vec<str>>(Actor.does([.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" }], nothing_to_say, nothing_to_say)? ?? "[]")?
+    kept_as<Vec<str>>(found(.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" })? ?? "[]")?
 }
 
 pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { command: .Set { service: cell.actor.clone(), key: cell.name.clone(), value: std.json.encode(value) } } }
@@ -46,8 +48,8 @@ pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { command: .Clear { service
 pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
     let commands: Vec<Command> = []
     for write in move writes { let Write { command } = move write; commands.push(command) }
-    commands.push(.Commit)
-    let _ = Actor.does(commands, nothing_to_say, nothing_to_say)?
+    for command in commands { let _ = Actor.begin(command, nothing_to_say, nothing_to_say)? }
+    let _ = found(.Commit)?
 }
 
 /// The key of the actor.
@@ -60,16 +62,21 @@ pub fn Actor.header(name: str) -> Option<str> needs { Actor } { Actor.running().
 pub fn Actor.id() -> str needs { Actor } { Actor.running().id.clone() }
 
 /// The time, in milliseconds since the Unix epoch. When it runs again it is another.
-pub fn Actor.now() -> u64 needs { Actor } fails { Stop } { kept_as<u64>(Actor.does([.Now], nothing_to_say, nothing_to_say)? ?? "null")? }
+pub fn Actor.now() -> u64 needs { Actor } fails { Stop } { kept_as<u64>(found(.Now)? ?? "null")? }
 
 /// Whether somebody cancelled this invocation, in this attempt or one before. An actor that calls others hears of it from them. Others ask, where
 /// it does no harm to stop: before the action that can't be undone.
-pub fn Actor.is_cancelled() -> bool needs { Actor } fails { Stop } { kept_as<bool>(Actor.does([.IsCancelled], nothing_to_say, nothing_to_say)? ?? "null")? }
+pub fn Actor.is_cancelled() -> bool needs { Actor } fails { Stop } { kept_as<bool>(found(.IsCancelled)? ?? "null")? }
 
 /// Calls the handler, and waits for its result. `called` is any name for the call that is unique in this invocation. When this one runs
 /// again and calls it by the same name, it gets the result of the same call.
 pub fn Handler.call_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Out needs { Actor } fails { Stop } {
-    kept_as<Out>(Actor.does([.Call { target: target_of(handler), input: std.json.encode(input), once: called.clone() }], nothing_to_say, { => json_variations<In>() })? ?? "null")?
+    handler.start_as(called, input)?.wait()?
+}
+
+/// Calls it, and waits only when the handler does: see `Pending.wait`.
+pub fn Handler.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Pending<Out> needs { Actor } fails { Stop } {
+    Pending<Out> { slot: Actor.begin(.Call { target: target_of(handler), input: std.json.encode(input), once: called.clone() }, nothing_to_say, { => json_variations<In>() })? }
 }
 
 /// Has the handler called when it is committed, or so long after that.
@@ -80,8 +87,22 @@ pub fn Handler.message<In: std.Json, Out>(handler: Handler<In, Out>, input: In, 
 /// Performs the action, by any name that is unique in this invocation. When this one runs again it is performed again: the `once` that it
 /// gets is the same, for the other side to know it by. Nothing remembers what came of it, so what was refused may work then.
 pub fn Action.run_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: Action<In, Out>, called: str, input: In) -> Out needs { Actor } fails { Stop } {
-    kept_as<Out>(Actor.does([.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: called.clone() }], { => json_examples<Out>() }, { => json_variations<In>() })? ?? "null")?
+    action.start_as(called, input)?.wait()?
 }
+
+/// Starts it. It has to be waited for: then all that were started are performed at the same time. When one of them has to be tried again the
+/// actor runs again as soon as the others are over, and performs all of them again.
+pub fn Action.start_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: Action<In, Out>, called: str, input: In) -> Pending<Out> needs { Actor } fails { Stop } {
+    Pending<Out> { slot: Actor.begin(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: called.clone() }, { => json_examples<Out>() }, { => json_variations<In>() })? }
+}
+
+/// The result to come of what an actor started: as a `Future`, for those without a journal.
+pub struct Pending<T> { priv slot: Slot }
+
+pub fn Pending.wait<T: std.Json>(move pending: Pending<T>) -> T needs { Actor } fails { Stop } { kept_as<T>(Actor.finish(pending.slot)? ?? "null")? }
+
+/// Does it, and gives back what comes of it.
+priv fn found(command: Command) -> Option<str> needs { Actor } fails { Stop } { Actor.finish(Actor.begin(command, nothing_to_say, nothing_to_say)?)? }
 
 priv fn nothing_to_say() -> Vec<str> { [] }
 

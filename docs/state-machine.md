@@ -23,7 +23,7 @@ The behavior is Rust's; the design leans on what Blood can prove:
   (`restate/core/error.blood`, `restate/recovery/fault.blood`).
 
 `sdk/conformance_tests.blood` checks that the stories of the SDK's tests are what the real VM does, in both directions.
-`sdk/acting_tests.blood` does that for actors: 1,000 random ones, with crashes, lost messages and cancellations.
+`sdk/acting_tests.blood` does that for actors: 1,000 random ones, with crashes, lost messages and cancellations, and 200 that do several things at the same time.
 
 ## What is where
 
