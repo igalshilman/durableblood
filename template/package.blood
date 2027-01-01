@@ -2,9 +2,9 @@ Package {
     name: "app"
     entry: "app.main"
     deps: [
-        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "9d6396814ff49299c5094e7d9b0892c00e88195b", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "b5379fa3feae95fa9a6d565a9c4ff7b5c5803951", path: "sdk" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         // SQL tables for actors: see AGENTS.md. It takes the line in workspace.blood as well, and then `blood pkg lock`.
-        // Dep { name: "sql", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "9d6396814ff49299c5094e7d9b0892c00e88195b", path: "sql" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        // Dep { name: "sql", source: .Git { url: "https://github.com/igalshilman/durableblood.git", rev: "b5379fa3feae95fa9a6d565a9c4ff7b5c5803951", path: "sql" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
