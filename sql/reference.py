@@ -149,7 +149,9 @@ class Script:
         both = one + [f"y.{c}" for c in others]
         if kind < 2: return f"SELECT x.*, {e(one)} AS e FROM {t} x WHERE {self.condition(one)} ORDER BY x.id{self.pick('', ' DESC')}{self.pick('', ' LIMIT 3', ' LIMIT 4 OFFSET 2')}"
         if kind == 2: return f"SELECT {e(one)} AS e, {e(one)} AS f, x.id FROM {t} x ORDER BY {e(one, 1)} {self.pick('', 'DESC', 'NULLS LAST', 'COLLATE NOCASE')}, x.id"
-        if kind == 3: return f"SELECT x.id AS i, y.id AS j, {e(both)} AS e FROM {t} x {self.pick('JOIN', 'LEFT JOIN')} {s} y ON {self.pick('x.id = y.id', 'x.a = y.a', 'x.b = y.a', self.condition(both))} ORDER BY i, j"
+        # SQLite 3.55 loses the rows of x that have no y when this is asked of an integer key. With the + it doesn't look for a range of keys.
+        on = self.condition(both).replace("y.id LIKE 'a%'", "+y.id LIKE 'a%'")
+        if kind == 3: return f"SELECT x.id AS i, y.id AS j, {e(both)} AS e FROM {t} x {self.pick('JOIN', 'LEFT JOIN')} {s} y ON {self.pick('x.id = y.id', 'x.a = y.a', 'x.b = y.a', on)} ORDER BY i, j"
         if kind == 4: return f"SELECT {self.pick('typeof(x.a)', 'x.b', e(one, 1))} AS g, count(*) AS n, count(x.a) AS m, {self.pick('sum(', 'total(', 'avg(', 'min(', 'max(', 'count(DISTINCT ', 'sum(DISTINCT ')}{e(one, 1)}) AS s FROM {t} x GROUP BY g{self.pick('', ' HAVING count(*) > 1')} ORDER BY g, n, m, s"
         if kind == 5: return f"SELECT x.id, x.a FROM {t} x WHERE {self.pick('EXISTS', 'NOT EXISTS')} (SELECT 1 FROM {s} y WHERE {self.pick('y.a = x.a', 'y.id = x.b', 'y.b = x.a AND y.id > 2', self.pick('y.id > x.id', self.condition(both)))}) ORDER BY x.id"
         if kind == 6: return f"SELECT x.id FROM {t} x WHERE x.a {self.pick('IN', 'NOT IN')} (SELECT y.{self.r.choice(others)} FROM {s} y) ORDER BY x.id"

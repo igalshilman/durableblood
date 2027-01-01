@@ -73,7 +73,8 @@ test "does what SQLite does" {
             if steps == before + script.steps.len() { images.push(std.json.encode(Image { seed: script.seed, bytes: file.image()? })) }
         }
         if std.sys.Fs.exists(IMAGES)? { std.sys.write_text(IMAGES, std.text.join(images, "\n"))? }
-        std.test.assert_eq("what differs", wrong, [])
+        for what in wrong { let _ = dbg("$what") }
+        assert wrong.is_empty()
         assert steps > 20 * missing && missing > 0
     }
 }
