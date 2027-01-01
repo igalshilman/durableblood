@@ -69,6 +69,8 @@ def other_number(draw, step):
     words = step.split(" ")
     if words[0] not in ("sleep", "prop", "take", "await", "done", "etake", "send"): return step
     at = draw.randrange(1, len(words))
+    # A payload is in hex, two digits for a byte, and half a byte is nothing that the two readers of these scripts agree on.
+    if words[at].startswith("s:") or (words[0] == "send" and at == 9): return step
     numbers = re.findall(r"\d+", words[at])
     if not numbers: return step
     old = draw.choice(numbers)
