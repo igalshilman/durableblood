@@ -87,10 +87,16 @@ template:
 
 # The real VM in a simulated Restate, through every order of events. It takes over 30 s, the default limit
 # of a test, on a slow machine. Blood remembers no test that has a layer with a state, so make does.
-slow: build .blood/simulated .blood/refused
+slow: build .blood/simulated .blood/refused .blood/repeated
 
 .blood/simulated: $(SIMULATED)
 	$(BLOOD) test restate/sim/ --timeout 120
+	@mkdir -p .blood && touch $@
+
+# More of the random actors, and threads that remember at the same time, watched for what two of them touch without a lock.
+.blood/repeated: $(wildcard sdk/*.blood restate/recovery/*.blood)
+	$(BLOOD) test sdk/acting_tests.blood -k 'and so is what happens to one' --trials 200 --timeout 120
+	$(BLOOD) test 'durable.four threads remember and recall at once, and each is told what was written' --tsan
 	@mkdir -p .blood && touch $@
 
 # What must not compile, and has to say why.

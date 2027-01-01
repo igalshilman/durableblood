@@ -13,14 +13,7 @@ shareable service Memory {
 /// Neither reads nor writes the file while it has the lock.
 layer Memory.OfProcess: Memory needs { Scratch, std.sys.Random } {
     let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered {})
-    fn recall(key: str) -> Option<str> {
-        let (value, place): (Option<str>, Option<Stretch>) = std.sync.Shared.with_mutex<Remembered, (Option<str>, Option<Stretch>)>(all, { mut all: Remembered => (all.recall(key), all.filed.find(key)) })
-        if value is .Some(_) { return value }
-        let .Some(there) = place else { return .None }
-        let .Some(value) = read_from(Scratch.read(there.at, there.len), key) else { return .None }
-        remember_in(all, key, value)
-        .Some(value)
-    }
+    fn recall(key: str) -> Option<str> { recall_in(all, key) }
     fn remember(key: str, value: str) { remember_in(all, key, value) }
     fn unique() -> str { std.sync.Shared.with_mutex<Remembered, str>(all, { mut all: Remembered =>
             if all.salt.is_empty() { all.salt = salt() }
@@ -34,9 +27,18 @@ layer Memory.OfProcess: Memory needs { Scratch, std.sys.Random } {
     }
 }
 
+fn recall_in(all: std.sync.Shared<Mutex<Remembered>>, key: str) -> Option<str> needs { Scratch } {
+    let (value, place): (Option<str>, Option<Stretch>) = std.sync.Shared.with_mutex<Remembered, (Option<str>, Option<Stretch>)>(all, { mut all: Remembered => (all.recall(key), all.filed.find(key)) })
+    if value is .Some(_) { return value }
+    let .Some(there) = place else { return .None }
+    let .Some(value) = read_from(Scratch.read(there.at, there.len), key) else { return .None }
+    remember_in(all, key, value)
+    .Some(value)
+}
+
 /// Makes place first: what is about to be forgotten goes to the file, twice as much as comes in. So all of it is there when its time comes.
-priv fn remember_in(all: std.sync.Shared<Mutex<Remembered>>, key: str, value: str) needs { Scratch } {
-    for (old, its) in std.sync.Shared.with_mutex<Remembered, Vec<(str, str)>>(all, { mut all: Remembered => all.leaving(2 * (key.len + value.len)) }) {
+fn remember_in(all: std.sync.Shared<Mutex<Remembered>>, key: str, value: str) needs { Scratch } {
+    for (old, its) in std.sync.Shared.with_mutex<Remembered, Vec<(str, str)>>(all, { mut all: Remembered => all.leaving(2 * (EACH + key.len + value.len)) }) {
         let bytes: Vec<u8> = written_as(old, its)
         let .Some(there) = std.sync.Shared.with_mutex<Remembered, Option<Stretch>>(all, { mut all: Remembered => all.filed.place(old, bytes.len()) }) else { continue }
         let is_written: bool = Scratch.write(there.at, bytes.view_of())
@@ -73,6 +75,9 @@ struct Remembered {
 /// In bytes.
 const MOST_REMEMBERED: u64 = 256 * 1_024 * 1_024
 
+/// What an entry takes beside its key and value, about: its place among the others, and where it is in the file.
+const EACH: u64 = 200
+
 fn Remembered.recall(mut all: Remembered, key: str) -> Option<str> {
     let new: Option<str> = try all.new.get(key)
     if new is .Some(_) { return new }
@@ -83,7 +88,7 @@ fn Remembered.recall(mut all: Remembered, key: str) -> Option<str> {
 
 fn Remembered.remember(mut all: Remembered, key: str, value: str) {
     if all.new.contains(key) { return }
-    all.size += key.len + value.len
+    all.size += EACH + key.len + value.len
     all.new.insert(key.clone(), value.clone())
     if all.size * 2 < all.most { return }
     all.old = std.mem.replace(mut all.new, std.Map.new())
@@ -99,7 +104,7 @@ fn Remembered.leaving(mut all: Remembered, bytes: u64) -> Vec<(str, str)> {
         let key: str = all.to_file.pop() ?? ""
         let value: Option<str> = try all.old.get(key)
         // Else somebody asked for it, and it stays.
-        if value is .Some(its) { size += key.len + its.len; found.push((key, its)) }
+        if value is .Some(its) { size += EACH + key.len + its.len; found.push((key, its)) }
     }
     found
 }
@@ -121,19 +126,22 @@ struct Filed {
 struct Stretch { priv turn: u64, priv at: u64, priv len: u64 }
 
 priv const MOST_LEN: u64 = 16 * 1_024 * 1_024
+/// So much of the file even a smaller one has, as memory has its place. So there are at most 2 million in 1 GiB.
+priv const LEAST_LEN: u64 = 512
 
 priv fn number_for(key: str) -> u64 { std.crypto.siphash13(0, 0, std.bytes.of_str(key).view_of()) }
 
 /// Where it may be written, unless it is there already.
 fn Filed.place(mut all: Filed, key: str, len: u64) -> Option<Stretch> {
-    if len > all.half || len >= MOST_LEN || all.new.contains(number_for(key)) { return .None }
-    if all.used + len > all.half {
+    let takes: u64 = std.num.max(len, LEAST_LEN)
+    if takes > all.half || len >= MOST_LEN || all.new.contains(number_for(key)) { return .None }
+    if all.used + takes > all.half {
         all.old = std.mem.replace(mut all.new, std.Map.new())
         all.turn += 1
         all.used = 0
     }
     let at: u64 = all.turn % 2 * all.half + all.used
-    all.used += len
+    all.used += takes
     .Some(Stretch { turn: all.turn, at, len })
 }
 

@@ -193,6 +193,13 @@ priv fn print_result(result: Option<Result<Option<str>, Failure>>, mut out: str)
     }
 }
 
+/// Whether it is a name that nobody else has, and the key has it.
+priv fn Entry.names_in(entry: Entry, key: str) -> bool {
+    if !(entry.command is .Unique) { return false }
+    let name: Option<str> = if entry.result is .Some(.Ok(.Some(json))) { try std.json.decode<str>(json) } else { .None }
+    name is .Some(it) && key.contains(it)
+}
+
 /// What nobody could do on Restate, or would only find out there.
 priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<str> {
     let call: Call = story.calls[at]
@@ -211,6 +218,7 @@ priv fn Story.mistake_in(story: Story, at: u64, i: u64, kind: Kind) -> Option<st
         .Get { service, key } | .Set { service, key, .. } | .Clear { service, key } | .Keys { service, prefix: key } => {
             if kind == .Service { return .Some("$me uses `$key`, and isn't of an object: only that keeps something") }
             if command is .Set { .. } && is_fixed(key) && story.state.contains("${me.object()} $key") { return .Some("$me writes `$key` again, which was to be written once") }
+            if command is .Set { .. } && is_fixed(key) && kind == .Actor && !call.entries[..i].any({ entry => entry.names_in(key) }) { return .Some("$me writes `$key`, which is to be written once, and has no name of `Actor.unique` in it: if this is lost and it runs again, the process believes what it wrote first") }
             if kind == .Shared && !(command is .Get { .. }) { return .Some("$me writes `$key`, and only an `Exclusive` handler or a `Workflow` may") }
         },
         .AwaitPromise { service, name } | .PeekPromise { service, name } | .CompletePromise { service, name, .. } => {

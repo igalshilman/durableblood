@@ -31,18 +31,21 @@ pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions
 }
 
 /// Only where there are actors: nothing else is kept.
-priv fn hold_as_told() needs { Handlers, Memory, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+fn hold_as_told() needs { Handlers, Memory, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let memory: u64 = size_of(CACHE_MEMORY, std.sys.Env.var(CACHE_MEMORY), MOST_REMEMBERED)?
     let disk: u64 = size_of(CACHE_DISK, std.sys.Env.var(CACHE_DISK), 1_024 * MEBIBYTE)?
     if !serves_actors() { return }
     // What is in /tmp may be in memory. What is in /var/tmp isn't.
-    let places: Vec<str> = if std.sys.Env.var("TMPDIR") is .Some(one) && one != "" { [one] } else { ["/var/tmp", "/tmp"] }
+    let places: Vec<str> = if std.sys.Env.var("TMPDIR") is .Some(one) && one != "" { [one, "/var/tmp", "/tmp"] } else { ["/var/tmp", "/tmp"] }
     if !Memory.hold(memory, disk, places) && disk > 0 { std.sys.Stdio.eprintln("no file in ${std.text.join(places, " or ")}: only memory has what SQL tables were read") }
 }
 
-priv const CACHE_MEMORY: str = "RESTATE_SQL_CACHE_MEMORY"
-priv const CACHE_DISK: str = "RESTATE_SQL_CACHE_DISK"
+const CACHE_MEMORY: str = "RESTATE_SQL_CACHE_MEMORY"
+const CACHE_DISK: str = "RESTATE_SQL_CACHE_DISK"
 const MEBIBYTE: u64 = 1_024 * 1_024
+
+/// 1 TiB. Of more the places in the file don't fit in a number with their lengths.
+priv const MOST_HELD: u64 = 1_024 * 1_024 * MEBIBYTE
 
 /// In bytes.
 fn size_of(name: str, set: Option<str>, other: u64) -> u64 fails { std.sys.IoError } {
@@ -51,10 +54,10 @@ fn size_of(name: str, set: Option<str>, other: u64) -> u64 fails { std.sys.IoErr
     for (unit, bytes) in [("KiB", 1_024u64), ("MiB", MEBIBYTE), ("GiB", 1_024 * MEBIBYTE), ("", 1)] {
         if !text.ends_with(unit) { continue }
         let number: Option<u64> = try std.num.parse_u64(text[..text.len - unit.len].trim())
-        if number is .Some(n) && n <= 0xFFFF_FFFF_FFFF / bytes { return n * bytes }
+        if number is .Some(n) && n <= MOST_HELD / bytes { return n * bytes }
         break
     }
-    fail std.sys.io(.Invalid, "$name: \"$text\" is no size such as 64MiB")
+    fail std.sys.io(.Invalid, "$name: \"$text\" is no size such as 64MiB, up to 1024GiB")
 }
 
 /// How many actions there may be at once, of those `asked` for, when there can be so many `threads`: handlers have one for each of

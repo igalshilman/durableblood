@@ -99,170 +99,11 @@ priv layer Actor.World: Actions {
 
 // --- As much of Restate as an actor needs
 
-/// A call, which is there once for each key.
-priv struct AskedOf { priv id: str = "", priv input: u64, priv is_cancelled: bool = false, priv result: Option<Result<str, Failure>> = .None }
-
-priv struct Keeper {
-    priv path: str = "/invoke/Actor/acts",
-    priv key: str = "key",
-    /// What was committed.
-    priv state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
-    priv sent: Vec<str> = [],
-    /// What it was asked for of that.
-    priv reads: Vec<str> = [],
-    priv asked: std.BTreeMap<str, AskedOf> = std.BTreeMap.new(),
-    priv is_cancelled: bool = false,
-    priv attempts: u32 = 0,
-    priv output: Option<Result<str, Failure>> = .None,
-    // Of the attempt:
-    priv visit: Visit,
-    priv is_down: bool = true,
-    /// What it is told next, with the id of the result that it is.
-    priv news: Vec<(u32, Vec<u8>)> = [],
-    /// The result it waits for. Until it has that it says nothing, but for a cancellation.
-    priv awaited: Option<u32> = .None,
-    /// The calls it waits for, by the id of the result.
-    priv waits: Vec<(u32, str)> = [],
-    /// How often it was asked to cancel a call.
-    priv cancels: u64 = 0,
-    /// What it did to the world: the names of the actions.
-    priv performed: Vec<str> = [],
-    /// Whether an action takes a while, and others are over before it.
-    priv takes_time: bool = false,
-    /// It may go on with something else than what it waits for.
-    priv takes_first: bool = false,
-}
-
 priv fn Keeper.new() -> Keeper {
-    let k = Keeper { visit: Visit.over() }
+    let k: Keeper = Keeper.of(ACTING.of("key"))
     k.state.insert(NOTE_KEPT.name.clone(), std.bytes.of_str("7"))
     k
 }
-
-priv fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    k.attempts += 1
-    k.is_down = false
-    k.news = []
-    k.waits = []
-    k.awaited = .None
-    k.visit = Visit.to(k.path, restate.recovery.CONTENT_TYPE)
-    assert k.visit.head.status == 200 && k.visit.head.content_type == restate.recovery.CONTENT_TYPE
-    let start = restate.pb.recovery.StartMessage {
-        id: std.bytes.of_str("inv"), debug_id: "inv", key: k.key.clone(), input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
-        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
-    }
-    k.tell(restate.recovery.frame(start), false)?
-}
-
-/// `is_lost`: it dies, and nothing it says to that arrives.
-priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    k.visit.hear(said.clone(), false)
-    while !k.takes_time && !k.visit.going_on.is_empty() { k.performed.push(k.visit.going_on[0].name.clone()); k.visit.perform(0) }
-    if is_lost { k.is_down = true; return }
-    let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
-    decoder.push(std.mem.take(mut k.visit.said).view_of())
-    let is_waiting: bool = k.awaited.is_some() && !k.takes_first
-    while decoder.next()? is .Some(raw) {
-        assert !is_waiting || raw.header.ty is .CancelInvocationAction
-        k.obey(raw)?
-    }
-}
-
-/// One of the actions that go on is over.
-priv fn Keeper.finish(mut k: Keeper, i: u64) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    k.performed.push(k.visit.going_on[i].name.clone())
-    k.visit.perform(i)
-    k.tell([], false)?
-}
-
-priv fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    let (id, next): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
-    if k.awaited == .Some(id) { k.awaited = .None }
-    k.tell(next, is_lost)?
-}
-
-priv fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.MessageType>) fails { restate.recovery.Fault } {
-    match raw.header.ty {
-        .GetStateAction => {
-            let get: restate.pb.recovery.GetStateActionMessage = restate.recovery.decode<restate.pb.recovery.GetStateActionMessage>(raw)?
-            k.awaited = .Some(get.result_id)
-            if !(get.r#scope is .SystemInvocation) { k.reads.push(std.text.from_utf8_lossy(get.key.view_of())) }
-            k.answer(get.result_id, if k.state.get_cloned("${if get.r#scope is .SystemInvocation { "its own " } else if get.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(get.key.view_of())}") is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
-        },
-        // Of its own, and outside of a commit.
-        .SetStateAction => {
-            let set: restate.pb.recovery.SetStateActionMessage = restate.recovery.decode<restate.pb.recovery.SetStateActionMessage>(raw)?
-            assert set.r#scope is .SystemInvocation
-            k.state.insert("its own ${std.text.from_utf8_lossy(set.key.view_of())}", (set.value ?? restate.pb.recovery.Value {}).content.view_of().to_vec())
-        },
-        // It runs again.
-        .Error => k.is_down = true,
-        .GetStateKeysAction => {
-            let keys: Vec<Vec<u8>> = k.state.keys_cloned().filter({ key => !key.starts_with("its own ") && !key.starts_with("apart ") }).map { key => std.bytes.of_str(key) }
-            let id: u32 = restate.recovery.decode<restate.pb.recovery.GetStateKeysActionMessage>(raw)?.result_id
-            k.awaited = .Some(id)
-            k.answer(id, .StateKeys(restate.pb.recovery.StateKeys { keys }))
-        },
-        .AtomicGroupAction => {
-            let group: restate.pb.recovery.AtomicGroupActionMessage = restate.recovery.decode<restate.pb.recovery.AtomicGroupActionMessage>(raw)?
-            for one in group.actions {
-                match one.action {
-                    .Some(.SetState(set)) => { let value: restate.pb.recovery.Value = set.value ?? restate.pb.recovery.Value {}; k.state.insert("${if set.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(set.key.view_of())}", value.content.view_of().to_vec()) },
-                    .Some(.ClearState(clear)) => { let _ = k.state.remove("${if clear.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(clear.key.view_of())}") },
-                    .Some(.Call(call)) => k.sent.push(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of())),
-                    _ => assert false,
-                }
-            }
-            k.awaited = .Some(group.result_id)
-            k.answer(group.result_id, .Void(restate.pb.recovery.Void {}))
-        },
-        .CallAction => {
-            let call: restate.pb.recovery.CallActionMessage = restate.recovery.decode<restate.pb.recovery.CallActionMessage>(raw)?
-            let key: str = call.idempotency_key ?? ""
-            assert key.starts_with("inv/")
-            let input: Option<u64> = try std.json.decode<u64>(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of()))
-            // One that Restate could have made: 33 digits, of which the last is enough here.
-            if !k.asked.contains(key) { k.asked.insert(key.clone(), AskedOf { id: "inv_1${"0".repeat(32)}${k.asked.len()}", input: input ?? 0 }) }
-            k.answer(call.invocation_id_result_id, .InvocationId((k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id))
-            k.awaited = .Some(call.result_id)
-            k.waits.push((call.result_id, key))
-        },
-        .CancelInvocationAction => {
-            let id: str = restate.recovery.decode<restate.pb.recovery.CancelInvocationActionMessage>(raw)?.invocation_id.clone()
-            let known: Vec<str> = k.asked.keys_cloned().filter { key => (k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id == id }
-            assert known.len() == 1
-            k.cancels += 1
-            k.asked.insert(known[0].clone(), AskedOf { is_cancelled: true, ..k.asked.get_cloned(known[0]) ?? AskedOf { input: 0 } })
-        },
-        .End => {
-            k.output = match restate.recovery.decode<restate.pb.recovery.EndMessage>(raw)?.output {
-                .Some(.Value(value)) => .Some(.Ok(std.text.from_utf8_lossy(value.content.view_of()))),
-                .Some(.Failure(why)) => .Some(.Err(Failure { code: why.code.to_u16(), message: why.message.clone() })),
-                .None => .None,
-            }
-        },
-        _ => assert false,
-    }
-}
-
-priv fn Keeper.answer(mut k: Keeper, result_id: u32, move value: restate.pb.recovery.ResultNotificationMessage_Result) {
-    k.news.push((result_id, restate.recovery.frame(restate.pb.recovery.ResultNotificationMessage { result_id, result: .Some(value) })))
-}
-
-priv fn Keeper.cancel(mut k: Keeper) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    k.is_cancelled = true
-    k.tell(restate.recovery.frame(restate.pb.recovery.SignalNotificationMessage { signal_id: .Cancel }), false)?
-}
-
-priv fn Keeper.has_cancelled(k: Keeper, key: str) -> bool { k.asked.get_cloned(key) is .Some(one) && one.is_cancelled }
-
-priv fn Keeper.fail_call(mut k: Keeper, why: Failure) {
-    let (id, _): (u32, str) = k.waits.try_remove(0) ?? (0, "")
-    k.answer(id, .Failure(restate.pb.recovery.Failure { code: why.code.to_u32(), message: why.message.clone() }))
-}
-
-/// The calls that were made, by what they are known as.
-priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key) ?? AskedOf { input: 0 }).input}" for key in k.asked.keys_cloned()] }
 
 /// Has random things happen until the invocation is over.
 priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
@@ -339,7 +180,7 @@ test "whatever happens to an actor on the real state machine is one of the stori
 }
 
 test "and so is what happens to one that goes on with what comes first" {
-    verify.property(.{ name: "one that takes the first is foretold", trials: 200 }) { mut t =>
+    verify.property(.{ name: "one that takes the first is foretold", trials: 50 }) { mut t =>
         let race: Deed = .Race(t.pick(4))
         let deeds: Vec<Deed> = if t.bool() { [some_deed(mut t), race] } else { [race, if t.bool() { .Read } else { .Ask(1) }] }
         let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
@@ -349,7 +190,7 @@ test "and so is what happens to one that goes on with what comes first" {
 }
 
 test "and so is what happens to one that does several things at the same time" {
-    verify.property(.{ name: "one that juggles is foretold", trials: 200 }) { mut t =>
+    verify.property(.{ name: "one that juggles is foretold", trials: 50 }) { mut t =>
         let juggle: Deed = .Juggle(t.pick(4))
         let deeds: Vec<Deed> = if t.bool() { [some_deed(mut t), juggle] } else { [juggle, some_deed(mut t)] }
         let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
@@ -401,26 +242,6 @@ test "what never changes is asked for once in a process, and not at all where it
     }
 }
 
-test "whatever a process remembers, an actor does the same" {
-    verify.property(.{ name: "memory changes nothing", trials: 150 }) { mut t =>
-        let all: Vec<Vec<Deed>> = [[if t.bool() { Deed.Turn(t.pick(3)) } else { .Look } for _ in 0..t.uint_span(1, 4)] for _ in 0..t.uint_span(1, 6)]
-        let (memory, nth): (u64, u64) = (t.uint_span(1, 200), t.pick(4))
-        let much: Vec<str> = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { outputs_of(all)? }
-        let little: Vec<str> = provide { std.sys.Clock.Test, Actor.World, std.sys.Random.Fixed, Scratch.Torn(600, nth), Runs, Actor.Handlers } {
-            let _ = Memory.hold(memory, t.uint_span(1, 800), [])
-            outputs_of(all)?
-        }
-        much == little
-    }
-}
-
-priv fn outputs_of(all: Vec<Vec<Deed>>) -> Vec<str> needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
-    let k: Keeper = Keeper.new()
-    let outputs: Vec<str> = []
-    for deeds in all { k.go_through(deeds)?; outputs.push("${k.output}") }
-    outputs
-}
-
 test "what may change is asked for once by an actor, and each time by a view" {
     for (name, times) in [("checks", 1u64), ("peeks", 2)] {
         let k: Keeper = Keeper { path: "/invoke/Tired/$name", ..Keeper.new() }
@@ -434,7 +255,7 @@ test "another key's page is another page" {
     provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
         k.go_through([.Turn(2)])?
         let last: Vec<u8> = k.state.get_cloned("last page") ?? []
-        let other = Keeper { key: "other", visit: Visit.over() }
+        let other: Keeper = Keeper.of(ACTING.of("other"))
         other.state.insert("last page", last)
         other.go_through([.Look])?
         assert other.output == .Some(.Ok("[\"page 99\"]"))
@@ -717,5 +538,24 @@ test "when Restate stops listening the attempt is over" {
         v.hear([], true)
         // It was shut down, 0x0001, and is asked for again.
         assert v.is_over && v.text().starts_with("\0\u{1}")
+    }
+}
+
+test "what two objects keep has two names in a process, whatever they are called" {
+    let name: fn(str, str, str) -> str = { service, key, kept => Attempt { target: Target { service: service.clone(), handler: "h" }, invocation: Invocation { key: key.clone() } }.remembered(kept) }
+    let names: Vec<str> = [name("S", "a", "t/b//=1"), name("S", "a/t", "b//=1"), name("S", "a/1 t", "b//=1"), name("T", "a", "t/b//=1")]
+    for i in 0..names.len() { assert !names[..i].any({ name => name == names[i] }) }
+}
+
+test "what isn't there yet is asked for again" {
+    let k: Keeper = Keeper.new()
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        k.state.insert("last page", std.bytes.of_str("\"later\""))
+        k.go_through([.Look])?
+        assert k.output == .Some(.Ok("[\"page 99\"]"))
+        // Somebody else writes it: another process.
+        k.state.insert("apart pages//=later", std.bytes.of_str("5"))
+        k.go_through([.Look])?
+        assert k.output == .Some(.Ok("[\"page 5\"]"))
     }
 }

@@ -63,6 +63,33 @@ layer Scratch.Nowhere: Scratch {
     fn give_up() -> bool { true }
 }
 
+priv struct Torn { priv bytes: Vec<u8> = [], priv reads: u64 = 0 }
+
+/// A file that holds `most` bytes. Of what it has it loses something now and then: every nth time, if there is an `nth`.
+pub layer Scratch.Torn(most: u64, nth: u64): Scratch {
+    let all: std.sync.Shared<Mutex<Torn>> = std.sync.Shared.new_mutex<Torn>(Torn {})
+    fn open(_places: Vec<str>) -> bool { true }
+    fn write(at: u64, bytes: [u8]) -> bool {
+        let its: Vec<u8> = bytes.to_vec()
+        std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn =>
+            if at + its.len() > most { return false }
+            while all.bytes.len() < at + its.len() { all.bytes.push(0) }
+            for i in 0..its.len() { all.bytes[at + i] = its[i] }
+            true
+        })
+    }
+    fn read(at: u64, len: u64) -> Vec<u8> {
+        std.sync.Shared.with_mutex<Torn, Vec<u8>>(all, { mut all: Torn =>
+            all.reads += 1
+            let end: u64 = std.num.min(at + len, all.bytes.len())
+            let found: Vec<u8> = if at < end { all.bytes[at..end].to_vec() } else { [] }
+            if nth > 0 && all.reads % nth == 0 && !found.is_empty() { if all.reads % 2 == 0 { found[found.len() / 2] ^= 1 } else { found.truncate(found.len() - 1) } }
+            found
+        })
+    }
+    fn give_up() -> bool { std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn => all.bytes = []; true }) }
+}
+
 priv fn number_of(file: std.sync.Shared<Mutex<Option<i32>>>) -> Option<i32> { std.sync.Shared.with_mutex<Option<i32>, Option<i32>>(file, { mut it: Option<i32> => it }) }
 
 priv const OWNER_ALONE: u32 = 0x180

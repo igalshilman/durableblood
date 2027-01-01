@@ -200,7 +200,8 @@ priv fn Acting.write(mut s: Acting, mut a: Attempt, at: u64) needs { Memory, res
     }
 }
 
-priv fn Attempt.remembered(a: Attempt, key: str) -> str { "${a.target.service}/${a.invocation.key}/$key" }
+/// Of another object it is another one, also if there is a slash in what that is called.
+fn Attempt.remembered(a: Attempt, key: str) -> str { "${a.target.service}/${a.invocation.key.len} ${a.invocation.key}/$key" }
 
 /// What a library keeps in parts is for nobody to look at. Restate keeps that apart, so it isn't among the names for `Cell.ids`.
 priv fn scope_of(key: str) -> restate.recovery.StateScope { if is_part(key) { .SystemObject } else { .UserObject } }

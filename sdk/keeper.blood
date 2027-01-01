@@ -1,0 +1,191 @@
+/// Restate, as far as an actor sees it: it has what the actor keeps, and tells it all that it waits for. The actor is on the real state
+/// machine, in a process of the test. Also for the tests of what keeps its things in an actor, such as SQL tables.
+namespace durable;
+
+/// A process, until the test is over with it. Whoever provides it once more has another one. Its file is `Scratch.Torn`.
+pub bundle Process = { std.sys.Clock.Test, std.sys.Random.Live, Runs }
+
+/// How much the process may remember, in memory and in its file, in bytes.
+pub fn remembers_at_most(memory: u64, disk: u64) needs { Memory } { let _ = Memory.hold(memory, disk, []) }
+
+/// An object that nothing was kept of yet, and whoever calls this handler of it.
+pub fn Keeper.of<In, Out>(handler: Handler<In, Out>) -> Keeper { Keeper { path: "/invoke/${handler.service}/${handler.name}", key: handler.key.clone(), visit: Visit.over() } }
+
+/// Calls it, and has it crash now and then. What it kept is there for the next call.
+pub fn Keeper.calls<In: std.Json, Out: std.Json>(mut k: Keeper, mut t: std.Tape, handler: Handler<In, Out>, input: In) -> Result<Out, Failure> needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault, std.json.Bad } {
+    k.path = "/invoke/${handler.service}/${handler.name}"
+    k.output = .None
+    k.is_down = true
+    let crashes: u64 = t.pick(3)
+    while k.output is .None {
+        if k.is_down { k.begin(std.json.encode(input))?; continue }
+        assert !k.news.is_empty()
+        let is_lost: bool = crashes > 0 && t.pick(6) == 0
+        if is_lost { crashes -= 1 }
+        k.tell_next(is_lost)?
+    }
+    match k.output {
+        .Some(.Ok(text)) => .Ok(std.json.decode<Out>(text)?),
+        .Some(.Err(why)) => .Err(why.clone()),
+        .None => .Err(Failure { code: 500, message: "" }),
+    }
+}
+
+/// A call, which is there once for each key.
+struct AskedOf { priv id: str = "", priv input: u64, priv is_cancelled: bool = false, priv result: Option<Result<str, Failure>> = .None }
+
+pub struct Keeper {
+    priv path: str = "",
+    key: str = "",
+    /// What was committed.
+    state: std.BTreeMap<str, Vec<u8>> = std.BTreeMap.new(),
+    sent: Vec<str> = [],
+    /// What it was asked for of that.
+    reads: Vec<str> = [],
+    asked: std.BTreeMap<str, AskedOf> = std.BTreeMap.new(),
+    is_cancelled: bool = false,
+    attempts: u32 = 0,
+    output: Option<Result<str, Failure>> = .None,
+    // Of the attempt:
+    visit: Visit,
+    is_down: bool = true,
+    /// What it is told next, with the id of the result that it is.
+    news: Vec<(u32, Vec<u8>)> = [],
+    /// The result it waits for. Until it has that it says nothing, but for a cancellation.
+    awaited: Option<u32> = .None,
+    /// The calls it waits for, by the id of the result.
+    waits: Vec<(u32, str)> = [],
+    /// How often it was asked to cancel a call.
+    cancels: u64 = 0,
+    /// What it did to the world: the names of the actions.
+    performed: Vec<str> = [],
+    /// Whether an action takes a while, and others are over before it.
+    takes_time: bool = false,
+    /// It may go on with something else than what it waits for.
+    takes_first: bool = false,
+}
+
+fn Keeper.begin(mut k: Keeper, input: str) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.attempts += 1
+    k.is_down = false
+    k.news = []
+    k.waits = []
+    k.awaited = .None
+    k.visit = Visit.to(k.path, restate.recovery.CONTENT_TYPE)
+    assert k.visit.head.status == 200 && k.visit.head.content_type == restate.recovery.CONTENT_TYPE
+    let start = restate.pb.recovery.StartMessage {
+        id: std.bytes.of_str("inv"), debug_id: "inv", key: k.key.clone(), input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(input) }),
+        attempt: k.attempts, next_result_id: 100 * k.attempts, cancelled: k.is_cancelled, is_user_object_scope_partial_state: true, is_system_object_scope_partial_state: true, is_system_invocation_scope_partial_state: true,
+    }
+    k.tell(restate.recovery.frame(start), false)?
+}
+
+/// `is_lost`: it dies, and nothing it says to that arrives.
+fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.visit.hear(said.clone(), false)
+    while !k.takes_time && !k.visit.going_on.is_empty() { k.performed.push(k.visit.going_on[0].name.clone()); k.visit.perform(0) }
+    if is_lost { k.is_down = true; return }
+    let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
+    decoder.push(std.mem.take(mut k.visit.said).view_of())
+    let is_waiting: bool = k.awaited.is_some() && !k.takes_first
+    while decoder.next()? is .Some(raw) {
+        assert !is_waiting || raw.header.ty is .CancelInvocationAction
+        k.obey(raw)?
+    }
+}
+
+/// One of the actions that go on is over.
+fn Keeper.finish(mut k: Keeper, i: u64) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.performed.push(k.visit.going_on[i].name.clone())
+    k.visit.perform(i)
+    k.tell([], false)?
+}
+
+fn Keeper.tell_next(mut k: Keeper, is_lost: bool) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    let (id, next): (u32, Vec<u8>) = k.news.try_remove(0) ?? (0, [])
+    if k.awaited == .Some(id) { k.awaited = .None }
+    k.tell(next, is_lost)?
+}
+
+fn Keeper.obey(mut k: Keeper, raw: restate.RawMessage<restate.recovery.MessageType>) fails { restate.recovery.Fault } {
+    match raw.header.ty {
+        .GetStateAction => {
+            let get: restate.pb.recovery.GetStateActionMessage = restate.recovery.decode<restate.pb.recovery.GetStateActionMessage>(raw)?
+            k.awaited = .Some(get.result_id)
+            if !(get.r#scope is .SystemInvocation) { k.reads.push(std.text.from_utf8_lossy(get.key.view_of())) }
+            k.answer(get.result_id, if k.state.get_cloned("${if get.r#scope is .SystemInvocation { "its own " } else if get.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(get.key.view_of())}") is .Some(content) { .Value(restate.pb.recovery.Value { content }) } else { .Void(restate.pb.recovery.Void {}) })
+        },
+        // Of its own, and outside of a commit.
+        .SetStateAction => {
+            let set: restate.pb.recovery.SetStateActionMessage = restate.recovery.decode<restate.pb.recovery.SetStateActionMessage>(raw)?
+            assert set.r#scope is .SystemInvocation
+            k.state.insert("its own ${std.text.from_utf8_lossy(set.key.view_of())}", (set.value ?? restate.pb.recovery.Value {}).content.view_of().to_vec())
+        },
+        // It runs again.
+        .Error => k.is_down = true,
+        .GetStateKeysAction => {
+            let keys: Vec<Vec<u8>> = k.state.keys_cloned().filter({ key => !key.starts_with("its own ") && !key.starts_with("apart ") }).map { key => std.bytes.of_str(key) }
+            let id: u32 = restate.recovery.decode<restate.pb.recovery.GetStateKeysActionMessage>(raw)?.result_id
+            k.awaited = .Some(id)
+            k.answer(id, .StateKeys(restate.pb.recovery.StateKeys { keys }))
+        },
+        .AtomicGroupAction => {
+            let group: restate.pb.recovery.AtomicGroupActionMessage = restate.recovery.decode<restate.pb.recovery.AtomicGroupActionMessage>(raw)?
+            for one in group.actions {
+                match one.action {
+                    .Some(.SetState(set)) => { let value: restate.pb.recovery.Value = set.value ?? restate.pb.recovery.Value {}; k.state.insert("${if set.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(set.key.view_of())}", value.content.view_of().to_vec()) },
+                    .Some(.ClearState(clear)) => { let _ = k.state.remove("${if clear.r#scope is .SystemObject { "apart " } else { "" }}${std.text.from_utf8_lossy(clear.key.view_of())}") },
+                    .Some(.Call(call)) => k.sent.push(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of())),
+                    _ => assert false,
+                }
+            }
+            k.awaited = .Some(group.result_id)
+            k.answer(group.result_id, .Void(restate.pb.recovery.Void {}))
+        },
+        .CallAction => {
+            let call: restate.pb.recovery.CallActionMessage = restate.recovery.decode<restate.pb.recovery.CallActionMessage>(raw)?
+            let key: str = call.idempotency_key ?? ""
+            assert key.starts_with("inv/")
+            let input: Option<u64> = try std.json.decode<u64>(std.text.from_utf8_lossy((call.parameter ?? restate.pb.recovery.Value {}).content.view_of()))
+            // One that Restate could have made: 33 digits, of which the last is enough here.
+            if !k.asked.contains(key) { k.asked.insert(key.clone(), AskedOf { id: "inv_1${"0".repeat(32)}${k.asked.len()}", input: input ?? 0 }) }
+            k.answer(call.invocation_id_result_id, .InvocationId((k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id))
+            k.awaited = .Some(call.result_id)
+            k.waits.push((call.result_id, key))
+        },
+        .CancelInvocationAction => {
+            let id: str = restate.recovery.decode<restate.pb.recovery.CancelInvocationActionMessage>(raw)?.invocation_id.clone()
+            let known: Vec<str> = k.asked.keys_cloned().filter { key => (k.asked.get_cloned(key) ?? AskedOf { input: 0 }).id == id }
+            assert known.len() == 1
+            k.cancels += 1
+            k.asked.insert(known[0].clone(), AskedOf { is_cancelled: true, ..k.asked.get_cloned(known[0]) ?? AskedOf { input: 0 } })
+        },
+        .End => {
+            k.output = match restate.recovery.decode<restate.pb.recovery.EndMessage>(raw)?.output {
+                .Some(.Value(value)) => .Some(.Ok(std.text.from_utf8_lossy(value.content.view_of()))),
+                .Some(.Failure(why)) => .Some(.Err(Failure { code: why.code.to_u16(), message: why.message.clone() })),
+                .None => .None,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+fn Keeper.answer(mut k: Keeper, result_id: u32, move value: restate.pb.recovery.ResultNotificationMessage_Result) {
+    k.news.push((result_id, restate.recovery.frame(restate.pb.recovery.ResultNotificationMessage { result_id, result: .Some(value) })))
+}
+
+fn Keeper.cancel(mut k: Keeper) needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
+    k.is_cancelled = true
+    k.tell(restate.recovery.frame(restate.pb.recovery.SignalNotificationMessage { signal_id: .Cancel }), false)?
+}
+
+fn Keeper.has_cancelled(k: Keeper, key: str) -> bool { k.asked.get_cloned(key) is .Some(one) && one.is_cancelled }
+
+fn Keeper.fail_call(mut k: Keeper, why: Failure) {
+    let (id, _): (u32, str) = k.waits.try_remove(0) ?? (0, "")
+    k.answer(id, .Failure(restate.pb.recovery.Failure { code: why.code.to_u32(), message: why.message.clone() }))
+}
+
+/// The calls that were made, by what they are known as.
+fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key) ?? AskedOf { input: 0 }).input}" for key in k.asked.keys_cloned()] }

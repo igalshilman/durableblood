@@ -1,0 +1,97 @@
+/// Many at once in what a process remembers, without a thread: the lock is free while the file is read or written, so whatever others
+/// do meanwhile, they do then. A file that is asked for something has them do it first, and every order is a list of numbers.
+namespace durable;
+
+/// What the others do, and what came of it.
+priv struct Crowd {
+    /// The keys they ask for, one after the other.
+    priv keys: Vec<u64> = [],
+    priv at: u64 = 0,
+    /// How many of them go before each read and write.
+    priv each: u64 = 0,
+    priv wrong: u64 = 0,
+    /// How often one was told while the file turned under it.
+    priv turned: u64 = 0,
+}
+
+/// Goes around a file. Who reads or writes waits until some of the others are done with all they do.
+layer Scratch.Crowded(all: std.sync.Shared<Mutex<Remembered>>, crowd: std.sync.Shared<Mutex<Crowd>>): Scratch needs { Scratch } {
+    fn open(places: Vec<str>) -> bool { Scratch.open(places) }
+    fn write(at: u64, bytes: [u8]) -> bool { others_go(all, crowd); Scratch.write(at, bytes) }
+    fn read(at: u64, len: u64) -> Vec<u8> { others_go(all, crowd); Scratch.read(at, len) }
+    fn give_up() -> bool { Scratch.give_up() }
+}
+
+priv fn others_go(all: std.sync.Shared<Mutex<Remembered>>, crowd: std.sync.Shared<Mutex<Crowd>>) needs { Scratch } {
+    let keys: Vec<u64> = std.sync.Shared.with_mutex<Crowd, Vec<u64>>(crowd, { mut crowd: Crowd =>
+        let next: Vec<u64> = [crowd.keys[i] for i in crowd.at..std.num.min(crowd.at + crowd.each, crowd.keys.len())]
+        crowd.at += next.len()
+        next
+    })
+    let turn: u64 = std.sync.Shared.with_mutex<Remembered, u64>(all, { mut all: Remembered => all.filed.turn })
+    let wrong: u64 = keys.filter({ key => !is_told_right(all, key) }).len()
+    let turned: bool = std.sync.Shared.with_mutex<Remembered, u64>(all, { mut all: Remembered => all.filed.turn }) != turn
+    std.sync.Shared.with_mutex<Crowd, ()>(crowd, { mut crowd: Crowd => crowd.wrong += wrong; if turned { crowd.turned += 1 } })
+}
+
+/// Asks, and remembers what it isn't told. Whether what it was told is right.
+priv fn is_told_right(all: std.sync.Shared<Mutex<Remembered>>, i: u64) -> bool needs { Scratch } {
+    if recall_in(all, "key $i") is .Some(value) { return value == some_value(i) }
+    remember_in(all, "key $i", some_value(i))
+    true
+}
+
+/// What is wrong with where things are said to be in the file, if anything.
+priv fn Filed.flaw(all: Filed) -> Option<str> {
+    if all.half == 0 { return if all.new.is_empty() && all.old.is_empty() { .None } else { .Some("a file that is gone has something") } }
+    let taken: Vec<(u64, u64)> = []
+    for is_new in [true, false] {
+        let turn: u64 = if is_new { all.turn } else { all.turn + 1 }
+        for packed in (if is_new { all.new.values() } else { all.old.values() }) {
+            let (at, len): (u64, u64) = (packed / MOST_LEN, packed % MOST_LEN)
+            let start: u64 = turn % 2 * all.half
+            if at < start || at + len > start + all.half { return .Some("$at+$len is in the other half") }
+            if is_new && at + len > start + all.used { return .Some("$at+$len is where nothing was written") }
+            taken.push((at, len))
+        }
+    }
+    taken.sort()
+    for i in 1..taken.len() { if taken[i - 1].0 + taken[i - 1].1 > taken[i].0 { return .Some("${taken[i - 1].0}+${taken[i - 1].1} and ${taken[i].0} are in one place") } }
+    .None
+}
+
+test "whatever others do meanwhile, what it tells is what was written, in its place, and no more than may be" {
+    let reach = verify.ReachTracker.new()
+    reach.expect(.Sometimes, "the file turns while one waits for it")
+    reach.expect(.Sometimes, "the file is given up")
+    let proof = verify.simulate_with("a crowd", .{ trials: 300 }, mut reach) { mut t, mut reach =>
+        let mine: Vec<u64> = [t.pick(30) for _ in 0..t.uint_span(1, 60)]
+        let (memory, disk): (u64, u64) = (t.uint_span(1, 6_000), t.uint_span(1_100, 20_000))
+        // It holds all that may be written, or now and then less: then it is given up. It loses something, or nothing.
+        let (holds, nth): (u64, u64) = (if t.pick(6) == 0 { disk / 2 } else { disk }, t.pick(4))
+        let all: std.sync.Shared<Mutex<Remembered>> = std.sync.Shared.new_mutex<Remembered>(Remembered { most: memory, filed: Filed { half: disk / 2 } })
+        let crowd: std.sync.Shared<Mutex<Crowd>> = std.sync.Shared.new_mutex<Crowd>(Crowd { keys: [t.pick(30) for _ in 0..400], each: t.pick(12) })
+        let flaw: Option<str> = .None
+        provide { Scratch.Torn(holds, nth), Scratch.Crowded(all, crowd) } {
+            for i in mine {
+                if flaw is .Some(_) { break }
+                if !is_told_right(all, i) { flaw = .Some("key $i is told wrong") }
+                let (its, bytes, limit): (Option<str>, u64, u64) = std.sync.Shared.with_mutex<Remembered, (Option<str>, u64, u64)>(all, { mut all: Remembered => (all.filed.flaw(), all.bytes(), all.most) })
+                if its is .Some(why) { flaw = .Some(why) }
+                if bytes > limit + 2 * (EACH + 60) { flaw = .Some("$bytes bytes are held, and $limit may be") }
+            }
+        }
+        let (wrong, turned): (u64, u64) = std.sync.Shared.with_mutex<Crowd, (u64, u64)>(crowd, { mut crowd: Crowd => (crowd.wrong, crowd.turned) })
+        let is_given_up: bool = std.sync.Shared.with_mutex<Remembered, bool>(all, { mut all: Remembered => all.filed.half == 0 })
+        std.sync.Shared.release_mutex(move all)
+        std.sync.Shared.release_mutex(move crowd)
+        let _ = reach.sometimes("the file turns while one waits for it", turned > 0)
+        let _ = reach.sometimes("the file is given up", is_given_up)
+        if wrong > 0 { flaw = .Some("one of the others is told wrong") }
+        // A file that holds all it may is never written beyond that.
+        if holds == disk && is_given_up { flaw = .Some("it was written beyond its end") }
+        if flaw is .Some(why) { verify.Check.fail("crowd", .Custom("memory"), why) } else { .Pass }
+    }
+    proof.assert_ok()
+    reach.assert_all()
+}

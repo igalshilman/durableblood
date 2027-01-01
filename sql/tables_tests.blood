@@ -366,6 +366,33 @@ test "whatever is done to the tables, and wherever it crashes, they are what the
     }
 }
 
+test "on the real state machine with hardly any memory the tables are the same, in a process that goes on and in new ones" {
+    verify.property(.{ name: "what a process remembers changes nothing", trials: 12 }) { mut t =>
+        let plan: Plan = some_plan(mut t)
+        let file: File = made(TALE.schema)?
+        let expected: Vec<Vec<Note>> = []
+        for i in 0..plan.steps.len() {
+            provide { Source.Of(std.Map.new()) } { change(mut file, 0, plan.steps[i].statements(i))? }
+            expected.push(rows<Note>(mut file, "SELECT id, words FROM lines ORDER BY words, id")?)
+        }
+        let (memory, disk, nth): (u64, u64, u64) = (t.uint_span(1, 60_000), t.uint_span(1, 200_000), t.pick(4))
+        let handler: durable.Handler<Plan, Vec<Note>> = Diary.tell_handler.of("ann")
+        let (warm, cold): (durable.Keeper, durable.Keeper) = (durable.Keeper.of(handler), durable.Keeper.of(handler))
+        let is_same: bool = true
+        provide { durable.Nobody.Acts, durable.Scratch.Torn(disk, nth), durable.Process, Diary.Handlers } {
+            durable.remembers_at_most(memory, disk)
+            for i in 0..plan.steps.len() { is_same = is_same && warm.calls(mut t, handler, plan.first(i + 1))? == .Ok(expected[i].clone()) }
+        }
+        for i in 0..plan.steps.len() {
+            provide { durable.Nobody.Acts, durable.Scratch.Torn(disk, nth), durable.Process, Diary.Handlers } { is_same = is_same && cold.calls(mut t, handler, plan.first(i + 1))? == .Ok(expected[i].clone()) }
+        }
+        if !is_same { t.show("plan", "$plan") }
+        is_same
+    }
+}
+
+priv fn Plan.first(plan: Plan, steps: u64) -> Plan { Plan { steps: plan.steps[..steps].to_vec(), ..plan.clone() } }
+
 priv fn Left.names(left: Left) -> Vec<str> { if left.file is .Some(file) { file.names() } else { [] } }
 
 test "a test fills the tables, and looks into them" {

@@ -19,7 +19,7 @@ on, and all at once if there are no more than 16.
 
 **Nothing but the head ever changes**, as every name has a part that is never used again. So a process remembers the rest, and never has to ask whether that is
 still right. Up to 256 MiB of it, for all actors, is in memory (`RESTATE_SQL_CACHE_MEMORY`). What nobody asked for in a while goes to a file,
-up to 1 GiB (`RESTATE_SQL_CACHE_DISK`, and `0` for none). It is in `TMPDIR`, or else in `/var/tmp`, and has no name there, so it is gone when the
+up to 1 GiB (`RESTATE_SQL_CACHE_DISK`, and `0` for none). It is in `TMPDIR`, or else in `/var/tmp` or `/tmp`, and has no name there, so it is gone when the
 process is. A disk that is full or broken is as good as none: whatever the file doesn't have comes from Restate. If it has the key's pages, opening it costs one read.
 
 **What nobody needs any more** is cleared one checkpoint later than it could be. A view that opened the tables reads on from what it opened. If
@@ -37,8 +37,13 @@ crashes in between, the next commit clears them before it writes its own.
 - `sql/tables_tests.blood` explores a handler that runs random statements with a crash at every point, and compares its tables with plain SQLite.
 - `sdk/e2e/run.py` does it on a real server, and kills the process in the middle of 300 commits.
 
-The model knows nothing of what a process remembers. That part is tested in `sdk/memory_tests.blood`, with a file that loses things,
-on the real state machine in `sdk/acting_tests.blood`, and by the run on the server, which has hardly any memory for a while.
+What a process remembers is right only if no name is ever written twice. The model refuses a `Cell.fixed` whose id has no name of
+`Actor.unique` in it. The model itself remembers nothing, so these look at the rest:
+
+- `sdk/memory_crowd_tests.blood` has others come in whenever one waits for the file, which loses things and may be full. Everybody is told what was
+  written, the places in the file don't overlap, and there is no more than there may be. It needs no threads: the lock is free just then.
+- `sql/tables_tests.blood` runs the random statements on the real state machine with hardly any memory, in a process that goes on and in new ones.
+- The run on the server has hardly any memory for a while, too.
 
 Left out of what the shared core does: large databases in an object store, and keeping a database open from one request to the next.
 

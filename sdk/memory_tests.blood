@@ -3,7 +3,7 @@ namespace durable;
 
 test "it holds so much, and forgets what nobody asked for in a while" {
     verify.property(.{ name: "memory has an end", trials: 200 }) { mut t =>
-        let all = Remembered { most: 400 }
+        let all = Remembered { most: 3_000 }
         let ever: std.Map<str, str> = std.Map.new()
         let is_right: bool = true
         for i in 0..t.uint_span(1, 60) {
@@ -15,14 +15,14 @@ test "it holds so much, and forgets what nobody asked for in a while" {
                 ever.insert(key.clone(), value.clone())
                 all.remember(key, value)
             }
-            is_right = is_right && all.bytes() <= 400 + 62
+            is_right = is_right && all.bytes() <= 3_000 + EACH + 62
         }
         is_right
     }
 }
 
 test "what is asked for again and again stays" {
-    let all = Remembered { most: 400 }
+    let all = Remembered { most: 3_000 }
     all.remember("mine", "here")
     for i in 0..100 {
         assert all.recall("mine") == .Some("here")
@@ -37,44 +37,18 @@ test "no two processes make the same name" {
     for i in 0..names.len() { assert !names[..i].any({ name => name == names[i] }) }
 }
 
-priv fn Remembered.bytes(all: Remembered) -> u64 {
-    let bytes: u64 = 0
+/// What it takes, about.
+fn Remembered.bytes(all: Remembered) -> u64 {
+    let bytes: u64 = EACH * (all.new.len() + all.old.len())
     for key in all.new.keys() { let value: Option<str> = try all.new.get(key); bytes += key.len + (value ?? "").len }
     for key in all.old.keys() { let value: Option<str> = try all.old.get(key); bytes += key.len + (value ?? "").len }
     bytes
 }
 
-priv struct Torn { priv bytes: Vec<u8> = [], priv reads: u64 = 0 }
-
-/// A file that holds `most` bytes. Of what it has it loses something now and then: every nth time, if there is an `nth`.
-layer Scratch.Torn(most: u64, nth: u64): Scratch {
-    let all: std.sync.Shared<Mutex<Torn>> = std.sync.Shared.new_mutex<Torn>(Torn {})
-    fn open(_places: Vec<str>) -> bool { true }
-    fn write(at: u64, bytes: [u8]) -> bool {
-        let its: Vec<u8> = bytes.to_vec()
-        std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn =>
-            if at + its.len() > most { return false }
-            while all.bytes.len() < at + its.len() { all.bytes.push(0) }
-            for i in 0..its.len() { all.bytes[at + i] = its[i] }
-            true
-        })
-    }
-    fn read(at: u64, len: u64) -> Vec<u8> {
-        std.sync.Shared.with_mutex<Torn, Vec<u8>>(all, { mut all: Torn =>
-            all.reads += 1
-            let end: u64 = std.num.min(at + len, all.bytes.len())
-            let found: Vec<u8> = if at < end { all.bytes[at..end].to_vec() } else { [] }
-            if nth > 0 && all.reads % nth == 0 && !found.is_empty() { if all.reads % 2 == 0 { found[found.len() / 2] ^= 1 } else { found.truncate(found.len() - 1) } }
-            found
-        })
-    }
-    fn give_up() -> bool { std.sync.Shared.with_mutex<Torn, bool>(all, { mut all: Torn => all.bytes = []; true }) }
-}
-
-priv fn some_value(i: u64) -> str { "$i ${std.text.repeat("ab", i % 23)}" }
+fn some_value(i: u64) -> str { "$i ${std.text.repeat("ab", i % 23)}" }
 
 /// Asks for each, and remembers what it isn't told. How often it was told, or `.None` if that was something else once.
-priv fn is_told(all: Vec<u64>) -> Option<u64> needs { Memory } {
+fn is_told(all: Vec<u64>) -> Option<u64> needs { Memory } {
     let told: u64 = 0
     for i in all {
         if Memory.recall("key $i") is .Some(value) { if value != some_value(i) { return .None }; told += 1 } else { Memory.remember("key $i", some_value(i)) }
@@ -82,30 +56,18 @@ priv fn is_told(all: Vec<u64>) -> Option<u64> needs { Memory } {
     .Some(told)
 }
 
-test "whatever becomes of the file, what it tells is what was written" {
-    verify.property(.{ name: "a file is a memory", trials: 300 }) { mut t =>
-        let all: Vec<u64> = [t.pick(40) for _ in 0..200]
-        let (memory, disk): (u64, u64) = (t.uint_span(1, 300), t.uint_span(1, 3_000))
-        let (holds, nth): (u64, u64) = ([500u64, 100_000][t.pick(2)], t.pick(5))
-        provide { std.sys.Random.Fixed, Scratch.Torn(holds, nth), Memory.OfProcess } {
-            let _ = Memory.hold(memory, disk, [])
-            is_told(all) is .Some(_)
-        }
-    }
-}
-
 test "what memory has no place for is in the file" {
     let all: Vec<u64> = [i * 7 % 40 for i in 0u64..400]
-    let with_file: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Torn(100_000, 0), Memory.OfProcess } { let _ = Memory.hold(300, 100_000, []); is_told(all) }
-    let without: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Nowhere, Memory.OfProcess } { let _ = Memory.hold(300, 100_000, []); is_told(all) }
+    let with_file: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Torn(100_000, 0), Memory.OfProcess } { let _ = Memory.hold(3_000, 100_000, []); is_told(all) }
+    let without: Option<u64> = provide { std.sys.Random.Fixed, Scratch.Nowhere, Memory.OfProcess } { let _ = Memory.hold(3_000, 100_000, []); is_told(all) }
     // Each of the 40 is missing once.
     assert with_file == .Some(360)
     assert (without ?? 400) < 200
 }
 
 test "the file is never larger than it may be, and has what came last" {
-    provide { std.sys.Random.Fixed, Scratch.Torn(2_000, 0), Memory.OfProcess } {
-        let _ = Memory.hold(100, 2_000, [])
+    provide { std.sys.Random.Fixed, Scratch.Torn(20_000, 0), Memory.OfProcess } {
+        let _ = Memory.hold(1_000, 20_000, [])
         for i in 0u64..200 { Memory.remember("key $i", some_value(i)) }
         // At least a half of it.
         for i in 0u64..20 { assert Memory.recall("key ${199 - i}") is .Some(_) }
@@ -123,28 +85,85 @@ test "a file that can't be written is given up" {
     }
 }
 
-test "the file on the disk has no name, and what was written is there" {
-    provide { std.sys.Random.Live, std.sys.SystemFs, Scratch.OnDisk } {
-        let before: u64 = std.sys.Fs.list("/tmp")?.filter({ one => one.name.starts_with("restate-cache-") }).len()
-        assert !Scratch.open(["/nowhere/at/all"])
-        assert !Scratch.write(0, std.bytes.of_str("abc").view_of())
-        assert Scratch.open(["/nowhere/at/all", "/tmp"])
-        assert std.sys.Fs.list("/tmp")?.filter({ one => one.name.starts_with("restate-cache-") }).len() <= before
-        assert Scratch.write(5, std.bytes.of_str("abc").view_of())
-        assert Scratch.read(5, 3) == std.bytes.of_str("abc") && Scratch.read(6, 100) == std.bytes.of_str("bc")
+test "the file on the disk has no name, and what was written is there, until the disk is full" {
+    provide { std.sys.Random.Fixed, std.sim.SimDisk, std.sys.SimFs, Scratch.OnDisk } {
+        std.sys.Fs.make_dir_all("/var/tmp")?
+        assert !Scratch.open(["/nowhere/at/all"]) && !Scratch.write(0, [1, 2, 3])
+        assert Scratch.open(["/nowhere/at/all", "/var/tmp"])
+        assert std.sys.Fs.list("/var/tmp")?.is_empty()
+        assert Scratch.write(5, [1, 2, 3])
+        assert Scratch.read(5, 3) == [1, 2, 3] && Scratch.read(6, 100) == [2, 3]
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 20 })
+        assert !Scratch.write(8, [7; 100])
         assert Scratch.give_up()
         assert Scratch.read(5, 3).is_empty()
     }
 }
 
+/// Says what it is told to hold. It has a file, or not.
+priv layer Memory.Noted(has_file: bool): Memory needs { std.sys.Stdio } {
+    fn recall(_key: str) -> Option<str> { .None }
+    fn remember(_key: str, _value: str) {}
+    fn unique() -> str { "" }
+    fn hold(memory: u64, disk: u64, places: Vec<str>) -> bool { std.sys.Stdio.eprintln("${memory / MEBIBYTE} and ${disk / MEBIBYTE} MiB, in ${std.text.join(places, ", ")}"); has_file }
+}
+
+test "a service holds as much as its settings say, if it has actors" {
+    let cases: Vec<(Vec<(str, str)>, bool, str)> = [
+        ([], true, "256 and 1024 MiB, in /var/tmp, /tmp\n"),
+        ([(CACHE_MEMORY, "64MiB"), (CACHE_DISK, "2GiB"), ("TMPDIR", "/mine")], true, "64 and 2048 MiB, in /mine, /var/tmp, /tmp\n"),
+        ([], false, "256 and 1024 MiB, in /var/tmp, /tmp\nno file in /var/tmp or /tmp: only memory has what SQL tables were read\n"),
+        ([(CACHE_DISK, "0")], false, "256 and 0 MiB, in /var/tmp, /tmp\n"),
+    ]
+    for (settings, has_file, said) in cases {
+        provide { News.Never, Journal.Replayed, Tired.Handlers, std.sys.Env.Test, std.sys.Stdio.Capture, Memory.Noted(has_file) } {
+            for (name, value) in settings { std.sys.Env.Test.set(name, value) }
+            hold_as_told()?
+            std.test.assert_eq("what it says", std.sys.Stdio.Capture.stderr_text()?, said)
+        }
+    }
+    provide { Nobody.Serves, std.sys.Env.Test, std.sys.Stdio.Capture, Memory.Noted(true) } {
+        hold_as_told()?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
 test "sizes are as people write them" {
     let read: fn(str) -> Option<u64> = { text => try size_of("X", .Some(text.clone()), 5) }
-    assert [read(text) for text in ["", "0", "4096", "1KiB", "64 MiB", "2GiB"]] == [.Some(5), .Some(0), .Some(4_096), .Some(1_024), .Some(64 * MEBIBYTE), .Some(2_048 * MEBIBYTE)]
-    for wrong in ["much", "-1", "1KB", "1.5GiB", "99999999999999GiB", "MiB"] { assert read(wrong) is .None }
+    assert [read(text) for text in ["", "0", "4096", "1KiB", "64 MiB", "1024GiB"]] == [.Some(5), .Some(0), .Some(4_096), .Some(1_024), .Some(64 * MEBIBYTE), .Some(1_024 * 1_024 * MEBIBYTE)]
+    for wrong in ["much", "-1", "1KB", "1.5GiB", "1025GiB", "99999999999999GiB", "MiB"] { assert read(wrong) is .None }
 }
 
 test "what is read is for the key that it was written for" {
     let bytes: Vec<u8> = written_as("mine", "one two")
     assert read_from(bytes, "mine") == .Some("one two")
     for other in ["mint", "min", "mine one", ""] { assert read_from(bytes, other) is .None }
+}
+
+test "what is asked for now and then comes back from the file, however often that turns" {
+    provide { std.sys.Random.Fixed, Scratch.Torn(100_000, 0), Memory.OfProcess } {
+        let _ = Memory.hold(1_000, 20_000, [])
+        Memory.remember("mine", "here")
+        for round in 0u64..120 {
+            // Enough that memory forgets it.
+            for i in 0u64..5 { Memory.remember("key ${round * 5 + i}", some_value(i)) }
+            assert Memory.recall("mine") == .Some("here")
+        }
+    }
+}
+
+/// To be run with `--tsan` too, which sees two that touch the same without the lock: see `make slow`.
+test "four threads remember and recall at once, and each is told what was written" {
+    provide { std.tasks.PoolTasks, std.sys.Random.Fixed, Scratch.Torn(30_000, 0), Memory.OfProcess } {
+        let _ = Memory.hold(4_000, 30_000, [])
+        let wrong: Vec<u64> = std.tasks.run_workers<u64>(4, { worker =>
+            let wrong: u64 = 0
+            for i in 0u64..20_000 {
+                let key: u64 = i * (worker + 3) % 50
+                if Memory.recall("key $key") is .Some(value) { if value != some_value(key) { wrong += 1 } } else { Memory.remember("key $key", some_value(key)) }
+            }
+            wrong
+        })
+        assert wrong == [0, 0, 0, 0]
+    }
 }
