@@ -134,6 +134,7 @@ pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
     fn finish(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.finish(slot); put_back(all, a); came? }
     fn misread(slot: Option<Slot>, why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(slot, why) }) }
     fn cant_read(why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(.None, why) }) }
+    fn is_view() -> bool { std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.kind == .View }) }
     fn is_awakeable(id: str) -> bool { if std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.side is .Story }) { id.starts_with("awakeable ") } else { is_awakeable_id(id) } }
     fn invocation() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }
     fn running() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }

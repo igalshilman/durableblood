@@ -309,7 +309,9 @@ pub const STOCK: sql.Tables = sql.Tables { actor: "Warehouse", name: "stock", sc
 - **To change the tables, add a statement at the end of `schema`.** It runs once on each database. Never edit one that may have run.
 - SQL that is wrong, or breaks a constraint, fails the handler for good. In SQL, `datetime('now')` is when the database was opened, and `random()` is refused.
 - SQLite reads the pages that a statement needs, when it needs them, so an index helps here as it does anywhere. A process remembers what it read. A commit writes what changed.
-- A key can have 1 GiB. Open the tables once in a handler: if two of them write, the second fails.
+- Open the tables once in a handler: if it opens them twice and writes by both, the second commit fails. A commit that failed did nothing, and `stock` goes on from what was committed before.
+- A key can have 1 GiB. But what one commit changes is in memory until it is written, several times over, so change a lot in several commits, and leave `VACUUM` to small tables.
+- A view runs what is new in `schema` each time, until a handler commits.
 
 ### Testing actors
 

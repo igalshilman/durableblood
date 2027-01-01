@@ -38,12 +38,17 @@ pub fn run(text: str, move values: Vec<Value> = []) -> Statement { Statement { t
 
 /// The database as it was committed last. What is new in the schema is in it, and is kept with the next commit.
 pub fn Tables.open(tables: Tables) -> Db needs { durable.Actor } fails { durable.Stop } {
+    let now_ms: u64 = durable.Actor.now()?
+    Db { tables: tables.clone(), file: tables.file(now_ms)?, now_ms, limits: Limits {} }
+}
+
+priv fn Tables.file(tables: Tables, now_ms: u64) -> File needs { durable.Actor } fails { durable.Stop } {
     let head: Head = head_of(tables).get()? ?? Head {}
     provide { Source.Restate(tables) } {
-        let db = Db { tables: tables.clone(), file: File.open(head)?, now_ms: durable.Actor.now()?, limits: Limits {} }
-        if head.pages <= FEW_PAGES { db.file.have([i for i in 0..head.pages])? }
-        add_schema(mut db.file, db.now_ms, tables.schema)?
-        db
+        let file: File = File.open(head)?
+        if head.pages <= FEW_PAGES { file.have([i for i in 0..head.pages])? }
+        add_schema(mut file, now_ms, tables.schema)?
+        file
     }
 }
 
@@ -52,10 +57,16 @@ layer Source.Restate(tables: Tables): Source needs { durable.Actor } {
         let asked: Vec<durable.Pending<Option<str>>> = []
         for name in names { asked.push(part_of(tables, name).start()?) }
         let got: Vec<str> = []
-        // Restate has the view run again.
-        for one in move asked { got.push(one.wait()? ?? fail durable.Actor.cant_read("the tables `${tables.name}` changed much while they were read")) }
+        for one in move asked { got.push(one.wait()? ?? fail tables.are_gone()) }
         got
     }
+}
+
+/// What was opened isn't kept any more.
+priv fn Tables.are_gone(tables: Tables) -> durable.Stop needs { durable.Actor } {
+    let why: str = "the tables `${tables.name}` changed much while they were read"
+    // Restate has a view run again, and then it finds other tables. A handler that wrote them itself does that again each time.
+    if durable.Actor.is_view() { durable.Actor.cant_read(why) } else { failed("$why: the handler opened them twice, so open them again once the other one wrote") }
 }
 
 /// The rows, each as a `T`: a struct that derives `std.Json` and has a field for each column of the result.
@@ -63,14 +74,21 @@ pub fn Db.query<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> 
     provide { Source.Restate(db.tables) } { read<T>(mut db.file, db.now_ms, text, values)? }
 }
 
-/// The first row, if there is one.
+/// The first row, if there is one. All of them are read for it, so if there may be many say `LIMIT 1`.
 pub fn Db.first<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> Option<T> needs { durable.Actor } fails { durable.Stop } {
     for row in move db.query<T>(text, values)? { return .Some(row) }
     .None
 }
 
 /// Runs the statements and commits what they did, with what is in `also`: all of it, or nothing. After it that is there whatever happens.
+/// If it fails nothing of it is, and `db` is what was committed last.
 pub fn Db.commit(mut db: Db, statements: Vec<Statement>, move also: Vec<durable.Write> = []) needs { durable.Actor } fails { durable.Stop } {
+    let done = try db.try_commit(statements, move also)
+    if done is .Err(.Failed(_)) { db.file = db.tables.file(db.now_ms)? }
+    done?
+}
+
+priv fn Db.try_commit(mut db: Db, statements: Vec<Statement>, move also: Vec<durable.Write>) needs { durable.Actor } fails { durable.Stop } {
     let tried = try db.next(statements)
     let writes: Vec<durable.Write> = match move tried { .Ok(writes) => writes, .Err(why) => { durable.Write.leave(move also); fail why } }
     for write in move also { writes.push(move write) }
@@ -87,46 +105,64 @@ priv fn Db.next(mut db: Db, statements: Vec<Statement>) -> Vec<durable.Write> ne
         if newest.version != was.version { fail failed("the tables `${db.tables.name}` were opened twice, and changed by the other one") }
 
         let stamp: str = durable.Actor.unique()?
-        let .Some(commit) = db.file.commit(stamp, std.text.join([one.text.clone() for one in statements], "; "), db.limits)? else { return [] }
-        let gone: Vec<str> = commit.gone.clone()
-        // Somebody wrote ahead, and then crashed.
-        for list in newest.ahead { gone.push(list.clone()); for name in Source.read([list.clone()])?[0].split("\n") { gone.push(name.clone()) } }
-
-        let parts: Vec<Vec<(str, str)>> = in_parts(commit.new, db.limits.at_once)
+        let .Some(commit) = db.file.commit(stamp, in_short(statements), db.limits)? else { return [] }
+        // Somebody wrote ahead, and then crashed. That may have been much, and is cleared before there is more.
         let ahead: Vec<str> = newest.ahead.clone()
-        for part in parts[..parts.len() - 1] {
-            let list: str = "ahead $stamp ${ahead.len()}"
-            ahead.push(list.clone())
-            gone.push(list.clone())
-            let writes: Vec<durable.Write> = db.tables.writes(part, [])
-            writes.push(part_of(db.tables, list).set(std.text.join([name.clone() for (name, _) in part], "\n")))
-            writes.push(head_of(db.tables).set(Head { ahead: ahead.clone(), ..was.clone() }))
-            durable.Actor.commit(move writes)?
+        while ahead.try_remove(0) is .Some(list) {
+            let edits: Vec<Edit> = [Edit.Clear(name.clone()) for name in Source.read([list.clone()])?[0].split("\n")]
+            edits.push(.Clear(list))
+            durable.Actor.commit(db.tables.writes(edits, Head { ahead: ahead.clone(), ..was.clone() }))?
         }
-        let writes: Vec<durable.Write> = db.tables.writes(parts[parts.len() - 1], gone)
-        writes.push(head_of(db.tables).set(db.file.head))
-        writes
+
+        let edits: Vec<Edit> = [Edit.Set(name.clone(), value.clone()) for (name, value) in commit.new]
+        // The version that is there doesn't need these either, so some may go before the rest.
+        for name in commit.gone { edits.push(.Clear(name.clone())) }
+        let parts: Vec<Vec<Edit>> = in_parts(edits, db.limits.at_once)
+        for part in parts[..parts.len() - 1] {
+            ahead.push("ahead $stamp ${ahead.len()}")
+            let names: Vec<str> = [name.clone() for one in part if one is .Set(name, _)]
+            let edits: Vec<Edit> = part.clone()
+            edits.push(.Set(ahead[ahead.len() - 1].clone(), std.text.join(names, "\n")))
+            durable.Actor.commit(db.tables.writes(edits, Head { ahead: ahead.clone(), ..was.clone() }))?
+        }
+        let edits: Vec<Edit> = parts[parts.len() - 1].clone()
+        for list in ahead { edits.push(.Clear(list.clone())) }
+        db.tables.writes(edits, db.file.head)
     }
 }
 
+/// What happens to one of the names.
+priv enum Edit {
+    Set(str, str)
+    Clear(str)
+}
+
 /// None of them larger than that, if nothing in it is.
-fn in_parts(all: Vec<(str, str)>, most: u64) -> Vec<Vec<(str, str)>> {
-    let parts: Vec<Vec<(str, str)>> = [[]]
+priv fn in_parts(all: Vec<Edit>, most: u64) -> Vec<Vec<Edit>> {
+    let parts: Vec<Vec<Edit>> = [[]]
     let bytes: u64 = 0
-    for (name, value) in all {
-        bytes += name.len + value.len
-        if bytes > most && !parts[parts.len() - 1].is_empty() { parts.push([]); bytes = name.len + value.len }
-        parts[parts.len() - 1].push((name.clone(), value.clone()))
+    for one in all {
+        let its: u64 = match one { .Set(name, value) => name.len + value.len, .Clear(name) => name.len }
+        if bytes + its > most && bytes > 0 { parts.push([]); bytes = 0 }
+        bytes += its
+        parts[parts.len() - 1].push(one.clone())
     }
     parts
 }
 
-priv fn Tables.writes(tables: Tables, new: Vec<(str, str)>, gone: Vec<str>) -> Vec<durable.Write> {
-    let writes: Vec<durable.Write> = []
-    for (name, value) in new { writes.push(part_of(tables, name).set(value)) }
-    for name in gone { writes.push(part_of(tables, name).clear()) }
+priv fn Tables.writes(tables: Tables, edits: Vec<Edit>, head: Head) -> Vec<durable.Write> {
+    let writes: Vec<durable.Write> = [head_of(tables).set(head)]
+    for one in edits { writes.push(match one { .Set(name, value) => part_of(tables, name).set(value), .Clear(name) => part_of(tables, name).clear() }) }
     writes
 }
+
+/// For people who look into what Restate has: the head is read each time.
+priv fn in_short(statements: Vec<Statement>) -> str {
+    let text: str = ""
+    for one in statements { if text.len < SHORT { text = if text == "" { one.text.clone() } else { "$text; ${one.text}" } } }
+    if text.len <= SHORT { text } else { "${text[..std.text.floor_char_boundary(text, SHORT)]}.." }
+}
+priv const SHORT: u64 = 200
 
 priv fn head_of(tables: Tables) -> durable.Cell<Head> { durable.Cell<Head> { actor: tables.actor.clone(), name: tables.name.clone() }.part("") }
 priv fn part_of(tables: Tables, name: str) -> durable.Cell<str> { durable.Cell<str> { actor: tables.actor.clone(), name: tables.name.clone() }.fixed(name) }

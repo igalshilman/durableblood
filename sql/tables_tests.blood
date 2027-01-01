@@ -77,7 +77,7 @@ priv fn Diary.write_twice(words: str) -> bool needs { durable.Actor } fails { du
     tried is .Ok(_)
 }
 
-bundle Diary.Handlers = { durable.Nobody.Serves, Diary.write.Serves, Diary.read.Serves, Diary.rated.Serves, Diary.write_both.Serves, Diary.write_much.Serves, Diary.write_twice.Serves, Diary.tell.Serves, Diary.open_twice.Serves }
+bundle Diary.Handlers = { durable.Nobody.Serves, Diary.write.Serves, Diary.read.Serves, Diary.rated.Serves, Diary.write_both.Serves, Diary.write_much.Serves, Diary.write_twice.Serves, Diary.tell.Serves, Diary.go_on.Serves, Diary.read_behind.Serves, Diary.open_twice.Serves }
 
 test "what an actor wrote into its tables is there after a crash, once" {
     provide { durable.Anything, Diary.Handlers } {
@@ -100,7 +100,7 @@ priv fn kept<Out>(end: durable.Ending<Out>) -> Vec<str> {
 
 test "a large commit is there as a whole or not at all, and leaves nothing behind" {
     provide { durable.Anything, Diary.Handlers } {
-        let stories = durable.explore(Diary.write_much_handler.of("ann"), 7, durable.Start { failures: 0 })
+        let stories = durable.explore(Diary.write_much_handler.of("ann"), 7, durable.Start { failures: 0, crashes: 2 })
         stories.expect_sometimes("it is written in parts, and crashes after one") { end => end.story().split("crashes")[0].contains("\"ahead\":[\"ahead") && end.story().contains("crashes") }
         stories.expect_always("all of it") { end => end.outcome == .Returned(6) && end.state(DONE.of("ann")) == .Some(true) }
         stories.expect_at_any_moment("nothing or all") { end =>
@@ -178,6 +178,7 @@ test "what can't be done is refused, and says why" {
         ([run("BEGIN"), adds("a")], "one transaction"),
         ([run("INSERT INTO notes (id, words) VALUES (?, 'a')", [value(18_446_744_073_709_551_615u64)])], "larger"),
         ([run("INSERT INTO notes (id, words) VALUES (random(), 'a')")], "random"),
+        ([adds("a"), run("PRAGMA user_version = 0")], "user_version"),
     ]
     let missed: Vec<str> = []
     for (wrong, why) in refused {
@@ -384,4 +385,56 @@ test "a view whose pages are gone doesn't go on" {
         let stories = durable.explore(Diary.read_handler.of("ann"), durable.Nothing {}, durable.Start { state, failures: 0 })
         stories.expect_sometimes("it says why") { end => end.outcome is .Wrong(why) && why.contains("changed much") }
     }
+}
+
+priv const LARGE: durable.Cell<str> = durable.Cell { actor: "Diary", name: "large" }
+
+/// Goes on after commits that fail: the cell is too large, or the other one wrote.
+@derive(durable.ActorHandler)
+priv fn Diary.go_on() -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = NOTES.open()?
+    if !notes_of(mut db)?.is_empty() { return notes_of(mut db)? }
+    let too_large = try db.commit([adds("lost")], [LARGE.set(std.text.repeat("x", 17_000_000))])
+    let seen: Vec<str> = notes_of(mut db)?
+    let other: Db = NOTES.open()?
+    other.commit([adds("the other's")])?
+    let too_late = try db.commit([adds("lost")])
+    if too_large is .Ok(_) || too_late is .Ok(_) || !seen.is_empty() { return ["$seen"] }
+    db.commit([adds("after")])?
+    notes_of(mut db)?
+}
+
+test "after a commit that fails the tables are what was committed last" {
+    provide { durable.Anything, Diary.Handlers } {
+        let stories = durable.explore(Diary.go_on_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0, crashes: 0 })
+        stories.expect_always("nothing of it is seen, and it goes on") { end => end.outcome == .Returned(["the other's", "after"]) }
+    }
+}
+
+/// Reads what it opened after it wrote so much that this isn't kept.
+@derive(durable.ActorHandler)
+priv fn Diary.read_behind() -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let db = Db { limits: Limits { pages: 1 }, ..TALE.open()? }
+    db.commit([run("INSERT INTO lines (words) VALUES (?)", [value(noise(i, 6_000))]) for i in 0u64..6])?
+    let behind: Db = TALE.open()?
+    for i in 0..2 { db.commit([run("UPDATE lines SET words = words || '$i'")])? }
+    behind.query<Note>("SELECT id, words FROM lines")?.len()
+}
+
+test "a handler that reads what it no longer keeps fails, and isn't run again forever" {
+    provide { durable.Anything, Diary.Handlers } {
+        let stories = durable.explore(Diary.read_behind_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0, crashes: 0 })
+        stories.expect_always("it says what to do") { end => end.outcome is .Failed(why) && why.message.contains("open them again") }
+    }
+}
+
+test "the head stays small, whatever the statements were" {
+    let text: str = in_short([adds("x") for _ in 0u64..1_000])
+    assert text.len <= SHORT + 2 && text.starts_with("INSERT INTO notes (words) VALUES (?); INSERT")
+    assert in_short([run(std.text.repeat("✓", 1_000))]).len <= SHORT + 2
+}
+
+test "what is written ahead is in parts, and so is what is gone" {
+    let edits: Vec<Edit> = [.Set("a", "12345"), .Set("b", "12345"), .Clear("cccc"), .Clear("dddd"), .Set("e", std.text.repeat("1", 50)), .Clear("f")]
+    assert [part.len() for part in in_parts(edits, 10)] == [1, 2, 1, 1, 1]
 }

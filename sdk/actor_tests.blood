@@ -289,6 +289,7 @@ test "one that calls nobody asks whether it is cancelled, and that doesn't chang
 
 test "an id may have a slash in it, and isn't taken for another" {
     let odd: Cell<bool> = SEEN.at("a/b")
+    assert !is_part(SEEN.at("").at("=b").name) && with_slash(without_slash("")) == ""
     assert odd.name != SEEN.at("a").at("b").name && SEEN.at("a%2Fb").name != odd.name
     assert ids_of([odd.name.clone(), SEEN.at("a").at("b").name.clone(), SEEN.at("50%").name.clone(), "else/x"], "${SEEN.name}/") == "[\"50%\",\"a/b\"]"
 }

@@ -167,7 +167,11 @@ fn File.write_at(mut file: File, at: u64, bytes: [u8]) -> u64 fails { std.sys.Io
     bytes.len
 }
 
-fn File.truncate(mut file: File, len: u64) { file.count = len / PAGE_BYTES }
+fn File.truncate(mut file: File, len: u64) {
+    let count: u64 = len / PAGE_BYTES
+    for i in file.count..std.num.max(file.count, count) { file.written.insert(i, Vec.filled(PAGE_BYTES, 0)) }
+    file.count = count
+}
 
 /// What was written since the last commit, for `back_to`.
 fn File.now(file: File) -> (u64, std.Map<u64, Vec<u8>>) { (file.count, file.written.clone()) }
@@ -176,6 +180,8 @@ fn File.back_to(mut file: File, then: (u64, std.Map<u64, Vec<u8>>)) { file.count
 
 /// Makes what was written the next version, or gives nothing if that is the same. `stamp`: one that no other commit has.
 fn File.commit(mut file: File, stamp: str, by: str, limits: Limits = Limits {}) -> Option<Commit> needs { Source } fails { durable.Stop } {
+    // What is that much is no tail entry, so it isn't made into one first.
+    if file.written.len() > limits.pages { let commit: Commit = file.checkpoint(stamp)?; file.settle(by); return .Some(commit) }
     let entry = Entry { pages: file.count, changes: file.changes() }
     if entry.changes.is_empty() && file.count == file.head.pages { return .None }
     let packed: str = packed_as(entry)
@@ -189,18 +195,24 @@ fn File.commit(mut file: File, stamp: str, by: str, limits: Limits = Limits {}) 
         file.head.tail_bytes = bytes
         Commit { new: [(tail_name(stamp), packed)], gone: [] }
     }
+    file.settle(by)
+    .Some(commit)
+}
+
+/// What was written is what is there.
+priv fn File.settle(mut file: File, by: str) {
     for i in file.written.keys() { if file.page(i) is .Some(page) { file.here.insert(i, page) } }
     file.written = std.Map.new()
     file.head = Head { version: file.head.version + 1, pages: file.count, ahead: [], by: by.clone(), ..file.head.clone() }
-    .Some(commit)
 }
 
 /// What was written and is another than before.
 priv fn File.changes(file: File) -> Vec<Change> {
     let changes: Vec<Change> = []
-    for i in 0..file.count {
-        let now: Option<Vec<u8>> = try file.written.get(i)
-        let .Some(page) = now else { continue }
+    let places: Vec<u64> = [i for i in file.written.keys() if i < file.count]
+    places.sort()
+    for i in places {
+        let .Some(page) = file.page(i) else { continue }
         let before: Option<Vec<u8>> = if i < file.head.pages { try file.here.get(i) } else { .None }
         let change: Change = if before is .Some(old) { Change { page: i, is_new: false, runs: runs_between(old, page) } } else { Change { page: i, is_new: true, runs: runs_between(Vec.filled(PAGE_BYTES, 0), page) } }
         if change.is_new || !change.runs.is_empty() { changes.push(change) }

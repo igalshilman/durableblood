@@ -6,32 +6,36 @@ fn add_schema(mut file: File, now_ms: u64, schema: Vec<str>) needs { Source } fa
     let ran: u64 = 0
     if file.len() > 0 { for row in read<Version>(mut file, now_ms, "PRAGMA user_version", [])? { ran = row.user_version } }
     if ran >= schema.len() { return }
-    let all: Vec<Statement> = [run(one) for one in schema[ran..]]
-    all.push(run("PRAGMA user_version = ${schema.len()}"))
-    change(mut file, now_ms, all)?
+    change(mut file, now_ms, [run(one) for one in schema[ran..]], .Some(schema.len()))?
 }
 
 @derive(std.Json, Copy)
 struct Version { user_version: u64 }
 
-/// All of the statements, or none.
-fn change(mut file: File, now_ms: u64, statements: Vec<Statement>) needs { Source } fails { durable.Stop } {
+/// All of the statements, or none. `ran`: so many of the schema did after these.
+fn change(mut file: File, now_ms: u64, statements: Vec<Statement>, ran: Option<u64> = .None) needs { Source } fails { durable.Stop } {
     let before: (u64, std.Map<u64, Vec<u8>>) = file.now()
     let lent: std.sync.Shared<std.sync.Mutex<File>> = file.lend()
-    let done = try do_all(lent, now_ms, statements)
+    let done = try do_all(lent, now_ms, statements, ran)
     file.take_back(move lent)
     if done is .Err(_) { file.back_to(before) }
     file.or_stop(move done)?
 }
 
-priv fn do_all(lent: std.sync.Shared<std.sync.Mutex<File>>, now_ms: u64, statements: Vec<Statement>) needs { Source } fails { durable.Stop } {
+priv fn do_all(lent: std.sync.Shared<std.sync.Mutex<File>>, now_ms: u64, statements: Vec<Statement>, ran: Option<u64>) needs { Source } fails { durable.Stop } {
     provide { Disk(lent) } {
         let db: bsqlite.Database = opened(now_ms, .Exclusive)?
         defer bsqlite.Database.close(move db)
-        said(try db.exec("PRAGMA foreign_keys = ON"), "PRAGMA")?
+        let _ = said(try db.exec("PRAGMA foreign_keys = ON"), "PRAGMA")?
+        let before: str = version_of(mut db)?
         for one in statements { said(try db.exec_params(one.text, bound(one.values, one.text)?), one.text)? }
         if db.is_in_transaction() { fail failed("all that is given to `commit` is one transaction, so none of it may begin another") }
+        if ran is .Some(n) { let _ = said(try db.exec("PRAGMA user_version = $n"), "PRAGMA")? } else if version_of(mut db)? != before { fail failed("the `user_version` tells how much of the schema ran, and isn't for others") }
     }
+}
+
+priv fn version_of(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { durable.Stop } {
+    std.text.join([json_of(row.vals[0]) for row in said(try db.query("PRAGMA user_version"), "PRAGMA")?.rows], "")
 }
 
 priv fn File.lend(mut file: File) -> std.sync.Shared<std.sync.Mutex<File>> { std.sync.Shared.new_mutex(std.mem.replace(mut file, File.empty())) }

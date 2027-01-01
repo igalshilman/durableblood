@@ -37,7 +37,7 @@ test "each version is read as it was, and nothing is kept that none needs" {
         for step in 0..t.uint_span(1, 30) {
             provide { Source.Of(shelf.all) } {
                 match t.pick(6) {
-                    0 => { let count: u64 = t.pick(model.len() + 1); file.truncate(count * PAGE_BYTES); model.truncate(count) },
+                    0 => { let count: u64 = t.pick(model.len() + 3); file.truncate(count * PAGE_BYTES); model.truncate(count); while model.len() < count { model.push(Vec.filled(PAGE_BYTES, 0)) } },
                     // Another process, or the next invocation.
                     1 => { file = File.open(shelf.head)?; model = versions[versions.len() - 1].1.clone() },
                     2 | 3 => {
@@ -108,4 +108,11 @@ test "what changed is all that is kept of a change" {
         let again: Vec<u8> = before.clone()
         Change { page: 0, is_new: false, runs: runs.clone() }.apply(mut again) && again == now && runs.len() <= 3 && (before != now || runs.is_empty())
     }
+}
+
+test "there is an end to what a key can have" {
+    let file: File = File.empty()
+    let page: Vec<u8> = Vec.filled(PAGE_BYTES, 1)
+    let far = try file.write_at(MOST_PAGES * PAGE_BYTES, page.view_of())
+    assert far is .Err(_) && file.len() == 0 && file.stop is .Some(_)
 }

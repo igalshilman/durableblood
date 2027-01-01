@@ -24,7 +24,9 @@ and never has to ask whether that is still right. If it has the key's pages, ope
 two checkpoints go by meanwhile, it finds a page missing, and Restate runs it again.
 
 **A large change** is written in parts of 4 MiB, ahead of the commit that makes it visible. The head lists those parts, so if the process
-crashes in between, the next commit clears them.
+crashes in between, the next commit clears them before it writes its own.
+
+**A commit that fails** leaves nothing behind, neither in Restate nor in the handler's `Db`: that is then what was committed last.
 
 ## What is checked
 
