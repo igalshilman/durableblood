@@ -115,7 +115,13 @@ priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runt
         if k.output.is_some() { break }
         if k.is_down { k.begin(input)?; continue }
         let picked: u64 = t.pick(8)
-        if picked == 0 && !has_crashed { has_crashed = true; k.is_down = true; continue }
+        if picked == 0 && !has_crashed {
+            // Of what goes on some is done, and nobody hears of it.
+            for one in k.visit.going_on { if t.bool() { k.performed.push(one.name.clone()) } }
+            has_crashed = true
+            k.is_down = true
+            continue
+        }
         if !k.visit.going_on.is_empty() && t.pick(3) > 0 { k.finish(t.pick(k.visit.going_on.len()))?; continue }
         if picked == 1 && !k.is_cancelled {
             k.cancel()?
@@ -199,19 +205,44 @@ test "and so is what happens to one that does several things at the same time" {
     }
 }
 
-priv fn is_foretold(mut t: std.Tape, deeds: Vec<Deed>, stories: Stories<Vec<str>>, there: Keeper) -> bool {
+/// How it ended, and all that is left of it.
+priv fn what_is_left(outcome: str, kept: Option<str>, sent: Vec<str>, called: Vec<str>, performed: Vec<str>) -> str {
+    "$outcome, and it kept $kept, sent $sent, called $called, and did ${in_order(performed)}"
+}
+
+priv fn as_told(ending: Ending<Vec<str>>) -> str {
+    let outcome: str = match ending.outcome { .Returned(seen) => std.json.encode(seen), .Failed(why) => "$why", _ => "${ending.outcome}" }
+    what_is_left(outcome, ending.story.state.get_cloned("Actor/key kept"), sent_in(ending.story), called_in(ending.story), ending.story.calls[0].performed.map({ one => one.action.clone() }))
+}
+
+priv fn as_seen(there: Keeper) -> str {
     let kept: Option<str> = if there.state.get_cloned("kept") is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes.view_of())) } else { .None }
-    let is_told: bool = stories.endings.any { ending =>
-        let is_same: bool = match there.output {
-            .Some(.Ok(text)) => ending.outcome is .Returned(seen) && std.json.encode(seen) == text,
-            .Some(.Err(why)) => ending.outcome is .Failed(expected) && expected == why,
-            .None => false,
-        }
-        is_same && ending.story.state.get_cloned("Actor/key kept") == kept && sent_in(ending.story) == there.sent && called_in(ending.story) == there.called()
-            && in_order(ending.story.calls[0].performed.map({ one => one.action.clone() })) == in_order(there.performed)
-    }
-    if !is_told { t.show("untold", "$deeds: ${there.output}, and it kept $kept, sent ${there.sent}, called ${there.called()}, and did ${there.performed}") }
+    what_is_left(match there.output { .Some(.Ok(text)) => text.clone(), .Some(.Err(why)) => "$why", .None => "nothing" }, kept, there.sent, there.called(), there.performed)
+}
+
+priv fn is_foretold(mut t: std.Tape, deeds: Vec<Deed>, stories: Stories<Vec<str>>, there: Keeper) -> bool {
+    let seen: str = as_seen(there)
+    let is_told: bool = stories.endings.any { ending => as_told(ending) == seen }
+    if !is_told { t.show("untold", "$deeds: $seen") }
     is_told
+}
+
+test "and every story of an actor does happen on the real state machine" {
+    let all: Vec<Vec<Deed>> = [[.Write(1), .Work(0), .Read], [.Write(1), .Erase, .Ids], [.Work(0), .Work(0)], [.Ask(0), .IsOff], [.Cross], [.Ask(1), .Tell(1)], [.Work(1), .Ask(0)], [.Strain, .Write(2)], [.Turn(1), .Look], [.Juggle(0)], [.Juggle(3)], [.Race(0)], [.Race(1)], [.Race(3)]]
+    for deeds in all {
+        let missing: Vec<str> = []
+        for ending in (provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }).endings {
+            let told: str = as_told(ending)
+            if !missing.contains(told) { missing.push(told) }
+        }
+        for seed in 0u64..3_000 {
+            if missing.is_empty() { break }
+            let t: std.Tape = std.tape.fresh(seed)
+            let seen: str = as_seen(provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? })
+            missing = missing.filter { told => told != seen }
+        }
+        std.test.assert_eq("$deeds", missing, [])
+    }
 }
 
 /// Tells it all that Restate has to say.
@@ -639,5 +670,58 @@ test "what isn't there yet is asked for again" {
         k.state.insert("apart pages//=later", std.bytes.of_str("5"))
         k.go_through([.Look])?
         assert k.output == .Some(.Ok("[\"page 5\"]"))
+    }
+}
+
+/// Something that Restate could say to an actor, whether or not it was asked.
+priv fn some_news(mut t: std.Tape) -> Vec<u8> {
+    let content: Vec<u8> = std.bytes.of_str(["1", "\"a\"", "[", ""][t.pick(4)])
+    if t.pick(6) == 0 { return restate.recovery.frame(restate.pb.recovery.SignalNotificationMessage { signal_id: .Cancel }) }
+    restate.recovery.frame(restate.pb.recovery.ResultNotificationMessage { result_id: t.pick(8).to_u32(), result: match t.pick(6) {
+        0 => .Some(.Void(restate.pb.recovery.Void {})),
+        1 => .Some(.Failure(restate.pb.recovery.Failure { code: 500, message: "no" })),
+        2 => .Some(.InvocationId("inv_1${"0".repeat(33)}")),
+        3 => .Some(.StateKeys(restate.pb.recovery.StateKeys { keys: [content] })),
+        4 => .None,
+        _ => .Some(.Value(restate.pb.recovery.Value { content })),
+    } })
+}
+
+test "what an actor hears may be anything: it ends with a word about it, or waits, and the next one goes on" {
+    verify.property(.{ name: "an actor hears anything", trials: 3_000 }) { mut t =>
+        provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+            let v: Visit = Visit.to("/invoke/Actor/acts", restate.recovery.CONTENT_TYPE)
+            assert v.head.status == 200
+            let whole: Vec<u8> = restate.recovery.frame(restate.pb.recovery.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", attempt: 1, next_result_id: 1, input: .Some(restate.pb.recovery.Value { content: std.bytes.of_str(std.json.encode(some_deeds(mut t, 4))) }) })
+            for _ in 0..t.uint_span(1, 10) { whole.push_bytes(some_news(mut t).view_of()) }
+            let bytes: Vec<u8> = if t.bool() { damaged(mut t, whole) } else { whole }
+            let is_all: bool = t.bool()
+            v.hear_in_parts(mut t, bytes, is_all)
+            while !v.is_over && !v.going_on.is_empty() { v.perform(t.pick(v.going_on.len())) }
+            if !v.is_over { v.hear([], true) }
+            let last: Option<restate.recovery.MessageType> = .None
+            let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
+            decoder.push(v.said.view_of())
+            while decoder.next()? is .Some(raw) { last = .Some(raw.header.ty) }
+            if !v.is_over { t.show("goes on", "$last") }
+            let next: Keeper = Keeper.new()
+            next.go_through([.Write(1)])?
+            v.is_over && next.output == .Some(.Ok("[]"))
+        }
+    }
+}
+
+/// It runs again from its first line with each thing it hears, as a handler with a journal does.
+test "what an actor did takes a few pieces of memory each time it runs again" {
+    provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } {
+        let n: u64 = 500
+        for (deed, each) in [(Deed.Write(1), 4u64), (.Work(0), 1)] {
+            let k: Keeper = Keeper.new()
+            let input: str = std.json.encode([deed for _ in 0..n])
+            let before: u64 = std.perf.heap_allocs()
+            k.begin(input)?
+            while k.output.is_none() { if k.news.is_empty() { k.finish(0)? } else { k.tell_next(false)? } }
+            assert std.perf.heap_allocs() - before < each * n * n / 2 + 100 * n
+        }
     }
 }

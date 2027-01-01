@@ -41,6 +41,8 @@ crashes in between, the next commit clears them before it writes its own.
 - `sql/file_tests.blood` writes, cuts off and commits at random, loses some of the commits, and compares every version with what was written. It also
   checks that no key is kept that none of the versions needs.
 - `sql/tables_tests.blood` explores a handler that runs random statements with a crash at every point, and compares its tables with plain SQLite.
+- `sql/reference_tests.blood` runs random tables, statements and queries, and expects what the original SQLite, in C, made of them. `make reference` makes
+  new ones, and has the original open and check the files that come out. Some things are missing in Blood's, and it says so.
 - `sdk/e2e/run.py` does it on a real server, and kills the process in the middle of 300 commits.
 
 What a process remembers is right only if no name is ever written twice. The model refuses a `Cell.fixed` whose id has no name of

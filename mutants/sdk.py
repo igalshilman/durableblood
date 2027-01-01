@@ -628,4 +628,10 @@ REFUSED = [
     ("check: what is returned has no variants", "sdk/doubt.blood", 'RESULT, json_variations<Out>())', 'RESULT, [])'),
     ("examples: only the first choice varies", "sdk/examples.blood", "for way in ways[..ways.len() - 1] { open.push(both(choices, way)) }", "if choices.is_empty() { for way in ways[..ways.len() - 1] { open.push(both(choices, way)) } }"),
     ("laws: a rule that is never used is told first", "sdk/protocol.blood", "if stories.is_patient && !stories.is_doubted {", "if false {"),
+    ("model: an actor crashes once more than it may", "sdk/explore.blood", "if story.spent.crashes >= bounds.crashes { return }", "if story.spent.crashes > bounds.crashes { return }"),
+    ("sql: nothing is an empty text", "sql/engine.blood", ".Ok(.Null) => .Null,", '.Ok(.Null) => .Text(std.bytes.of_str("")),'),
+    ("sql: a real number is another", "sql/engine.blood", ".Real(real ?? 0.0)", ".Real(0.5)"),
+    ("sql: a real number is read as text", "sql/engine.blood", ".Real(x) => std.json.encode(x),", '.Real(x) => std.json.encode("$x"),'),
+    ("turns: who was begun and stays loses its place", "pulse/turns.blood", "stays(job) { t.begun.push_back(job) }", "stays(job) { t.waiting.push_back(job) }"),
+    ("turns: it is never stuck", "pulse/turns.blood", "{ t.room == 0 && !(", "{ false && !("),
 ]

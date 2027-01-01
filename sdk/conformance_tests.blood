@@ -25,6 +25,8 @@ priv enum Op {
     Peek(u64)
     Keep(u64)
     Break(u64)
+    /// One action after the other.
+    TryTimes(u64)
 }
 
 priv const TRY: Action<u64, u64> = Action { name: "try" }
@@ -65,6 +67,7 @@ priv fn any(ops: Vec<Op>) -> Vec<str> needs { Journal } fails { Stop } {
             .Peek(n) => seen.push(tried(try promise_of(n).peek())?),
             .Keep(n) => seen.push(kept(try promise_of(n).resolve(n))?),
             .Break(n) => seen.push(kept(try promise_of(n).reject(Failure { message: "broken" }))?),
+            .TryTimes(n) => for _ in 0..n { let _ = TRY.run(0)? },
             .Again => if !had.is_empty() { let _ = durable.first(had)? },
             .First => {
                 if started.is_empty() { continue }
@@ -701,5 +704,89 @@ test "whatever happens on the real state machine is one of the stories" {
         } }
         if !is_told { t.show("untold", "$version $ops: $there, performed ${sorted(performed)}") }
         is_told
+    }
+}
+
+test "a journal that is damaged ends the attempt with a word about it, and the next one goes on" {
+    verify.property(.{ name: "damaged", trials: 3_000 }) { mut t =>
+        provide { std.sys.Clock.Test, Noted.Here, Any.World, World.Noted, OnRestate, Any.Handlers } {
+            let version: restate.Version = restate.VERSIONS[t.pick(3)]
+            let input: str = std.json.encode(some_ops(mut t, 5))
+            let r: Restate = Restate.new(input, version)
+            for _ in 0..t.uint_span(1, 3) {
+                if r.is_over { break }
+                r.attempt()?
+                for (id, result) in r.proposed.clone() { if t.bool() { r.finish(r.commands.find_index({ one => one.id == id }) ?? 0, match result { .Ok(bytes) => .Ok(.Some(std.text.from_utf8_lossy(bytes.view_of()))), .Err(why) => .Err(why.clone()) }) } }
+            }
+            let whole: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", known_entries: r.journal.len().to_u32() })
+            for one in r.journal { whole.push_bytes(one.view_of()) }
+            let v: Visit = Visit.to(NO_SERVICE, version.content_type())
+            let (bytes, is_all): (Vec<u8>, bool) = (damaged(mut t, whole), t.bool())
+            v.hear_in_parts(mut t, bytes, is_all)
+            while !v.is_over && !v.going_on.is_empty() { v.perform(t.pick(v.going_on.len())) }
+            if !v.is_over { v.hear([], true) }
+            let last: Option<restate.MessageType> = .None
+            let decoder: restate.Decoder<restate.MessageType> = restate.Decoder.new<restate.MessageType>()
+            decoder.push(v.said.view_of())
+            while decoder.next()? is .Some(raw) { last = .Some(raw.header.ty) }
+            let is_told: bool = v.is_over && (last == .Some(.End) || last == .Some(.Suspension) || last == .Some(.Error))
+            if !is_told { t.show("silent", "it is over: ${v.is_over}, and it said $last last") }
+            // Nothing of it is left for the next one.
+            let next: Restate = Restate.new("[]", version)
+            next.attempt()?
+            is_told && next.output == .Some(.Ok("[]"))
+        }
+    }
+}
+
+// --- What it costs, in memory that is asked for: that is the same on every machine
+
+/// A handler that did one action after the other, and Restate that has all of their results.
+priv fn with_actions(n: u64) -> Restate {
+    let ops: Vec<Op> = [.TryTimes(n)]
+    let r: Restate = Restate.new(std.json.encode(ops), .V9)
+    for i in 0..n {
+        let id: u32 = i.to_u32() + 1
+        r.journal.push(restate.frame(restate.pb.RunCommandMessage { name: "try", result_completion_id: id }))
+        r.journal.push(restate.frame(restate.pb.RunCompletionNotificationMessage { completion_id: id, result: .Some(.Value(restate.pb.Value { content: std.bytes.of_str("1") })) }))
+    }
+    r
+}
+
+/// How many pieces of memory this thread asked for so far, and how many bytes.
+priv fn memory_so_far() -> (u64, u64) { (std.perf.heap_allocs(), std.perf.heap_bytes()) }
+
+test "a journal that is twice as long takes twice as much to go through, however it arrives" {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
+        for is_in_parts in [false, true] {
+            let costs: Vec<(u64, u64)> = []
+            for n in [1_000u64, 2_000] {
+                let r: Restate = with_actions(n)
+                let before: (u64, u64) = memory_so_far()
+                let start: Vec<u8> = restate.frame(restate.pb.StartMessage { id: std.bytes.of_str("inv"), debug_id: "inv", key: "key", known_entries: r.journal.len().to_u32() })
+                r.visit = Visit.to(NO_SERVICE, r.version.content_type())
+                if is_in_parts { r.visit.hear(start, false); for one in r.journal { r.visit.hear(one.clone(), false) } }
+                else { for one in r.journal { start.push_bytes(one.view_of()) }; r.visit.hear(start, false) }
+                costs.push((memory_so_far().0 - before.0, memory_so_far().1 - before.1))
+                r.read()?
+                assert r.output == .Some(.Ok("[]"))
+            }
+            assert costs[1].0 * 10 <= costs[0].0 * 22 && costs[1].1 * 10 <= costs[0].1 * 25
+        }
+    }
+}
+
+/// With each result the handler runs again from its first line, up to where it was.
+test "an action that is done takes one piece of memory each time the handler runs again" {
+    provide { std.sys.Clock.Test, Any.World, OnRestate, Any.Handlers } {
+        let n: u64 = 1_000
+        let ops: Vec<Op> = [.TryTimes(n)]
+        let r: Restate = Restate.new(std.json.encode(ops), .V9)
+        let before: u64 = memory_so_far().0
+        r.begin(true)?
+        for i in 0..n { r.visit.perform(0); r.read()?; r.finish(i, .Ok(.Some("1"))); r.say()? }
+        assert r.output == .Some(.Ok("[]"))
+        // And for each action a few more, once.
+        assert memory_so_far().0 - before < n * n / 2 + 100 * n
     }
 }

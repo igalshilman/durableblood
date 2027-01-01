@@ -59,7 +59,7 @@ jobs:
       - run: make try
         working-directory: template
 
-  # The same as Rust: its own tests, recorded again, and new random attempts in every run.
+  # The same as Rust: its own tests, recorded again, and new random attempts in every run. And SQL as in SQLite.
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -68,6 +68,7 @@ jobs:
       - run: make toolchain
       - run: make recorded
       - run: make differential SEED=${{ github.run_id }}
+      - run: make reference SEED=${{ github.run_id }}
 
   # Whether the tests catch the bugs planted in the VM and the SDK. It says something about the tests, and
   # takes too long to ask at every push.

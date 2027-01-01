@@ -1,5 +1,5 @@
 # `make fast` while you work, and before a push. `make verify`, which adds the simulations, before a big one.
-# CI does that for every push, with `e2e`, `e2e-actors`, `differential` and `recorded`. And `mutants` once a week.
+# CI does that for every push, with `e2e`, `e2e-actors`, `differential`, `reference` and `recorded`. And `mutants` once a week.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -34,7 +34,7 @@ SIMULATED = $(foreach part,core wire log inbox vm pb sim,$(wildcard restate/$(pa
 OF_ACTORS = wallet warehouse
 EXAMPLES = $(patsubst examples/%/package.blood,%,$(wildcard examples/*/package.blood))
 
-.PHONY: fast fmt bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential recorded shared-core toolchain
+.PHONY: fast fmt bench template verify slow all hooks deps build lint test e2e e2e-actors mutants differential reference recorded shared-core toolchain
 
 fast: lint test template
 
@@ -44,7 +44,7 @@ verify: fast slow
 hooks:
 	git config core.hooksPath .githooks
 
-all: verify e2e e2e-actors differential recorded mutants
+all: verify e2e e2e-actors differential reference recorded mutants
 
 # Blood's own `proto` and `verify`, as package.lock pins them. Doesn't need the network for what it has.
 deps:
@@ -119,6 +119,7 @@ e2e-actors: build
 	@if [ ! -s $(ACTORS_SERVER) ]; then docker run --rm --entrypoint cat ghcr.io/restatedev/restate:1.8.2-actors /usr/local/bin/restate-server > $(ACTORS_SERVER) && chmod +x $(ACTORS_SERVER); fi
 	@for example in $(OF_ACTORS); do $(BLOOD) build $$example.main -o .e2e/$$example --dev || exit 1; done
 	python3 sdk/e2e/run.py .e2e $(ACTORS_SERVER) actors
+	$(BLOOD) test examples/wallet/history_tests.blood
 
 # Plants bugs in the VM and the SDK, one at a time: the tests have to catch each.
 mutants: build
@@ -138,6 +139,16 @@ differential: deps shared-core
 	$$generate --bin recovery -- $(SEED) $(SCRIPTS) > restate/recovery/differential.corpus; \
 	$(BLOOD) test 'restate.answers and writes what the Rust VM does' --timeout 120; \
 	$(BLOOD) test 'restate.recovery.answers and writes what the Rust VM does' --timeout 120
+
+# New random tables and statements, with what the real SQLite does, and whether that can read the files of ours.
+reference: build .blood/apsw/bin/python
+	@copy=$$(mktemp -d); python="$$PWD/.blood/apsw/bin/python"; echo "SEED=$(SEED) in $$copy"; \
+	tar -c --exclude=./.git --exclude=./.blood/apsw --exclude=./.blood/store-main --exclude=./.fetched --exclude=./.e2e --exclude=./differential/target . | tar -x -C "$$copy"; \
+	cd "$$copy" && "$$python" sql/reference.py $(SEED) 1500 > sql/reference.corpus && touch .blood/tables && \
+	$(BLOOD) test sql/reference_tests.blood --timeout 300 && "$$python" sql/reference.py check .blood/tables
+
+.blood/apsw/bin/python:
+	python3 -m venv .blood/apsw && .blood/apsw/bin/pip install --quiet apsw==3.55.0.0
 
 # Whether the two rust_tests.corpus are still what the Rust crate's own tests do.
 recorded: shared-core

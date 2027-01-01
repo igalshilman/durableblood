@@ -1,0 +1,87 @@
+/// Random tables, statements and queries, and what the real SQLite made of them: `reference.py` wrote it down in `reference.corpus`.
+namespace sql;
+
+@derive(std.Json)
+priv struct Script { seed: u64, schema: Vec<str>, steps: Vec<Told> }
+
+/// A commit, or a query. `why`: SQLite refused it.
+/// `is_loose`: of 1 and 1.0, which are equal, it may give either.
+@derive(std.Json)
+priv struct Told { commit: Option<Vec<Given>> = .None, query: Option<str> = .None, values: Vec<std.json.Value> = [], rows: Vec<Vec<std.json.Value>> = [], is_loose: bool = false, why: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Given { text: str, values: Vec<std.json.Value> }
+
+/// A number is the same however it is written, but 1 isn't 1.0.
+priv fn is_same(one: std.json.Value, other: std.json.Value, is_loose: bool) -> bool {
+    if !one.is_number() || !other.is_number() { return one == other }
+    if is_loose && one.as_f64() == other.as_f64() { return true }
+    if one.as_i64() is .Some(n) { return other.as_i64() == .Some(n) }
+    other.as_i64().is_none() && one.as_f64() == other.as_f64()
+}
+
+priv fn are_same(one: Vec<std.json.Value>, other: Vec<std.json.Value>, is_loose: bool) -> bool { one.len() == other.len() && [i for i in 0..one.len() if !is_same(one[i], other[i], is_loose)].is_empty() }
+
+/// A row without the names of its columns.
+priv fn cells(row: std.json.Value) -> Vec<std.json.Value> { match row { .Object { values, .. } => [values[i].clone() for i in 0..row.len()], _ => [] } }
+
+/// Blood's SQLite doesn't have everything, and says so.
+priv fn is_missing(why: durable.Stop) -> bool { "$why".contains("unsupported SQLite feature") }
+
+/// The first thing that is not as in SQLite. What goes on after that is not to be compared.
+priv fn differs(script: Script, mut file: File, mut steps: u64, mut missing: u64) -> Option<str> {
+    let tried = try made(script.schema)
+    match move tried { .Ok(made) => file = made, .Err(why) => { if is_missing(why) { missing += 1; return .None }; return .Some("the schema: $why") } }
+    for step in script.steps {
+        steps += 1
+        if step.commit is .Some(all) {
+            let done = provide { Source.Of(std.Map.new()) } { try change(mut file, 0, [run(one.text, [value(v) for v in one.values]) for one in all]) }
+            if done is .Err(why) && is_missing(why) { missing += 1; return .None }
+            if done.is_err() == step.why.is_none() { return .Some("SQLite says ${step.why ?? "ok"}, here it is $done: ${std.json.encode(all)}") }
+        } else if step.query is .Some(text) {
+            let read = try rows<std.json.Value>(mut file, text, [value(v) for v in step.values])
+            match read {
+                .Ok(rows) => {
+                    let there: Vec<Vec<std.json.Value>> = [cells(row) for row in rows]
+                    if step.why.is_some() || there.len() != step.rows.len() || [i for i in 0..there.len() if !are_same(there[i], step.rows[i], step.is_loose)].len() > 0 {
+                        return .Some("$text\n    SQLite: ${step.why ?? std.json.encode(step.rows)}\n    here:   ${std.json.encode(there)}")
+                    }
+                },
+                .Err(why) => if is_missing(why) { missing += 1 } else if step.why.is_none() { return .Some("$text\n    SQLite: ${std.json.encode(step.rows)}\n    here:   $why") },
+            }
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct Image { seed: u64, bytes: str }
+
+/// Where `reference.py check` looks for the files, when it has made a place for them.
+priv const IMAGES: str = ".blood/tables"
+
+test "does what SQLite does" {
+    provide { std.sys.SystemFs } {
+        let (wrong, images): (Vec<str>, Vec<str>) = ([], [])
+        let (steps, missing): (u64, u64) = (0, 0)
+        for line in std.text.lines(std.sys.Fs.read_text("sql/reference.corpus")?) {
+            let script: Script = std.json.decode<Script>(line)?
+            let file: File = File.empty()
+            let before: u64 = steps
+            if differs(script, mut file, mut steps, mut missing) is .Some(what) { wrong.push("${script.seed}: $what") }
+            // All of it was done, and not only what came before something that is missing.
+            if steps == before + script.steps.len() { images.push(std.json.encode(Image { seed: script.seed, bytes: file.image()? })) }
+        }
+        if std.sys.Fs.exists(IMAGES)? { std.sys.write_text(IMAGES, std.text.join(images, "\n"))? }
+        std.test.assert_eq("what differs", wrong, [])
+        assert steps > 20 * missing && missing > 0
+    }
+}
+
+/// The database as the one file that it would be on a disk.
+priv fn File.image(mut file: File) -> str fails { std.sys.IoError } {
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    let len: u64 = file.len()
+    provide { Source.Of(std.Map.new()) } { let _ = file.read_at(0, len, mut all)? }
+    std.enc.base64_str(all.view_of(), .Standard)
+}

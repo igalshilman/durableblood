@@ -43,33 +43,103 @@ test "a strand is told everything once, in order, by one at a time" {
     assert count == 65_536
 }
 
-test "only so many go on at once, whoever came first is next, and who was begun is ahead" {
-    let count: u64 = each_sequence(8, 6) { ops =>
-        let turns: Turns<u64> = Turns.new<u64>(2)
-        let waiting: Vec<u64> = []
-        let begun: Vec<u64> = []
-        let going_on: u64 = 0
-        let room: u64 = 2
-        let is_closed: bool = false
-        for i in 0..ops.len() {
-            match ops[i] {
-                0 => { turns.add(i); waiting.push(i) },
-                1 => {
-                    let next: Option<u64> = if going_on >= room { .None } else if !begun.is_empty() { begun.try_remove(0) } else if is_closed { .None } else { waiting.try_remove(0) }
-                    if next.is_some() { going_on += 1 }
-                    assert turns.next() == next
-                },
-                2 => if going_on > 0 { turns.over(); going_on -= 1; room = 2 },
-                4 => if going_on > 0 { turns.over_for_want_of_room(); going_on -= 1; room = going_on },
-                7 => { turns.try_again(); room = std.num.max(room, 1) },
-                3 => { turns.keep { one => one % 2 == 0 }; waiting = waiting.filter { one => one % 2 == 0 }; begun = begun.filter { one => one % 2 == 0 } },
-                5 => { turns.add_again(i); begun.push(i) },
-                _ => { turns.close(); is_closed = true },
-            }
-            assert turns.going_on() == going_on && turns.waiting() == waiting.len() + begun.len()
+// --- Turns, as somebody would do it with lists
+
+/// At most `MOST` go on, which is enough for some room to be left, and the lists hold no more than `FEW`. Then there are only so many states, and all are gone through, however long
+/// the way there is.
+priv const MOST: u64 = 5
+priv const FEW: u64 = 2
+
+@derive(Eq, Hash)
+priv struct Queue {
+    /// Jobs are told apart by a number.
+    priv waiting: Vec<u8> = [],
+    priv begun: Vec<u8> = [],
+    priv going_on: u64 = 0,
+    priv room: u64 = MOST,
+    priv is_closed: bool = false,
+    priv is_stuck: bool = false,
+    /// Who began in the last step, if that was `Next`.
+    priv next: Option<u8> = .None,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Add(u8), Again(u8), Next, Over, NoRoom, TryAgain, KeepEven, Close }
+
+@derive(Copy)
+priv struct Queuing {}
+
+impl verify.Named<Act> for Queuing { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+impl verify.Model<Queue, Act> for Queuing {
+    fn init(_m: Self, mut out: Vec<Queue>) { out.push(Queue {}) }
+    fn actions(_m: Self, s: Queue, mut out: Vec<Act>) {
+        if s.waiting.len() < FEW { out.push(.Add(0)); out.push(.Add(1)) }
+        if s.begun.len() < FEW { out.push(.Again(0)); out.push(.Again(1)) }
+        if s.going_on > 0 { out.push(.Over); out.push(.NoRoom) }
+        for a in [Act.Next, .TryAgain, .KeepEven, .Close] { out.push(a) }
+    }
+    fn step(_m: Self, s: Queue, a: Act) -> Option<Queue> {
+        let n = Queue { next: .None, ..s.clone() }
+        match a {
+            .Add(one) => { if s.waiting.len() == FEW { return .None }; n.waiting.push(one) },
+            .Again(one) => { if s.begun.len() == FEW { return .None }; n.begun.push(one) },
+            .Next => if s.going_on < s.room {
+                n.next = if !s.begun.is_empty() { n.begun.try_remove(0) } else if s.is_closed { .None } else { n.waiting.try_remove(0) }
+                if n.next.is_some() { n.going_on += 1 }
+            },
+            .Over => { if s.going_on == 0 { return .None }; n.going_on -= 1; n.room = std.num.min(s.room + 1, MOST) },
+            .NoRoom => { if s.going_on == 0 { return .None }; n.going_on -= 1; n.room = n.going_on - n.going_on / 4 },
+            .TryAgain => n.room = std.num.max(s.room, 1),
+            .KeepEven => { n.waiting = s.waiting.filter { one => one == 0 }; n.begun = s.begun.filter { one => one == 0 } },
+            .Close => n.is_closed = true,
+        }
+        n.is_stuck = n.room == 0 && n.waits()
+        .Some(n)
+    }
+    fn check(_m: Self, s: Queue, mut broken: Vec<verify.FailureId>) {
+        if s.going_on > MOST { broken.push(verify.FailureId.invariant("turns", .Custom("too many"))) }
+        // Whoever waits is next, or somebody is over sooner or later, or it is said that nobody will be.
+        if s.waits() && s.going_on >= s.room && s.going_on == 0 && !s.is_stuck { broken.push(verify.FailureId.invariant("turns", .Custom("forgotten"))) }
+    }
+}
+
+/// Whether somebody may still begin.
+priv fn Queue.waits(s: Queue) -> bool { !s.begun.is_empty() || !s.is_closed && !s.waiting.is_empty() }
+
+priv fn listed(jobs: std.VecDeque<u8>) -> Vec<u8> {
+    let (left, all): (std.VecDeque<u8>, Vec<u8>) = (jobs.clone(), [])
+    while left.pop_front() is .Some(one) { all.push(one) }
+    all
+}
+
+priv struct Real { priv turns: Turns<u8>, priv next: Option<u8> }
+
+impl verify.Sut<Queue, Act> for Real {
+    fn reset(mut sut: Self) { sut.turns = Turns.new<u8>(MOST); sut.next = .None }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        sut.next = .None
+        match a {
+            .Add(one) => { if sut.turns.waiting.len() == FEW { fail verify.Refused {} }; sut.turns.add(one) },
+            .Again(one) => { if sut.turns.begun.len() == FEW { fail verify.Refused {} }; sut.turns.add_again(one) },
+            .Next => sut.next = sut.turns.next(),
+            .Over => { if sut.turns.going_on() == 0 { fail verify.Refused {} }; sut.turns.over() },
+            .NoRoom => { if sut.turns.going_on() == 0 { fail verify.Refused {} }; sut.turns.over_for_want_of_room() },
+            .TryAgain => sut.turns.try_again(),
+            .KeepEven => sut.turns.keep { one => one == 0 },
+            .Close => sut.turns.close(),
         }
     }
-    assert count == 262_144
+    fn observe(sut: Self) -> Queue {
+        let t: Turns<u8> = sut.turns
+        Queue { waiting: listed(t.waiting), begun: listed(t.begun), going_on: t.going_on, room: t.room, is_closed: t.is_closed, is_stuck: t.is_stuck(), next: sut.next }
+    }
+}
+
+test "only so many go on at once, whoever came first is next, who was begun is ahead, and nobody is forgotten" {
+    let sp = verify.spec<Queuing, Queue, Act>(Queuing {})
+    let all = sp.explore(.{ name: "turns" })
+    sp.conform(all, mut Real { turns: Turns.new<u8>(MOST), next: .None }, .{ name: "turns" })
 }
 
 priv fn begins(mut turns: Turns<u64>) -> u64 { let count: u64 = 0; while turns.next().is_some() { count += 1 }; count }

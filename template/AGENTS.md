@@ -312,6 +312,7 @@ pub const STOCK: sql.Tables = sql.Tables { actor: "Warehouse", name: "stock", sc
 - **Read, decide, change, commit.** Nobody else writes while the handler runs, so you don't need a transaction to read first.
 - **To change the tables, add a statement at the end of `schema`.** It runs once on each database. Never edit one that may have run.
 - SQL that is wrong, or breaks a constraint, fails the handler for good. In SQL, `datetime('now')` is when the database was opened, and `random()` is refused.
+- It is an SQLite written in Blood, and answers `unsupported SQLite feature` to some of what the other one can do: an index on an expression, `WITH RECURSIVE`, `RIGHT` and `FULL JOIN`, and many subqueries that look at a row outside of them. Write those as a join.
 - SQLite reads the pages that a statement needs, when it needs them, so an index helps here as it does anywhere. A process remembers what it read, in memory (256 MiB, or `RESTATE_SQL_CACHE_MEMORY`) and in a temporary file (1 GiB, or `RESTATE_SQL_CACHE_DISK`). A commit writes what changed.
 - Open the tables once in a handler: if it opens them twice and writes by both, the second commit fails. A commit that failed did nothing, and `stock` goes on from what was committed before.
 - A key can have 1 GiB. But what one commit changes is in memory until it is written, several times over, so change a lot in several commits, and leave `VACUUM` to small tables.

@@ -1,0 +1,52 @@
+/// Bytes that Restate would never send: from somebody else, or broken on the way. Whatever they are, the service answers and goes on.
+namespace durable;
+
+/// The same bytes, but for a few. What is almost right gets further than what is random.
+fn damaged(mut t: std.Tape, whole: Vec<u8>) -> Vec<u8> {
+    let bytes: Vec<u8> = whole.clone()
+    for _ in 0..t.uint_span(1, 4) {
+        if bytes.is_empty() { break }
+        let at: u64 = t.pick(bytes.len())
+        match t.pick(6) {
+            0 => bytes[at] = bytes[at] ^ (1u8 << t.pick(8).to_u8()),
+            1 => bytes[at] = [0u8, 1, 0x7F, 0x80, 0xFF][t.pick(5)],
+            2 => bytes = bytes[..at].to_vec(),
+            // Some of it is missing, or there twice.
+            3 => bytes = joined(bytes, at, std.num.min(at + 1 + t.pick(12), bytes.len())),
+            4 => bytes = joined(bytes, at, at - t.pick(std.num.min(at, 40) + 1)),
+            _ => for i in at..std.num.min(at + 4, bytes.len()) { bytes[i] = t.pick(256).to_u8() },
+        }
+    }
+    bytes
+}
+
+/// Up to one place, and then from another.
+priv fn joined(bytes: Vec<u8>, to: u64, from: u64) -> Vec<u8> { let both: Vec<u8> = bytes[..to].to_vec(); both.push_bytes(bytes[from..]); both }
+
+/// Says it in as many parts as the network likes.
+fn Visit.hear_in_parts(mut v: Visit, mut t: std.Tape, bytes: Vec<u8>, is_all: bool) needs { Runtime } {
+    let from: u64 = 0
+    while from < bytes.len() && !v.is_over {
+        let to: u64 = std.num.min(from + 1 + t.pick(bytes.len()), bytes.len())
+        v.hear(bytes[from..to].to_vec(), is_all && to == bytes.len())
+        from = to
+    }
+    if bytes.is_empty() && !v.is_over { v.hear([], is_all) }
+}
+
+test "a path, a type and a signature may be anything" {
+    provide { std.sys.Clock.Test, OnRestate, Nobody.Serves } {
+        let key: restate.IdentityKey = restate.IdentityKey.parse("publickeyv1_w7YHemBctH5Ck2nQRQ47iBBqhNHy4FV7t2Usbye2A6f") ?? { assert false; return }
+        // Somebody who has no key writes what the token says of itself, and that is read before the signature is.
+        let deep: str = std.enc.base64_str(std.bytes.of_str("{\"alg\":${"[".repeat(100_000)}").view_of(), .UrlNoPad)
+        for token in ["", ".", "..", "...", "a.b.c", "$deep.e30.${"A".repeat(86)}", "é.é.é"] {
+            let (_, reply): (Exchange, Reply) = admit([key], Door { path: "/discover" }, restate.Signature { scheme: "v1", token: token.clone() })
+            assert reply.head is .Some(head) && head.status == 401
+        }
+    }
+    verify.property(.{ name: "any door", trials: 2_000 }) { mut t =>
+        let path: str = std.text.from_utf8_lossy(damaged(mut t, std.bytes.of_str(["/discover", "/health", "/invoke/Echo/say", "//", "/invoke//"][t.pick(5)])).view_of())
+        let content_type: str = std.text.from_utf8_lossy(damaged(mut t, std.bytes.of_str([restate.Version.V9.content_type(), restate.recovery.CONTENT_TYPE][t.pick(2)])).view_of())
+        provide { std.sys.Clock.Test, OnRestate, Nobody.Serves } { [200u16, 404, 415].any { status => status == Visit.to(path, content_type).head.status } }
+    }
+}

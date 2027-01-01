@@ -80,11 +80,11 @@ def refunded(id): return [what for path, what in Bank.done.values() if path == "
 
 def log_of(name): return open(os.path.join(work, name + ".log")).read()
 
-def request(port, path, body=None, method="POST"):
+def request(port, path, body=None, method="POST", timeout=30):
     data = None if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
     asked = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data, {"content-type": "application/json", "accept": "application/json"}, method=method)
     try:
-        with direct.open(asked, timeout=30) as response: status, text = response.status, response.read()
+        with direct.open(asked, timeout=timeout) as response: status, text = response.status, response.read()
     except urllib.error.HTTPError as error: status, text = error.code, error.read()
     try: return status, json.loads(text) if text else None
     except ValueError: return status, text.decode()
@@ -387,6 +387,45 @@ def wallet(process):
     expect("and the others go on", {answer for answer in at_once(*((f"Shop/c{n}/buy", order(f"c{n}", "pen", 1)) for n in range(5)))}, {(200, "Sent")})
     kill(crashing)
     expect("whoever started it sees nothing of it", (process.poll(), money()), (None, before - 45))
+    history(process)
+
+def history(process, clients=8, calls=40, wallets=4):
+    """Many use the same few wallets, and ask again and again by the same few ids, while the service is killed. Some hang up early, and never know
+    what came of it. Who called what when, and what it said, goes to `history.jsonl`: `wallet/history_tests.blood` looks for an order that explains it."""
+    done, lock, is_over = [], threading.Lock(), threading.Event()
+    def client(n):
+        r = random.Random()
+        for _ in range(calls):
+            wallet, what, id = r.randrange(wallets), r.choice(["fill", "pay", "pay", "give_back", "money"]), r.randrange(12)
+            cents = 10 + id if what == "fill" else 7 + 5 * id
+            body = {"fill": {"id": str(id), "cents": cents}, "pay": {"id": str(id), "cents": cents}, "give_back": str(id), "money": None}[what]
+            hangs_up = what != "money" and r.randrange(8) == 0
+            began = time.monotonic_ns()
+            try: status, said = request(INGRESS, f"/Wallet/shared-{wallet}/{what}", body, timeout=r.uniform(0.001, 0.03) if hangs_up else 30)
+            except OSError: status, said = None, None
+            ended = time.monotonic_ns()
+            assert status == 200 or hangs_up and status is None, (status, said)
+            with lock: done.append({"client": n, "wallet": wallet, "began": began, "ended": ended if status else None, "what": what, "id": id, "cents": cents,
+                                    "money": said if what in ("fill", "money") else None, "is_paid": said if what == "pay" else None})
+            # Whoever has hung up is somebody else from then on, as that call may still go on.
+            if status is None: n += clients
+    def killer():
+        nonlocal process
+        while not is_over.wait(0.002):
+            if len(done) < 50 * (len(killed) + 1): continue
+            dies(process)
+            process = start_example("wallet")
+            killed.append(process)
+    killed = []
+    kills = threading.Thread(target=killer)
+    kills.start()
+    with concurrent.futures.ThreadPoolExecutor(clients) as pool: [one.result() for one in [pool.submit(client, n) for n in range(clients)]]
+    is_over.set()
+    kills.join()
+    with open(os.path.join(examples, "history.jsonl"), "w") as file: file.writelines(json.dumps(one) + "\n" for one in sorted(done, key=lambda one: one["began"]))
+    unknown = sum(one["ended"] is None for one in done)
+    print(f"    {len(done)} calls, {len(killed)} kills, {unknown} that hung up")
+    expect("many use the same wallets while it is killed, and hang up", (len(done), len(killed) > 3, unknown > 0), (clients * calls, True, True))
 
 def warehouse(process):
     def book(id, qty, sku="pen", at="north"): return call(f"Warehouse/{at}/book", {"id": id, "sku": sku, "qty": qty})

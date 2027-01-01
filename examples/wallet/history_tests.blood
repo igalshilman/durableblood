@@ -1,0 +1,70 @@
+/// What many did with the same wallets on a real server, while the service was killed: `make e2e-actors` writes it down. Each answer has to be one
+/// that a wallet gives which does one thing after the other, at some moment between the question and the answer.
+namespace wallet;
+
+@derive(Copy, Eq, Hash, Show, std.Json, std.Variants)
+priv enum What { fill, pay, give_back, money }
+
+/// `money` and `is_paid` are what it said. Who hung up has neither, and no `ended`.
+@derive(std.Json)
+priv struct Said { client: u16, wallet: u64, began: u64, ended: Option<u64>, what: What, id: u64, cents: u64, money: Option<u64>, is_paid: Option<bool> }
+
+@derive(Copy, Eq, Hash, Show)
+priv struct Op { what: What, id: u64, cents: u64, money: Option<u64>, is_paid: Option<bool> }
+
+/// As `wallet.blood` has it, in two lists.
+@derive(Eq, Hash)
+priv struct Purse { money: u64, filled: Vec<u64>, paid: Vec<Option<u64>> }
+
+@derive(Copy)
+priv struct OneAtATime {}
+
+impl verify.Named<Op> for OneAtATime { fn action_name(_m: Self, a: Op) -> str { "$a" } }
+
+impl verify.Model<Purse, Op> for OneAtATime {
+    fn init(_m: Self, mut out: Vec<Purse>) { out.push(Purse { money: 0, filled: [0 for _ in 0..12], paid: [.None for _ in 0..12] }) }
+    /// Only what was asked is of interest here.
+    fn actions(_m: Self, _s: Purse, mut _out: Vec<Op>) {}
+    fn step(_m: Self, s: Purse, a: Op) -> Option<Purse> {
+        let n: Purse = s.clone()
+        let is_paid: bool = match a.what {
+            .fill => { if n.filled[a.id] == 0 { n.filled[a.id] = a.cents; n.money += a.cents }; false },
+            .pay => {
+                if n.paid[a.id].is_none() { let took: u64 = if n.money >= a.cents { a.cents } else { 0 }; n.paid[a.id] = .Some(took); n.money -= took }
+                (n.paid[a.id] ?? 0) > 0
+            },
+            .give_back => { if n.paid[a.id] is .Some(took) { n.money += took; n.paid[a.id] = .Some(0) }; false },
+            .money => false,
+        }
+        // A wallet that was filled says what was in it, and so does one that is asked again.
+        if a.money is .Some(said) && said != n.money || a.is_paid is .Some(said) && said != is_paid { .None } else { .Some(n) }
+    }
+}
+
+/// Of each wallet for itself.
+priv fn explained(all: Vec<Said>, shrink_replays: u64 = 2_000) -> verify.Proof<verify.Call<Op>> {
+    let calls: Vec<verify.Call<Op>> = [verify.Call<Op> { client: one.client, invoke_t: one.began, return_t: one.ended, key: one.wallet, op: Op { what: one.what, id: one.id, cents: one.cents, money: one.money, is_paid: one.is_paid } } for one in all]
+    verify.spec<OneAtATime, Purse, Op>(OneAtATime {}).try_linearizable(calls, .{ name: "wallets", shrink_replays })
+}
+
+priv fn history(path: str) -> Vec<Said> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } { [std.json.decode<Said>(line)? for line in std.text.lines(std.sys.Fs.read_text(path)?)] }
+
+test "one order explains what everybody was told" {
+    provide { std.sys.SystemFs } {
+        explained(history("examples/wallet/history.jsonl")?).assert_proved()
+        if std.sys.Fs.exists(".e2e/history.jsonl")? { explained(history(".e2e/history.jsonl")?).assert_proved() }
+    }
+}
+
+test "and none explains it once a single answer is another" {
+    provide { std.sys.SystemFs } {
+        let all: Vec<Said> = history("examples/wallet/history.jsonl")?
+        for i in [40u64, 100, 200, 300] {
+            let at: u64 = i
+            while all[at].money.is_none() { at += 1 }
+            let changed: Vec<Said> = all.clone()
+            changed[at].money = .Some((all[at].money ?? 0) + 1)
+            assert explained(changed, 0) is .Violated { .. }
+        }
+    }
+}
