@@ -194,9 +194,13 @@ Any other action can do several things at the same time, in tasks of its own. Wi
 of it again. When each part should be stored by itself, `start` one action for each in the handler. These tasks have the same 250 threads as the
 actions, and when all are taken they run one after another. If yours wait for each other, set a lower limit for the actions, so that there are threads left.
 
-On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends. When it crashes it ends too. Have whatever
-runs it start it again (`Restart=always`, `restart: always` or what it is called there), and Restate has the handlers go on. So don't keep
-anything in memory between requests: state belongs in an object.
+On SIGTERM or Ctrl-C a service finishes the actions that are running, for up to 9 seconds, and ends.
+
+A handler or action that divides by zero, or reads past the end of a list, takes its process with it. The service runs in two for that
+reason: the one you start only starts the other again when it crashes, and Restate has everything that was running continue there. Restate
+also tries the handler that crashed again, until you deploy a fix or kill it in the Restate UI, and each time the others are interrupted for
+a moment. So use `checked_add`, `get` and the like on what comes from outside. `main` runs in both processes up to `durable.serve`, so open no
+port and take no lock before it. Don't keep anything in memory between requests: state belongs in an object.
 
 Addresses and keys come from the environment, by `durable.Settings.get("BANK")` in an action with `needs { durable.Settings }`. Never write
 a key in a file here. In a test, `durable.Settings.Of([("BANK", "http://bank")])` says what is set. `std.sys.Env` is refused in actions, as it

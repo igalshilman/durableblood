@@ -34,7 +34,7 @@ priv fn echoes(seed: u64, faults: std.sim.NetFaults) -> u64 needs { Sockets, std
     for _ in 0u64..20_000 {
         for client in mut clients { client.goes_on() }
         for event in server.wait(.Some(std.sys.Clock.now() + 1_000_000))? {
-            let id: u64 = match event { .Met(id) | .Heard(id, _) | .Gone(id) => id, .Signal(_) => 0 }
+            let id: u64 = match event { .Met(id) | .Heard(id, _) | .Gone(id) => id, .Signal(_) | .Alone => 0 }
             assert !gone.contains(id)
             if event is .Gone(_) { gone.push(id); continue }
             if event is .Heard(_, said) { server.send(id, said.clone()) }
@@ -81,6 +81,24 @@ test "a signal is an event, and then nobody new is let in" {
         let .Ok(happened) = move events else { assert false; return }
         assert happened.len() == 1 && happened[0] is .Signal(.Term) && !is_let_in
         assert std.sys.Signals.TestControl.open_count() == 0 && std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+test "it hears when the process that holds the other end of a pipe is gone" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test } {
+        // A connection that is over reads like a pipe that is.
+        let port: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move port)
+        let other: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(port) ?? 0), .None)?
+        defer std.sys.Net.close_quiet(move other)
+        let tie: std.os.Fd = std.sys.Net.accept(port)?
+        defer std.sys.Net.close_quiet(move tie)
+        let server: Loop = Loop.open(std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?, [], .Some(tie.borrow().raw_fd()))?
+        defer server.close()
+        let before: Vec<Event> = server.wait(.Some(std.sys.Clock.now() + 1_000_000))?
+        std.sys.Net.shutdown_write(other)?
+        let after: Vec<Event> = server.wait()?
+        assert before.is_empty() && after.len() == 1 && after[0] is .Alone
     }
 }
 

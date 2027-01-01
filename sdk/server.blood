@@ -14,9 +14,12 @@ pub bundle Live = { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, OnRestat
 /// performed, and may wait in it: there can be about 250 of those at once. Or as many of each as `actions` says, when that is less, and
 /// more wait for their turn. A handler that waits takes a little memory, and nothing else.
 ///
-/// On SIGTERM or Ctrl-C it finishes the actions that go on, for up to 9 seconds, and ends. When it crashes it ends too:
-/// have whatever runs it start it again, and Restate has the handlers go on where they were.
-pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions, Runtime, pulse.Sockets, Web, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+/// On SIGTERM or Ctrl-C it finishes the actions that go on, for up to 9 seconds, and ends.
+///
+/// It serves from another process, a copy of this one, so `main` runs in both up to here. When a handler or an action crashes it takes
+/// that process with it. There is a new one at once, and Restate has all that was going on go on there.
+pub fn serve(port: u16 = 9080, actions: u64 = AS_MANY_AS_CAN_BE) needs { Actions, Runtime, pulse.Sockets, Web, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if watches() { std.sys.Process.exit(watch()?) }
     let at: u16 = port_of(std.sys.Env.var("PORT"), port)
     let keys: Vec<restate.IdentityKey> = keys_of(std.sys.Env.var(KEYS))?
     let listener: std.os.Fd = http.listen_on(http.ANY_ADDR, at) catch { std.sys.IoError { kind, path } => fail at_port(kind, path, at) }

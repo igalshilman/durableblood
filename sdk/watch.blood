@@ -1,0 +1,69 @@
+/// A handler that divides by zero ends the whole process: Blood has no way to go on after that. So the process that is started
+/// doesn't serve. It starts itself once more, that one does, and when it crashes there is another.
+namespace durable;
+
+/// In the environment of the one that serves.
+priv const SERVES: str = "DURABLE_SERVES"
+
+/// In nanoseconds: between two looks at the one that serves, and how long one that crashes at once has to wait.
+priv const A_LOOK: u64 = 100_000_000
+priv const A_BREAK: u64 = 1_000_000_000
+
+/// What a Blood program that crashes ends with.
+priv const CRASHED: u8 = 101
+
+/// Whether this process is to have another one serve.
+fn watches() -> bool needs { std.sys.Env, std.sys.Process } { std.sys.Env.var(SERVES).is_none() && std.sys.allows_native_spawn() }
+
+/// Until the one that serves ends by itself, or is told to stop. Gives the code to end with.
+fn watch() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let command: std.sys.Command = itself()?
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Int])?
+    defer forget_signals(move signals)
+    loop {
+        let began: u64 = std.sys.Clock.now()
+        // Nobody writes to its input. That ends when this process is gone, and then so does the other. The signals that a terminal
+        // sends to both would come twice, so it has a group of its own.
+        let serves: std.sys.IoChild = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+        let is_stopped: bool = false
+        let ended = try until_over(mut serves, signals, mut is_stopped)
+        serves.abort()
+        let exit: std.sys.Exit = ended?
+        if is_stopped || !is_crash(exit) { return code_of(exit) }
+        let pause: u64 = pause_after(std.sys.Clock.now() - began)
+        std.sys.Stdio.eprintln("the service crashed (${why(exit)}), and starts again")
+        if pause > 0 && std.sys.Signals.wait(signals, .Some(pause))? is .Some(_) { return 0 }
+    }
+}
+
+/// Passes on what signals there are until then.
+priv fn until_over(mut serves: std.sys.IoChild, signals: std.sys.SignalWatcher, mut is_stopped: bool) -> std.sys.Exit needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    loop {
+        if std.sys.Signals.wait(signals, .Some(A_LOOK))? is .Some(signal) {
+            is_stopped = true
+            let _told = try std.sys.Process.kill(serves.pid().to_u64(), signal.number())
+        }
+        if serves.try_wait()? is .Some(exit) { return exit }
+    }
+}
+
+fn is_crash(exit: std.sys.Exit) -> bool { match exit { .Code(code) => code == CRASHED, .Signal(_) | .Unknown => true } }
+
+fn code_of(exit: std.sys.Exit) -> u8 { if exit is .Code(code) { code } else { 1 } }
+
+priv fn why(exit: std.sys.Exit) -> str { match exit { .Code(code) => "exit code $code", .Signal(number) => "signal $number", .Unknown => "nobody knows why" } }
+
+/// None, as Restate waits longer and longer by itself before it has a handler go on that crashes each time. But one that can't even
+/// start would keep a core busy.
+fn pause_after(lived: u64) -> u64 { if lived < A_BREAK { A_BREAK } else { 0 } }
+
+priv fn itself() -> std.sys.Command needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command(std.sys.Process.self_path()?)
+    let at: u64 = 1
+    while std.sys.Env.arg(at) is .Some(one) { command.args.push(one.clone()); at += 1 }
+    let all: Vec<str> = durable.environment().map { one => "${one.0}=${one.1}" }
+    all.push("$SERVES=1")
+    std.sys.Command { env: .Some(all), ..command }
+}
+
+priv fn forget_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } { let _closed = try signals.close() }

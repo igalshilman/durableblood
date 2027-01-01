@@ -89,6 +89,16 @@ def request(port, path, body=None, method="POST"):
     try: return status, json.loads(text) if text else None
     except ValueError: return status, text.decode()
 
+def dies(process):
+    """The one that is started is killed, and the one that serves goes with it."""
+    serve = watched(process)
+    process.kill()
+    process.wait()
+    def is_there(pid):
+        try: os.kill(pid, 0); return True
+        except ProcessLookupError: return False
+    eventually("nobody is left", lambda: serve and not any(map(is_there, serve)), 5)
+
 def eventually(what, check, seconds=20):
     until = time.time() + seconds
     while True:
@@ -110,6 +120,7 @@ def send(path, body):
     return sent["invocationId"]
 
 def outcome(invocation): return request(INGRESS, f"/restate/invocation/{invocation}/attach", method="GET")
+def kill(invocation): return request(ADMIN, f"/invocations/{invocation}/kill", method="PATCH")
 def resolve(awakeable, value): return request(INGRESS, f"/restate/awakeables/{awakeable}/resolve", value)
 def cancel(invocation): return request(ADMIN, f"/invocations/{invocation}/cancel", method="PATCH")
 
@@ -156,8 +167,7 @@ def shop(process):
 
     invocation = send("Shop/checkout", order("s41", "slow"))
     eventually("the bank has the money", lambda: charged("s41"))
-    process.kill()
-    process.wait()
+    dies(process)
     process = start_example("shop")
     expect("the shop crashes, and the order goes through", outcome(invocation), (200, "payment-s41"))
     expect("and it is paid once", charged("s41"), [1500])
@@ -171,8 +181,7 @@ def shop(process):
 
     invocation = waits(send("Shop/checkout", order("4", cents=200_000)))
     approval = id_in_log("shop", r"approve 4\? (\S+)")
-    process.send_signal(signal.SIGKILL)
-    process.wait()
+    dies(process)
     resolve(approval, True)
     time.sleep(0.5)
     start_example("shop")
@@ -191,7 +200,11 @@ def shop(process):
     results = at_once(*(("Shop/checkout", order(str(n))) for n in range(10, 15)))
     expect("five want the last one", sorted(status for status, _ in results), [200, 410, 410, 410, 410])
 
-def transfer(_):
+def watched(process):
+    """The one that serves, for the one that is started."""
+    return [int(pid) for pid in subprocess.run(["pgrep", "-P", str(process.pid)], capture_output=True, text=True).stdout.split()]
+
+def transfer(process):
     def run(source, to, cents): return "Transfer/run", {"from": source, "to": to, "cents": cents}
     for account in ("ann", "bob"):
         call(f"Account/{account}/open")
@@ -203,6 +216,10 @@ def transfer(_):
     at_once(*(run(*(("ann", "bob") if n % 2 else ("bob", "ann")), 10 + n) for n in range(10)))
     eventually("as much money as before", lambda: sum(call(f"Account/{who}/balance")[1] for who in ("ann", "bob")) == 200)
     expect("as much money as before", True, True)
+    [serves] = watched(process)
+    os.kill(serves, signal.SIGKILL)
+    expect("the one that serves is killed, and there is another", call(*run("ann", "bob", 1))[0], 200)
+    expect("started by the same", (len(watched(process)), watched(process) != [serves], log_of("transfer").count("and starts again")), (1, True, 1))
 
 def signup(_):
     invocation = waits(send("Signup/run", "ann@example.com"))
@@ -333,8 +350,7 @@ def wallet(process):
     crashed = send("Shop/6/buy", order("6", "ring", 99_00 + 1_00))
     permit = asked("ring")
     call("Wallet/ann/fill", {"id": "gift", "cents": 100_00})
-    os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+    dies(process)
     process = start_example("wallet")
     resolve(permit, True)
     expect("it crashes, and runs again", outcome(crashed), (200, "Sent"))
@@ -351,6 +367,13 @@ def wallet(process):
     many = [(f"Shop/m{n}/buy", order(f"m{n}", "pen", 1)) for n in range(40)]
     expect("many at once", {answer for answer in at_once(*many)}, {(200, "Sent")})
     expect("each pays once", money(), before - 40)
+
+    call("Wallet/rich/fill", {"id": "first", "cents": 1})
+    crashing = send("Wallet/rich/fill", {"id": "second", "cents": 2**64 - 1})
+    eventually("more money than fits in a number crashes the service, again and again", lambda: log_of("wallet").count("and starts again") >= 3)
+    expect("and the others go on", {answer for answer in at_once(*((f"Shop/c{n}/buy", order(f"c{n}", "pen", 1)) for n in range(5)))}, {(200, "Sent")})
+    kill(crashing)
+    expect("whoever started it sees nothing of it", (process.poll(), money()), (None, before - 45))
 
 def never_reads(port):
     """Asks for the manifest again and again, and takes nothing of what it is sent."""

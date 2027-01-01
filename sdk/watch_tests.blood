@@ -1,0 +1,15 @@
+/// When a service that ended is started again. That it is, and what becomes of the handlers, is in `sdk/e2e`.
+namespace durable;
+
+test "only a service that crashed starts again" {
+    // The system kills one that takes too much memory.
+    assert is_crash(.Code(101)) && is_crash(.Signal(9))
+    // It was stopped, or there is no port for it.
+    assert !is_crash(.Code(0)) && !is_crash(.Code(1))
+}
+
+test "whoever started it hears how it ended" { assert [code_of(.Code(0)), code_of(.Code(1)), code_of(.Signal(9))] == [0, 1, 1] }
+
+test "one that served for a while starts again at once, and one that can't start waits" {
+    assert pause_after(60_000_000_000) == 0 && pause_after(1_000_000) == 1_000_000_000
+}

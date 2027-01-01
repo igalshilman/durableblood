@@ -140,7 +140,8 @@ then free for another one, so thousands can wait at the same time in one process
 one after the other or several at once, and one thread waits for the answers to all of them. Any other action is a task with a stack and a thread of its own. It can wait anywhere, and start more tasks. About 250 of those run at once, and
 they never take the threads of the handlers.
 Each result is stored as soon as it's there, and a handler can go on with the first one.
-When you stop a service it finishes the actions that are running. When it crashes it ends, so have whatever runs it start it again.
+When you stop a service it finishes the actions that are running. When a handler crashes, say because it divides by zero, the service starts
+again by itself in well under a second, and everything else that was running continues where it was.
 HTTP/1.1 isn't supported.
 
 A service answers whoever reaches its port, until you give it the public key of your Restate server in `RESTATE_IDENTITY_KEYS`. Then
