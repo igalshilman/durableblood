@@ -273,6 +273,7 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 | `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
 | `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. In a handler with a journal it is `call` and `run` instead |
 | `let paid = Bank.pay.start_as("name", x)?`, `let sent = post.start_as("name", x)?`, then `paid.wait()?`, `sent.wait()?` | several at the same time: start all of them, then wait for each. They are `durable.Pending<T>`, and a `Vec` of them will do. An action begins when the actor waits for one |
+| `durable.Actor.first([paid.slot(), sent.slot()])?` | the index of the first to come. `wait` has its result, and the others go on |
 | `durable.Actor.key()`, `.header("..")`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, a header of the request, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
 
 - **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
@@ -282,6 +283,8 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 - **Cancelled**, the next call or the one it waits for is cancelled too, and says what it did, until one fails with
   `durable.CANCELLED`. Commits and actions go on. An actor that calls nobody asks, `durable.Actor.is_cancelled()?`, where it can still stop.
 - **Of actions at the same time, all are performed again after a crash**, and when one of them has to be tried again. They get the same `once`.
+- **Not to wait for ever**, start a call of a handler with a journal that does nothing but `durable.sleep(ms)?`, and take the `first`: see `Family.may_buy` in
+  [the wallet](https://github.com/igalshilman/durableblood/blob/main/examples/wallet/wallet.blood). After a crash another one may be the first. So decide by it, commit that, and go by what is committed.
 - A handler of an actor that waits holds its key, as an `Exclusive` one. Views go on.
 
 A test has an actor crash once, wherever it waits: `crashes: 1` in `Start`, unless you say `0`. `end.performed(..)` tells what

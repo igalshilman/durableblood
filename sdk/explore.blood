@@ -576,7 +576,7 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
     }
     // They are performed in the order they were started, but any that the handler waits for may be ahead of the others. Another
     // one is there early.
-    let can_come_late: bool = ran.target.kind != .Actor && slots.any { slot => {
+    let can_come_late: bool = (ran.target.kind != .Actor || slots.len() > 1) && slots.any { slot => {
         let command: Command = ran.entries[slot.index()].command
         !(command is .Run { .. }) || story.spent.cancellations < bounds.cancellations && !is_steady(command)
     } }
@@ -594,11 +594,14 @@ fn Story.every_result(story: Story, at: u64, slots: Vec<Slot>, bounds: Bounds, m
     if under_way.is_empty() { return }
     // Either a result is stored before the next one is performed, or none before all are. What is between would only make more stories.
     if to_perform.is_empty() || under_way.len() == 1 {
-        let later: Story = story.clone()
-        let i: u64 = under_way[0]
-        let result = std.mem.take(mut later.calls[at].entries[i].under_way)
-        if result is .Some(came) { later.settle(at, i, came.clone(), "world: the result of ${ran.entries[i].command} is stored") }
-        next.push(later)
+        for i in under_way {
+            // Which one is stored first matters only to a handler that takes the first.
+            if i != under_way[0] && !(slots.len() > 1 && slots.contains(Slot { raw: i.to_u32() })) { continue }
+            let later: Story = story.clone()
+            let result = std.mem.take(mut later.calls[at].entries[i].under_way)
+            if result is .Some(came) { later.settle(at, i, came.clone(), "world: the result of ${ran.entries[i].command} is stored") }
+            next.push(later)
+        }
     }
     let worked: Vec<str> = [ran.entries[i].command.as_step() ?? "" for i in under_way if ran.entries[i].under_way is .Some(.Ok(_))]
     if to_perform.is_empty() && !worked.is_empty() && ran.target.kind != .Actor && story.spent.lost_answers < bounds.lost_answers {

@@ -161,6 +161,50 @@ test "an actor does several things at the same time" {
     }
 }
 
+/// Time passes in a handler with a journal, as an actor can't sleep.
+@derive(Service)
+priv fn Clock.pass(ms: u64) needs { Journal } fails { Stop } { durable.sleep(ms)? }
+
+@derive(Service)
+priv fn Clerk.price(what: str) -> u64 needs { Journal } fails { Stop } { durable.sleep(what.len() * 100)?; 5 }
+
+/// Asks for the price, but not for long.
+@derive(ActorHandler)
+priv fn Shop.ask(what: str) -> Option<u64> needs { Actor } fails { Stop } {
+    let price: Pending<u64> = Clerk.price.start_as("price", what)?
+    let late: Pending<Nothing> = Clock.pass.start_as("late", 400)?
+    if Actor.first([price.slot(), late.slot()])? == 0 { .Some(price.wait()?) } else { .None }
+}
+
+test "an actor waits for an answer, but not for long" {
+    provide { Purses, Shop.ask.Serves, Clerk.price.Serves, Clock.pass.Serves } {
+        let stories = explore(Shop.ask_handler.of("ann"), "pen", RICH)
+        stories.expect_sometimes("there is one in time") { end => end.outcome == .Returned(.Some(5)) }
+        stories.expect_sometimes("it is late") { end => end.outcome == .Returned(.None) }
+        stories.expect_always("nobody is asked twice") { end => end.called(Clerk.price_handler) == ["pen"] }
+    }
+}
+
+/// Has two packed, and takes the first.
+@derive(ActorHandler)
+priv fn Shop.wrap_either() -> u64 needs { Actor } fails { Stop } {
+    let pen: Pending<u64> = Shop.wrap.start_as("pen", "pen")?
+    let book: Pending<u64> = Shop.wrap.start_as("book", "book")?
+    (if Actor.first([pen.slot(), book.slot()])? == 0 { pen } else { book }).wait()?
+}
+
+test "it goes on with what is done first" {
+    provide { Purses, Shop.wrap.Acts, Shop.wrap_either.Serves } {
+        let stories = explore(Shop.wrap_either_handler.of("ann"), Nothing {}, RICH)
+        stories.expect_sometimes("the pen") { end => end.outcome == .Returned(3) }
+        stories.expect_sometimes("the book") { end => end.outcome == .Returned(4) }
+        stories.expect_sometimes("first the pen, and the book after a crash") { end => end.outcome == .Returned(4) && end.performed(Shop.wrap_action) == ["pen", "book", "book"] }
+        // Without a crash the pen was packed for nothing only if the book overtook it.
+        let calm = explore(Shop.wrap_either_handler.of("ann"), Nothing {}, Start { crashes: 0, ..RICH })
+        calm.expect_sometimes("the book, while the pen is packed as well") { end => end.outcome == .Returned(4) && end.performed(Shop.wrap_action) == ["pen", "book"] }
+    }
+}
+
 test "and calls several others, which are all cancelled with it" {
     provide { Purses, Shop.pay_both.Serves } {
         let start = Start { state: [BALANCE.of("ann").holding(100), BALANCE.of("bob").holding(10)], failures: 0 }

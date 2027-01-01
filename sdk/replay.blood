@@ -127,14 +127,8 @@ pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
     fn enter(move attempt: Attempt) { put_back(all, attempt) }
     fn leave() -> Attempt { lift(all) }
     fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })? }
-    fn first(slots: Vec<Slot>) -> u64 fails { Stop } {
-        // In a replay it is there.
-        if std.sync.Shared.with_mutex<Vec<Place>, Result<Option<u64>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.known(slots) })? is .Some(which) { return which }
-        let a: Attempt = lift(all)
-        let came = try a.first(slots)
-        put_back(all, a)
-        came?
-    }
+    fn first(slots: Vec<Slot>) -> u64 fails { Stop } { first_of(all, slots)? }
+    fn soonest(slots: Vec<Slot>) -> u64 fails { Stop } { first_of(all, slots)? }
     fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Option<str>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.take(slot) })? }
     fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })?.slot }
     fn finish(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.finish(slot); put_back(all, a); came? }
@@ -161,6 +155,15 @@ priv fn mine(mut all: Vec<Place>) -> u64 {
 /// step would be most of the work.
 priv fn lift(all: std.sync.Shared<Mutex<Vec<Place>>>) -> Attempt {
     std.sync.Shared.with_mutex<Vec<Place>, Attempt>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); std.mem.replace(mut all[at].attempt, nobody()) })
+}
+
+priv fn first_of(all: std.sync.Shared<Mutex<Vec<Place>>>, slots: Vec<Slot>) -> u64 needs { News } fails { Stop } {
+    // In a replay it is there.
+    if std.sync.Shared.with_mutex<Vec<Place>, Result<Option<u64>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.known(slots) })? is .Some(which) { return which }
+    let a: Attempt = lift(all)
+    let came = try a.first(slots)
+    put_back(all, a)
+    came?
 }
 
 priv fn put_back(all: std.sync.Shared<Mutex<Vec<Place>>>, move attempt: Attempt) {

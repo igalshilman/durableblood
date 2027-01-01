@@ -18,6 +18,8 @@ priv enum Deed {
     Work(u64)
     /// Starts a call and two actions, and waits for them: one of these first, or the call.
     Juggle(u64)
+    /// Starts an action, and a call or another action, and takes what comes first. Then perhaps the other.
+    Race(u64)
     /// Something that never works, and is tried twice.
     Strain
 }
@@ -50,6 +52,14 @@ priv fn acts(deeds: Vec<Deed>) -> Vec<str> needs { Actor } fails { Stop } {
                 let toils: Pending<u64> = (if n == 3 { WORK_TWICE } else { WORK }).start_as("toil $i", 2)?
                 if n == 0 { seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?); seen.push(heard(try works.wait())?) }
                 else { seen.push(heard(try works.wait())?); seen.push(heard(try asks.wait())?); seen.push(heard(try toils.wait())?) }
+            },
+            .Race(n) => {
+                let other: Pending<u64> = if n == 0 { WORK.start_as("work $i", 1)? } else { PEER.of("k").start_as("ask $i", n)? }
+                let toils: Pending<u64> = (if n == 3 { WORK_TWICE } else { WORK }).start_as("toil $i", 2)?
+                let first: u64 = Actor.first([other.slot(), toils.slot()])?
+                seen.push("$first")
+                Actor.commit([NOTE_KEPT.set(first)])?
+                if n != 1 { seen.push(heard(try (if first == 0 { toils } else { other }).wait())?) }
             },
             .Strain => seen.push(heard(try WORK_TWICE.run_as("strain $i", 1))?),
         }
@@ -101,6 +111,8 @@ priv struct Keeper {
     priv performed: Vec<str> = [],
     /// Whether an action takes a while, and others are over before it.
     priv takes_time: bool = false,
+    /// It may go on with something else than what it waits for.
+    priv takes_first: bool = false,
 }
 
 priv fn Keeper.new() -> Keeper {
@@ -131,7 +143,7 @@ priv fn Keeper.tell(mut k: Keeper, said: Vec<u8>, is_lost: bool) needs { Actions
     if is_lost { k.is_down = true; return }
     let decoder: restate.Decoder<restate.recovery.MessageType> = restate.Decoder.new<restate.recovery.MessageType>()
     decoder.push(std.mem.take(mut k.visit.said).view_of())
-    let is_waiting: bool = k.awaited.is_some()
+    let is_waiting: bool = k.awaited.is_some() && !k.takes_first
     while decoder.next()? is .Some(raw) {
         assert !is_waiting || raw.header.ty is .CancelInvocationAction
         k.obey(raw)?
@@ -237,6 +249,7 @@ priv fn Keeper.called(k: Keeper) -> Vec<str> { ["$key ${(k.asked.get_cloned(key)
 priv fn act_through(mut t: std.Tape, input: str) -> Keeper needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault } {
     let k: Keeper = Keeper.new()
     k.takes_time = true
+    k.takes_first = input.contains("Race")
     let has_crashed: bool = false
     for _ in 0..500 {
         if k.output.is_some() { break }
@@ -300,6 +313,16 @@ priv const ANY_TIME: Start = Start { state: [NOTE_KEPT.of("key").holding(7)], ca
 test "whatever happens to an actor on the real state machine is one of the stories" {
     verify.property(.{ name: "an actor is foretold", trials: 1_000 }) { mut t =>
         let deeds: Vec<Deed> = some_deeds(mut t, 5)
+        let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
+        let there: Keeper = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
+        is_foretold(mut t, deeds, stories, there)
+    }
+}
+
+test "and so is what happens to one that goes on with what comes first" {
+    verify.property(.{ name: "one that takes the first is foretold", trials: 200 }) { mut t =>
+        let race: Deed = .Race(t.pick(4))
+        let deeds: Vec<Deed> = if t.bool() { [some_deed(mut t), race] } else { [race, if t.bool() { .Read } else { .Ask(1) }] }
         let stories: Stories<Vec<str>> = provide { Journal.Model, Actor.Handlers, Actor.World } { explore(ACTING.of("key"), deeds, ANY_TIME) }
         let there: Keeper = provide { std.sys.Clock.Test, Actor.World, OnRestate, Actor.Handlers } { act_through(mut t, std.json.encode(deeds))? }
         is_foretold(mut t, deeds, stories, there)
@@ -430,6 +453,20 @@ test "what fails waits for the others, and then it runs again" {
     }
 }
 
+test "who takes the first does with the one that worked" {
+    provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
+        let works_first: Visit = opening("/invoke/Tired/does either", 1)
+        works_first.perform(1)
+        assert works_first.text().contains("1 2")
+        // The busy one has to be tried again, and only another attempt can. Not if the other one works.
+        let fails_first: Visit = opening("/invoke/Tired/does either", 1)
+        fails_first.perform(0)
+        assert fails_first.said.is_empty() && fails_first.going_on.len() == 1
+        fails_first.perform(0)
+        assert fails_first.text().contains("1 2")
+    }
+}
+
 test "an action that was started and isn't waited for is a mistake" {
     provide { std.sys.Clock.Test, Half.World, OnRestate, Tired.Handlers } {
         assert opening("/invoke/Tired/forgets", 1).text().contains("starts work, and never waits for it")
@@ -447,6 +484,7 @@ priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
 
 priv const CALLS_TWO: Handler<Nothing, str> = Handler { service: "Tired", name: "calls two", kind: .Actor }
 priv const DOES_TWO: Handler<Nothing, u64> = Handler { service: "Tired", name: "does two", kind: .Actor }
+priv const DOES_EITHER: Handler<Nothing, str> = Handler { service: "Tired", name: "does either", kind: .Actor }
 priv const FORGETS: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "forgets", kind: .Actor }
 
 priv fn calls_two() -> str needs { Actor } fails { Stop } {
@@ -460,6 +498,13 @@ priv fn does_two() -> u64 needs { Actor } fails { Stop } {
     two.wait()? + one.wait()?
 }
 
+/// As `does_two`, but one will do.
+priv fn does_either() -> str needs { Actor } fails { Stop } {
+    let (one, two): (Pending<u64>, Pending<u64>) = (WORK.start_as("one", 1)?, WORK.start_as("two", 2)?)
+    let first: u64 = Actor.first([one.slot(), two.slot()])?
+    "$first ${(if first == 0 { one } else { two }).wait()?}"
+}
+
 layer Tired.Handlers: Handlers needs { Actor, Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(TIRED) { _ => WORK_TWICE.run_as("work", 1)? }?
@@ -469,6 +514,7 @@ layer Tired.Handlers: Handlers needs { Actor, Journal } {
         call.on(WHOSE) { _ => Actor.header("x-who") ?? "nobody" }
         call.on(CALLS_TWO) { _ => calls_two()? }?
         call.on(DOES_TWO) { _ => does_two()? }?
+        call.on(DOES_EITHER) { _ => does_either()? }?
         call.on(FORGETS) { _ => let _ = WORK.start_as("one", 1)?; Nothing {} }?
         call.on(SPEAK) { words => "$words!" }
     }

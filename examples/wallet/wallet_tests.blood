@@ -83,6 +83,16 @@ test "a family hears what it has together" {
     }
 }
 
+test "who hears nothing from the guard in time may not" {
+    provide { durable.Anything, Wallet.Handlers } {
+        let order = Order { id: "7", who: "ann", item: "boat", cents: 100_00 }
+        let stories = durable.explore(Family.may_buy_handler.of("smith"), order, durable.Start { failures: 0 })
+        stories.expect_sometimes("the guard says yes") { end => end.outcome == .Returned(true) }
+        stories.expect_always("then it was in time") { end => end.outcome != .Returned(true) || end.asked(ask_guard_action).len() == 1 }
+        stories.expect_sometimes("nobody answers") { end => end.outcome == .Returned(false) && end.time() >= PATIENCE_MS }
+    }
+}
+
 test "views read" {
     provide { durable.Anything, Wallet.Handlers } {
         let start = durable.Start { state: [MONEY.of("ann").holding(5), PAID.at("b").of("ann").holding(1), PAID.at("a").of("ann").holding(0)] }

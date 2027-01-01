@@ -339,6 +339,8 @@ def wallet(process):
     expect("an actor's action may take longer than Restate waits", call("Shop/3/buy", order("3", "anvil", 10)), (200, "Sent"))
     expect("and happens once", log_of("wallet").count("ships anvil"), 1)
 
+    expect("who hears nothing in time goes on without", call("Family/smith/may_buy", order("8", "castle", 5)), (200, False))
+
     def asked(id): return id_in_log("wallet", rf"May ann buy {id}\? (\S+)")
     bought = send("Shop/4/buy", order("4", "bike", 100_00))
     resolve(asked("bike"), True)

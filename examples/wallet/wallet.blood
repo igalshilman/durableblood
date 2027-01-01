@@ -94,9 +94,23 @@ pub fn Family.share(names: Vec<str>) -> u64 needs { durable.Actor } fails { dura
     cents
 }
 
+/// Asks the guard, and takes no answer in time for a no.
+@derive(durable.ActorHandler)
+pub fn Family.may_buy(order: Order) -> bool needs { durable.Actor } fails { durable.Stop } {
+    let answer: durable.Pending<bool> = Guard.allows.start_as("ask", order)?
+    let late: durable.Pending<durable.Nothing> = Guard.sleeps.start_as("late", PATIENCE_MS)?
+    durable.Actor.first([answer.slot(), late.slot()])? == 0 && answer.wait()?
+}
+
 // --- Those with a journal, which an actor calls like any other
 
 pub const ALLOWED: durable.Awakeable<bool> = durable.Awakeable { name: "allowed" }
+
+pub const PATIENCE_MS: u64 = 2_000
+
+/// An actor can't sleep, so it calls somebody who does.
+@derive(durable.Service)
+pub fn Guard.sleeps(ms: u64) needs { durable.Journal } fails { durable.Stop } { durable.sleep(ms)? }
 
 /// Asks a person.
 @derive(durable.Service)
@@ -114,5 +128,5 @@ pub fn Returns.fetch(order: Order) needs { durable.Journal } fails { durable.Sto
 
 pub bundle Wallet.Handlers = {
     durable.Nobody.Serves, Wallet.fill.Serves, Wallet.pay.Serves, Wallet.give_back.Serves, Wallet.money.Serves, Wallet.payments.Serves,
-    Shop.buy.Serves, Family.share.Serves, Guard.allows.Serves, Letters.write.Serves, Returns.fetch.Serves,
+    Shop.buy.Serves, Family.share.Serves, Family.may_buy.Serves, Guard.allows.Serves, Guard.sleeps.Serves, Letters.write.Serves, Returns.fetch.Serves,
 }

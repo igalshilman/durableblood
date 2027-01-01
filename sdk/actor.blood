@@ -11,6 +11,8 @@ namespace durable;
 pub shareable service Actor {
     /// See `Journal.issue`.
     fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop };
+    /// Waits until one of them has its result, and gives its place among them.
+    fn soonest(slots: Vec<Slot>) -> u64 fails { Stop };
     /// Waits for its result.
     fn finish(slot: Slot) -> Option<str> fails { Stop };
     fn running() -> Invocation;
@@ -100,6 +102,13 @@ pub fn Action.start_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action
 pub struct Pending<T> { priv slot: Slot }
 
 pub fn Pending.wait<T: std.Json>(move pending: Pending<T>) -> T needs { Actor } fails { Stop } { kept_as<T>(Actor.finish(pending.slot)? ?? "null")? }
+
+/// For `durable.Actor.first`.
+pub fn Pending.slot<T>(pending: Pending<T>) -> Slot { pending.slot }
+
+/// Waits until one of them has its result, and gives its place in the list. `wait` has the result then, and the others go on. After a crash
+/// another one may be the first, so commit what was decided before anything depends on it.
+pub fn Actor.first(slots: Vec<Slot>) -> u64 needs { Actor } fails { Stop } { Actor.soonest(slots)? }
 
 /// Does it, and gives back what comes of it.
 priv fn found(command: Command) -> Option<str> needs { Actor } fails { Stop } { Actor.finish(Actor.begin(command, nothing_to_say, nothing_to_say)?)? }

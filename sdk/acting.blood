@@ -16,8 +16,8 @@ struct Acting {
     /// The actions that nobody began.
     priv to_begin: Vec<Try> = [],
     priv going_on: Vec<Try> = [],
-    /// Why it has to run again, once the others that go on are over: else the next attempt would perform them beside this one.
-    priv failed: Option<str> = .None,
+    /// The actions that are to be tried again, and why. Only the next attempt can do that.
+    priv failed: Vec<(Slot, str)> = [],
 }
 
 /// An answer to come.
@@ -70,7 +70,7 @@ priv fn Acting.begin(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire
 }
 
 /// The result of an action.
-priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.RunExitResult) -> bool needs { restate.Wire } {
+priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.RunExitResult) -> bool needs { restate.Wire, std.sys.Clock } {
     let .Some(nth) = s.going_on.find_index({ other => other.slot == one.slot }) else { return false }
     let _ = s.going_on.try_remove(nth)
     if s.vm.state() == .Closed { return false }
@@ -81,19 +81,16 @@ priv fn Acting.came(mut s: Acting, mut a: Attempt, one: Try, result: restate.Run
         .RetryableFailure { error, .. } => if one.retry is .AtMost(most) && one.failed + 1 >= most { a.settle(at, .Err(Failure { message: error.message.clone() })) } else {
             // There is no journal that knows. If this fails Restate was told.
             if one.retry is .AtMost(_) { let _noted = try s.vm.state_set(.SystemInvocation, failures_of(one), std.bytes.of_str("${one.failed + 1}")) }
-            s.failed = .Some(error.message.clone())
+            s.failed.push((one.slot, error.message.clone()))
         },
     }
-    let .Some(why) = s.failed.clone() else { return true }
-    // Restate has it run again, after a while.
-    if s.going_on.is_empty() { s.vm.notify_error(restate.Error.new(500, why)) }
-    false
+    // It may do with what came of another one.
+    s.more(mut a)
 }
 
 /// Does what the handler did, and tells whether there is more for it to know.
 priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire, std.sys.Clock } {
-    if s.vm.state() == .Closed || s.failed.is_some() { return false }
-    let before: u64 = a.settled.len()
+    if s.vm.state() == .Closed { return false }
     for at in s.written..a.entries.len() {
         let written = try s.write(mut a, at)
         // Restate was told.
@@ -114,8 +111,11 @@ priv fn Acting.more(mut s: Acting, mut a: Attempt) -> bool needs { restate.Wire,
         s.waits[i] = Awaits { is_to_cancel: true, callee_id: "", ..waits.clone() }
         if !waits.callee_id.is_empty() { let _asked = try s.vm.cancel_invocation(waits.callee_id) }
     }
-    if a.settled.len() > before { return true }
-    if a.rest is .Waits(slots) { s.start_tries(mut a, slots) }
+    if a.settled.len() > a.seen { return true }
+    let .Waits(slots) = a.rest.clone() else { return false }
+    let .Some(nth) = s.failed.find_index({ one => slots.contains(one.0) }) else { s.start_tries(mut a, slots); return false }
+    // It runs again, after a while. But not before the others that go on are over: the next attempt would perform them beside this one.
+    if s.going_on.is_empty() { s.vm.notify_error(restate.Error.new(500, s.failed[nth].1.clone())) }
     false
 }
 
