@@ -1,34 +1,16 @@
 /// What a process remembers, and what it forgets.
 namespace durable;
 
-test "it holds so much, and forgets what nobody asked for in a while" {
-    verify.property(.{ name: "memory has an end", trials: 200 }) { mut t =>
-        let all = Remembered { most: 3_000 }
-        let ever: std.Map<str, str> = std.Map.new()
-        let is_right: bool = true
-        for i in 0..t.uint_span(1, 60) {
-            let key: str = "${t.pick(20)}"
-            let before: Option<str> = try ever.get(key)
-            if all.recall(key) is .Some(value) { is_right = is_right && before == .Some(value) }
-            else {
-                let value: str = before ?? std.text.repeat("$i", 1 + t.pick(30))
-                ever.insert(key.clone(), value.clone())
-                all.remember(key, value)
-            }
-            is_right = is_right && all.bytes() <= 3_000 + EACH + 62
+test "what is asked for again and again stays, and the rest is forgotten" {
+    provide { std.sys.Random.Fixed, Scratch.Nowhere, Memory.OfProcess } {
+        let _ = Memory.hold(3_000, 0, [])
+        Memory.remember("mine", "here")
+        for i in 0u64..100 {
+            assert Memory.recall("mine") == .Some("here")
+            Memory.remember("key $i", some_value(i))
         }
-        is_right
+        assert Memory.recall("key 0") is .None
     }
-}
-
-test "what is asked for again and again stays" {
-    let all = Remembered { most: 3_000 }
-    all.remember("mine", "here")
-    for i in 0..100 {
-        assert all.recall("mine") == .Some("here")
-        all.remember("$i", std.text.repeat("x", 50))
-    }
-    assert all.recall("0") is .None
 }
 
 test "no two processes make the same name" {
@@ -130,14 +112,18 @@ test "a service holds as much as its settings say, if it has actors" {
 
 test "sizes are as people write them" {
     let read: fn(str) -> Option<u64> = { text => try size_of("X", .Some(text.clone()), 5) }
-    assert [read(text) for text in ["", "0", "4096", "1KiB", "64 MiB", "1024GiB"]] == [.Some(5), .Some(0), .Some(4_096), .Some(1_024), .Some(64 * MEBIBYTE), .Some(1_024 * 1_024 * MEBIBYTE)]
-    for wrong in ["much", "-1", "1KB", "1.5GiB", "1025GiB", "99999999999999GiB", "MiB"] { assert read(wrong) is .None }
+    assert [read(text) for text in ["", "0", "4096", "1KiB", "64 MiB", "2GiB"]] == [.Some(5), .Some(0), .Some(4_096), .Some(1_024), .Some(64 * MEBIBYTE), .Some(2_048 * MEBIBYTE)]
+    for wrong in ["much", "-1", "1KB", "1.5GiB", "99999999999999GiB", "MiB"] { assert read(wrong) is .None }
 }
 
-test "what is read is for the key that it was written for" {
-    let bytes: Vec<u8> = written_as("mine", "one two")
-    assert read_from(bytes, "mine") == .Some("one two")
-    for other in ["mint", "min", "mine one", ""] { assert read_from(bytes, other) is .None }
+test "what is read is for the key that it was written for, in its place" {
+    let there = Stretch { turn: 3, at: 512, len: 23 }
+    let bytes: Vec<u8> = sealed("mine", "one two", there, [7; 32]).view_of().to_vec()
+    assert bytes.len() == 23 && !std.text.from_utf8_lossy(bytes.view_of()).contains("one")
+    assert unsealed(bytes, "mine", there, [7; 32]) == .Some("one two")
+    assert unsealed(bytes, "mint", there, [7; 32]) is .None && unsealed(bytes, "mine", there, [8; 32]) is .None
+    assert unsealed(bytes, "mine", Stretch { turn: 5, ..there }, [7; 32]) is .None && unsealed(bytes, "mine", Stretch { at: 0, ..there }, [7; 32]) is .None
+    assert unsealed(bytes[..22].to_vec(), "mine", there, [7; 32]) is .None && unsealed([], "mine", there, [7; 32]) is .None
 }
 
 test "what is asked for now and then comes back from the file, however often that turns" {
@@ -166,4 +152,17 @@ test "four threads remember and recall at once, and each is told what was writte
         })
         assert wrong == [0, 0, 0, 0]
     }
+}
+
+test "nobody else can read the file" {
+    let files: Vec<Vec<u8>> = []
+    for _ in 0..2 {
+        provide { std.sys.Random.Live, Scratch.Torn(10_000, 0), Memory.OfProcess } {
+            let _ = Memory.hold(1_000, 10_000, [])
+            Memory.remember("mine", "a secret that is kept")
+            files.push(Scratch.read(0, 100))
+        }
+    }
+    assert files[0].len() == 37 && files[0] != files[1]
+    for file in files { assert !std.text.from_utf8_lossy(file.view_of()).contains("secret") }
 }

@@ -44,9 +44,6 @@ const CACHE_MEMORY: str = "RESTATE_SQL_CACHE_MEMORY"
 const CACHE_DISK: str = "RESTATE_SQL_CACHE_DISK"
 const MEBIBYTE: u64 = 1_024 * 1_024
 
-/// 1 TiB. Of more the places in the file don't fit in a number with their lengths.
-priv const MOST_HELD: u64 = 1_024 * 1_024 * MEBIBYTE
-
 /// In bytes.
 fn size_of(name: str, set: Option<str>, other: u64) -> u64 fails { std.sys.IoError } {
     let text: str = (set ?? "").trim().clone()
@@ -54,10 +51,10 @@ fn size_of(name: str, set: Option<str>, other: u64) -> u64 fails { std.sys.IoErr
     for (unit, bytes) in [("KiB", 1_024u64), ("MiB", MEBIBYTE), ("GiB", 1_024 * MEBIBYTE), ("", 1)] {
         if !text.ends_with(unit) { continue }
         let number: Option<u64> = try std.num.parse_u64(text[..text.len - unit.len].trim())
-        if number is .Some(n) && n <= MOST_HELD / bytes { return n * bytes }
+        if number is .Some(n) && n <= 0xFFFF_FFFF_FFFF / bytes { return n * bytes }
         break
     }
-    fail std.sys.io(.Invalid, "$name: \"$text\" is no size such as 64MiB, up to 1024GiB")
+    fail std.sys.io(.Invalid, "$name: \"$text\" is no size such as 64MiB")
 }
 
 /// How many actions there may be at once, of those `asked` for, when there can be so many `threads`: handlers have one for each of

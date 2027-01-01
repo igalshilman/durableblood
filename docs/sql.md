@@ -18,9 +18,10 @@ the tail gets long, a commit is a checkpoint instead: it writes the pages that c
 on, and all at once if there are no more than 16.
 
 **Nothing but the head ever changes**, as every name has a part that is never used again. So a process remembers the rest, and never has to ask whether that is
-still right. Up to 256 MiB of it, for all actors, is in memory (`RESTATE_SQL_CACHE_MEMORY`). What nobody asked for in a while goes to a file,
-up to 1 GiB (`RESTATE_SQL_CACHE_DISK`, and `0` for none). It is in `TMPDIR`, or else in `/var/tmp` or `/tmp`, and has no name there, so it is gone when the
-process is. A disk that is full or broken is as good as none: whatever the file doesn't have comes from Restate. If it has the key's pages, opening it costs one read.
+still right. Up to 256 MiB of it, for all actors, is in memory (`RESTATE_SQL_CACHE_MEMORY`). All of it also goes to a file, up to 1 GiB
+(`RESTATE_SQL_CACHE_DISK`, and `0` for none), for when memory has no place for it any more. The file is in `TMPDIR`, or else in `/var/tmp` or `/tmp`.
+It has no name there, so it is gone when the process is, and it is encrypted with a key that only this process has. A disk that is full or broken is
+as good as none: whatever the file doesn't have comes from Restate. Opening tables that are remembered costs one read, of the head.
 
 **What nobody needs any more** is cleared one checkpoint later than it could be. A view that opened the tables reads on from what it opened. If
 two checkpoints go by meanwhile, it finds a page missing, and Restate runs it again.

@@ -47,9 +47,10 @@ priv fn Filed.flaw(all: Filed) -> Option<str> {
     let taken: Vec<(u64, u64)> = []
     for is_new in [true, false] {
         let turn: u64 = if is_new { all.turn } else { all.turn + 1 }
-        for packed in (if is_new { all.new.values() } else { all.old.values() }) {
-            let (at, len): (u64, u64) = (packed / MOST_LEN, packed % MOST_LEN)
+        for there in (if is_new { all.new.values() } else { all.old.values() }) {
+            let (at, len): (u64, u64) = (there.at, there.len)
             let start: u64 = turn % 2 * all.half
+            if there.turn + (if is_new { 0 } else { 1 }) != all.turn { return .Some("$at+$len is of turn ${there.turn}, and it is ${all.turn}") }
             if at < start || at + len > start + all.half { return .Some("$at+$len is in the other half") }
             if is_new && at + len > start + all.used { return .Some("$at+$len is where nothing was written") }
             taken.push((at, len))
