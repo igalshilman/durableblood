@@ -3,7 +3,9 @@
 Write backend services that finish what they start. [Restate](https://restate.dev) keeps them going through crashes and
 restarts, and this SDK, in [Blood](https://github.com/anomalyco/blood), tests every way they can go in milliseconds.
 
-[![A drop of blood is your code, hopping from step to step. A block that says kill -9 squashes it. Restate has each step in its journal, so the drop flows back together and goes on. Then an invoice, and every way it can go, as a tree of blood vessels: 6 ways, and in 2 of them the money is gone. With a refund there are 8, and everybody lives. At the end the drop grows fangs and bites 6 holes in the code, and each time a test says ouch.](docs/film/every_way.gif)](docs/film/every_way.mp4)
+[![A drop of blood is your code, hopping from step to step. A block that says kill -9 squashes it, and it splashes on the lens. Restate has each step in its journal, so the drop flows back together and goes on. Then the lights go out, and it runs every way an invoice can go at once, through a tree of blood vessels: 6 ways, and in 2 of them the money is gone. With a refund there are 8, and everybody lives. The moon comes up, the drop puts on a cape and bites 6 holes in the code, and each time a test says ouch.](docs/film/every_way.gif)](docs/film/every_way.mp4)
+
+It has sound too: [watch the video](docs/film/every_way.mp4). A few scenes in it flicker quickly.
 
 ## What Restate does for you
 

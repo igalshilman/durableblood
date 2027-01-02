@@ -1,19 +1,27 @@
-/// Every Way It Can Go. A drop of blood is your code. It crashes, and Restate has it carry on where it was. Then durableblood tries every way it can go, finds two that lose the money, and bites holes in the fixed code to see whether the tests notice.
-/// The numbers are real: `durable.explore` finds 6 stories of `Invoice.pay` without the refund, of which 2 lose the money, and 8 with it, with one cancellation. `durable.check` makes 6 mistakes in it, and the two laws notice each. Stage: 960 x 540 points.
+/// Every Way It Can Go. A drop of blood is your code, and the ground it runs on is Restate. It is killed, and carries on where it was. Then the
+/// lights go out, and it tries every way it can go at once. Two of them lose the money. With the refund nobody does, and a vampire bites
+/// holes in the code to see whether the tests notice.
+///
+/// The numbers are real: `durable.explore` finds 6 stories of `Invoice.pay` without the refund, of which 2 lose the money, and 8 with it, with one
+/// cancellation. `durable.check` makes 6 mistakes in it, and the two laws notice each. Stage: 960 x 540 points, and 120 beats a minute.
 ///
 /// A film for https://github.com/anomalyco/bloodshot (bc67988), with the fonts Inter and JetBrains Mono, as Ubuntu installs them. In a checkout
 /// of that, copy this file to `src/examples/flagship/`, then `./scripts/bloodshot render every_way every_way.mp4`. The GIF of the README:
-/// `ffmpeg -i every_way.mp4 -vf "fps=15,scale=1000:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=40[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" every_way.gif`
+/// `ffmpeg -i every_way.mp4 -vf "fps=15,scale=920:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=40[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" every_way.gif`
 namespace bloodshot.every_way
 
 priv const PAPER: ui.Color = ui.Color.srgb(250u8, 244u8, 234u8, 1.0)
-priv const CARD: ui.Color = ui.Color.srgb(255u8, 252u8, 247u8, 1.0)
-priv const EDGE: ui.Color = ui.Color.srgb(226u8, 212u8, 200u8, 1.0)
+priv const HILL: ui.Color = ui.Color.srgb(243u8, 231u8, 217u8, 1.0)
 priv const INK: ui.Color = ui.Color.srgb(38u8, 20u8, 24u8, 1.0)
 priv const SOFT: ui.Color = ui.Color.srgb(100u8, 76u8, 77u8, 1.0)
-/// The same in the shaders: the curtain has to end on it.
+/// The same in the shaders: the curtain has to end on it, and a bite shows the night.
 priv const BLOOD: ui.Color = ui.Color.srgb(190u8, 18u8, 40u8, 1.0)
+priv const NIGHT: ui.Color = ui.Color.srgb(24u8, 11u8, 20u8, 1.0)
 priv const ROSE: ui.Color = ui.Color.srgb(255u8, 214u8, 208u8, 1.0)
+/// What is less important, and what hurts, at night.
+priv const ASH: ui.Color = ui.Color.srgb(190u8, 160u8, 160u8, 1.0)
+priv const HURT: ui.Color = ui.Color.srgb(255u8, 92u8, 104u8, 1.0)
+priv const MOON: ui.Color = ui.Color.srgb(246u8, 226u8, 206u8, 1.0)
 
 priv const SANS: u8 = 16u8
 priv const BOLD: u8 = 17u8
@@ -22,25 +30,28 @@ priv const MONO: u8 = 19u8
 
 priv const LEFT: f32 = 56.0
 
-// The cut, in milliseconds.
-priv const HIT: u64 = 2_700
-priv const BACK: u64 = 4_300
-priv const MORE: u64 = 8_300
-priv const BUGS: u64 = 12_500
-priv const GROW: u64 = 15_800
-priv const COUNT: u64 = 17_700
-priv const FOUND: u64 = 19_900
-priv const FIX: u64 = 23_900
-priv const REGROW: u64 = 26_200
-priv const WHOLE: u64 = 28_000
-priv const DOUBT: u64 = 30_000
-priv const BITE: u64 = 31_900
-priv const EVERY_BITE: u64 = 580
-priv const FULL: u64 = 35_600
-priv const POUR: u64 = 38_200
-priv const NAME: u64 = 39_300
-priv const DRAIN: u64 = 43_900
-priv const OVER: u64 = 45_000
+// The cut, in milliseconds. A beat is 500.
+priv const HIT: u64 = 4_000
+priv const BACK: u64 = 6_000
+priv const MORE: u64 = 9_000
+priv const ROOM: u64 = 2_000
+priv const BUGS: u64 = 15_000
+priv const DARK: u64 = 18_000
+priv const GROW: u64 = 19_500
+priv const COUNT: u64 = 21_250
+priv const FOUND: u64 = 23_000
+priv const FIX: u64 = 26_500
+priv const REGROW: u64 = 29_000
+priv const WHOLE: u64 = 31_000
+priv const DOUBT: u64 = 33_000
+priv const BITE: u64 = 35_000
+/// When it snaps: on the beat, and then twice as fast.
+priv const SNAPS: [u64; 6] = [35_500, 36_000, 36_500, 36_750, 37_000, 37_250]
+priv const FULL: u64 = 37_600
+priv const POUR: u64 = 40_000
+priv const NAME: u64 = 41_000
+priv const DRAIN: u64 = 45_000
+priv const OVER: u64 = 46_000
 
 // --- The blood, as shaders
 
@@ -68,6 +79,7 @@ inline float3 bl_lit(float2 slope, float h, float3 base, float3 dark) {
     float3 n = normalize(float3(slope * (1.0f - h), z + 0.06f));
     float3 c = mix(dark, base, smoothstep(-0.30f, 0.30f, dot(n, normalize(float3(-0.45f, -0.70f, 0.55f)))));
     float shine = smoothstep(0.955f, 0.985f, dot(n, normalize(float3(-0.52f, -0.62f, 0.80f))));
+    shine *= smoothstep(0.70f, 0.88f, length(slope));
     return mix(c, float3(1.0f, 0.93f, 0.90f), shine * 0.92f);
 }
 inline uchar4 bl_over(uchar4 o, float3 c, float a) {
@@ -77,8 +89,10 @@ inline uchar4 bl_over(uchar4 o, float3 c, float a) {
 }
 "
 
-/// A drop that stands at (0) and (1) of its rectangle, (2) big. (3) how wide it is squashed, (4) how far it has splashed, (5, 6) where it looks,
-/// (7) how open its eyes are, (8) mood: 0 fine, 1 happy, 2 dead, 3 no face, (9) the tip leans, (10) seed, (11) open mouth with fangs, (12) on a red ground, (13) how high it splashes, (14) how wide.
+/// A drop that stands in the middle of its rectangle. (0) how dark it is around it: then only the eyes are left, (1) how wide its cape is,
+/// (2) how big it is, (3) how wide it is squashed, (4) how far it has splashed, (5, 6) where it looks, (7) how open its eyes are, (8) mood: 0 fine,
+/// 1 happy, 2 dead, 3 no face, (9) the tip leans, (10) seed, (11) open mouth with fangs, (12) 1 on a red ground, 2 at night, (13) how high it
+/// splashes, (14) how wide.
 priv const DROP: str = "
 inline float dr_field(float2 p, constant BmCustomUni &u) {
     float r = u.params[2]; float sx = u.params[3]; float s = u.params[4];
@@ -106,20 +120,40 @@ inline float dr_field(float2 p, constant BmCustomUni &u) {
     }
     return d;
 }
+inline float dr_side(float2 p, float2 a, float2 b) { float2 e = b - a; return dot(p - a, normalize(float2(e.y, -e.x))); }
+inline float dr_cape(float2 p, float r, float much) {
+    float2 q = float2(abs(p.x), p.y) / r;
+    float h = clamp((q.y + 1.75f) / 1.70f, 0.0f, 1.0f);
+    float hem = -0.02f - 0.13f * abs(sin(q.x * 4.6f));
+    float cloak = max(q.x - mix(0.60f, 1.95f * much, h), max(q.y - hem, -1.75f - q.y));
+    float2 a = float2(0.25f, -1.20f); float2 b = float2(1.20f, -2.30f); float2 c = float2(1.15f, -1.00f);
+    float collar = max(dr_side(q, a, b), max(dr_side(q, b, c), dr_side(q, c, a)));
+    return min(cloak, collar) * r;
+}
 inline float dr_line(float2 p, float2 a, float2 b) { return bl_taper(p, a, b, 0.0f, 0.0f); }
 kernel void drop_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= u.rw || gid.y >= u.rh) return;
     uint gx = u.x0 + gid.x; uint gy = u.y0 + gid.y;
     if (gx >= u.w || gy >= u.h) return;
-    float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale - float2(u.rx + u.params[0], u.ry + u.params[1]);
+    float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale - float2(u.rx + 0.5f * u.rw_pt, u.ry + u.rh_pt - 0.6f * u.params[2]);
     float r = u.params[2]; float s = u.params[4];
     float d = dr_field(p, u);
+    uint at = gy * u.stride + gx;
+    float cloth = (u.params[1] > 0.02f) ? dr_cape(p, r, u.params[1]) : 1000.0f;
+    if (d > 1.5f / u.scale && cloth > 1.5f / u.scale) return;
+    if (cloth < 1.5f / u.scale) {
+        float fold = 0.5f + 0.5f * cos(p.x / r * 11.0f);
+        float3 plum = mix(float3(66.0f, 26.0f, 84.0f), float3(124.0f, 54.0f, 140.0f), fold * 0.55f + 0.45f * smoothstep(-0.9f, -2.2f, p.y / r)) / 255.0f;
+        img[at] = bl_over(img[at], plum, clamp(0.5f - cloth * u.scale, 0.0f, 1.0f) * u.alpha * smoothstep(0.0f, 0.3f, u.params[1]));
+    }
     if (d > 1.5f / u.scale) return;
     float2 slope = float2(dr_field(p + float2(0.4f, 0.0f), u) - d, dr_field(p + float2(0.0f, 0.4f), u) - d) / 0.4f;
     float3 base = float3(190.0f, 18.0f, 40.0f) / 255.0f;
     float3 dark = float3(122.0f, 6.0f, 28.0f) / 255.0f;
-    if (u.params[12] > 0.5f) { base = float3(136.0f, 8.0f, 30.0f) / 255.0f; dark = float3(88.0f, 3.0f, 22.0f) / 255.0f; }
+    if (u.params[12] > 1.5f) { base = float3(216.0f, 26.0f, 50.0f) / 255.0f; dark = float3(140.0f, 8.0f, 34.0f) / 255.0f; }
+    else if (u.params[12] > 0.5f) { base = float3(136.0f, 8.0f, 30.0f) / 255.0f; dark = float3(88.0f, 3.0f, 22.0f) / 255.0f; }
     float3 c = bl_lit(slope, clamp(-d / (0.72f * r), 0.0f, 1.0f), base, dark);
+    c = mix(c, float3(24.0f, 11.0f, 20.0f) / 255.0f, u.params[0]);
     float mood = u.params[8];
     if (mood < 2.5f) {
         float sx = u.params[3];
@@ -165,8 +199,46 @@ kernel void drop_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u 
             c = mix(c, white, clamp(0.5f - smile / (2.0f * px), 0.0f, 1.0f));
         }
     }
-    uint at = gy * u.stride + gx;
     img[at] = bl_over(img[at], c, clamp(0.5f - d * u.scale, 0.0f, 1.0f) * u.alpha);
+}
+"
+
+/// What hits the lens, (0) seconds ago, and runs down it. (1) all of it goes back to where it came from, at (2) and (3).
+priv const LENS: str = "
+inline float le_field(float2 p, constant BmCustomUni &u) {
+    float age = u.params[0]; float pull = u.params[1];
+    float2 hole = float2(u.params[2], u.params[3]);
+    float d = 1000.0f;
+    for (int i = 0; i < 8; i++) {
+        float2 c = float2(480.0f + ((i % 2 == 0) ? 1.0f : -1.0f) * (250.0f + 190.0f * bl_rand(i, 2.0f)), 150.0f + 50.0f * float(i / 2) + 40.0f * bl_rand(i, 6.5f));
+        float comes = smoothstep(0.0f, 0.05f, age - 0.02f * bl_rand(i, 4.0f));
+        float away = clamp(pull * 1.5f - 0.5f * bl_rand(i, 8.0f), 0.0f, 1.0f);
+        float r = (18.0f + 30.0f * bl_rand(i, 7.0f)) * comes * (1.0f - 0.8f * away);
+        c = mix(c, hole, away * away);
+        if (r < 1.0f || length(p - c) > 190.0f) continue;
+        float one = bl_ellipse(p - c, float2(r * 1.08f, r * 0.94f));
+        for (int k = 0; k < 5; k++) {
+            float a = 6.2831853f * bl_rand(i * 7 + k, 11.0f);
+            float far = r * (0.9f + 0.9f * bl_rand(i * 7 + k, 12.0f));
+            one = bl_smin(one, length(p - c - far * float2(cos(a), sin(a))) - r * (0.10f + 0.24f * bl_rand(i * 7 + k, 13.0f)), r * 0.34f);
+        }
+        float run = (1.0f - exp(-1.5f * age)) * (30.0f + 120.0f * bl_rand(i, 15.0f)) * (1.0f - away);
+        one = bl_smin(one, bl_taper(p, c, c + float2(0.0f, r * 0.5f + run), r * 0.34f, r * 0.17f + 2.0f), r * 0.30f);
+        d = min(d, one);
+    }
+    return d;
+}
+kernel void lens_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    uint gx = u.x0 + gid.x; uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale;
+    float d = le_field(p, u);
+    if (d > 1.5f / u.scale) return;
+    float2 slope = float2(le_field(p + float2(0.5f, 0.0f), u) - d, le_field(p + float2(0.0f, 0.5f), u) - d) / 0.5f;
+    float3 c = bl_lit(slope, clamp(-d / 13.0f, 0.0f, 1.0f), float3(190.0f, 18.0f, 40.0f) / 255.0f, float3(122.0f, 6.0f, 28.0f) / 255.0f);
+    uint at = gy * u.stride + gx;
+    img[at] = bl_over(img[at], c, clamp(0.5f - d * u.scale, 0.0f, 1.0f));
 }
 "
 
@@ -200,13 +272,14 @@ kernel void curtain_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni 
 }
 "
 
-/// A bite out of whatever is there, at (0) and (1), (2) big: the paper shows, with the marks of the teeth.
+/// A bite out of whatever is there, at (0) and (1), (2) big, as the camera (4) has it: the night shows, with the marks of the teeth.
 priv const BITTEN: str = "
 kernel void bitten_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= u.rw || gid.y >= u.rh) return;
     uint gx = u.x0 + gid.x; uint gy = u.y0 + gid.y;
     if (gx >= u.w || gy >= u.h) return;
     float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale - float2(u.rx + u.params[0], u.ry + u.params[1]);
+    p /= u.params[4];
     float2 half_ = float2(u.params[2], 11.5f) * u.params[3];
     float d = 1000.0f;
     int n = int(u.params[2] / 7.0f);
@@ -218,7 +291,7 @@ kernel void bitten_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &
         }
     }
     uint at = gy * u.stride + gx;
-    img[at] = bl_over(img[at], float3(250.0f, 244.0f, 234.0f) / 255.0f, clamp(0.5f - d * u.scale, 0.0f, 1.0f) * u.alpha);
+    img[at] = bl_over(img[at], float3(24.0f, 11.0f, 20.0f) / 255.0f, clamp(0.5f - d * u.scale * u.params[4], 0.0f, 1.0f) * u.alpha);
 }
 "
 
@@ -236,7 +309,32 @@ kernel void snore_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u
 }
 "
 
-/// The vessels of a tree, grown (0) seconds long, with a pulse at (1). With (2) those that lose no money lose their color. The edges are in `VESSELS`.
+/// Half as wide as (0), half as high as (1), and lined with silk.
+priv const COFFIN: str = "
+inline float co_hex(float2 p, float2 s) {
+    float2 q = float2(abs(p.x), p.y);
+    float d = max(q.y - s.y, -q.y - s.y);
+    float wide = (p.y < -0.42f * s.y) ? mix(0.56f, 1.0f, (p.y + s.y) / (0.58f * s.y)) : mix(1.0f, 0.62f, (p.y + 0.42f * s.y) / (1.42f * s.y));
+    return max(d, (q.x - s.x * wide) * 0.95f);
+}
+kernel void coffin_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    uint gx = u.x0 + gid.x; uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+    float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale - float2(u.rx + 0.5f * u.rw_pt, u.ry + 0.5f * u.rh_pt);
+    float2 s = float2(u.params[0], u.params[1]);
+    uint at = gy * u.stride + gx;
+    float d = co_hex(p, s);
+    float3 wood = mix(float3(58.0f, 20.0f, 30.0f), float3(74.0f, 28.0f, 38.0f), step(0.5f, fract(p.x / 17.0f))) / 255.0f;
+    img[at] = bl_over(img[at], wood, clamp(0.5f - d * u.scale, 0.0f, 1.0f) * u.alpha);
+    float in_ = co_hex(p, s - 11.0f);
+    float3 silk = mix(float3(146.0f, 10.0f, 34.0f), float3(164.0f, 16.0f, 42.0f), 0.5f + 0.5f * cos(p.x * 0.30f)) / 255.0f;
+    img[at] = bl_over(img[at], silk, clamp(0.5f - in_ * u.scale, 0.0f, 1.0f) * u.alpha);
+}
+"
+
+/// The vessels of a tree, grown (0) seconds long, with a pulse at (1). With (2) those that lose no money go dark. The camera is in (3) to (7).
+/// The edges are in `vessels`.
 priv const TREE_HEAD: str = "
 inline float ve_seg(float2 p, float2 a, float2 b, float part, thread float &h) {
     float2 ab = (b - a) * part;
@@ -264,6 +362,7 @@ kernel void tree_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u 
     uint gx = u.x0 + gid.x; uint gy = u.y0 + gid.y;
     if (gx >= u.w || gy >= u.h) return;
     float2 p = (float2(float(gx), float(gy)) + 0.5f) / u.scale;
+    p = (p - float2(480.0f + u.params[6], 270.0f + u.params[7])) / u.params[5] + float2(u.params[3], u.params[4]);
     float t = u.params[0]; float pulse = u.params[1];
     float a = 1000.0f; float b = 1000.0f; float la = 1000.0f; float lb = 1000.0f;
 "
@@ -271,15 +370,21 @@ priv const TREE_TAIL: str = "
     float safe = bl_smin(a, b, 9.0f);
     float lost = bl_smin(la, lb, 9.0f);
     float d = bl_smin(safe, lost, 6.0f);
-    if (d > 1.5f / u.scale) return;
-    float3 base = float3(190.0f, 18.0f, 40.0f) / 255.0f;
-    float3 dark = float3(122.0f, 6.0f, 28.0f) / 255.0f;
-    float pale = u.params[2] * smoothstep(-1.0f, 2.0f, lost);
-    base = mix(base, float3(232.0f, 208.0f, 200.0f) / 255.0f, pale);
-    dark = mix(dark, float3(206.0f, 176.0f, 170.0f) / 255.0f, pale);
-    float3 c = mix(dark, base, smoothstep(0.2f, 1.8f, -d));
     uint at = gy * u.stride + gx;
-    img[at] = bl_over(img[at], c, clamp(0.5f - d * u.scale, 0.0f, 1.0f) * u.alpha);
+    float px = 1.0f / (u.scale * u.params[5]);
+    // Not over the headline.
+    float lid = u.alpha * smoothstep(104.0f, 122.0f, float(gy) / u.scale);
+    float dim = u.params[2] * smoothstep(-1.0f, 2.0f, lost);
+    // It glows in the dark.
+    if (d < 9.0f) { float g = 1.0f - max(d, 0.0f) / 9.0f; img[at] = bl_over(img[at], float3(150.0f, 12.0f, 36.0f) / 255.0f, 0.34f * g * g * lid * (1.0f - dim)); }
+    if (d > 1.5f * px) return;
+    float3 base = float3(222.0f, 28.0f, 52.0f) / 255.0f;
+    float3 dark = float3(150.0f, 10.0f, 36.0f) / 255.0f;
+    float pale = u.params[2] * smoothstep(-1.0f, 2.0f, lost);
+    base = mix(base, float3(92.0f, 46.0f, 58.0f) / 255.0f, pale);
+    dark = mix(dark, float3(68.0f, 32.0f, 44.0f) / 255.0f, pale);
+    float3 c = mix(dark, base, smoothstep(0.2f, 1.8f, -d));
+    img[at] = bl_over(img[at], c, clamp(0.5f - d / px, 0.0f, 1.0f) * lid);
 }
 "
 
@@ -293,13 +398,10 @@ priv struct Pose { x: f32, up: f32, squash: f32, lean: f32 }
 
 priv fn after(t: u64, start_ms: u64, length_ms: u64) -> f32 { bloodshot.ramp(t, bloodshot.ms(start_ms), bloodshot.ms(length_ms)) }
 priv fn soft(t: u64, start_ms: u64, length_ms: u64) -> f32 { bloodshot.smoother(after(t, start_ms, length_ms)) }
-/// 1 from the first moment to the second, with soft ends.
-priv fn during(t: u64, from_ms: u64, to_ms: u64) -> f32 {
-    let comes: f32 = if from_ms == 0 { 1.0 } else { soft(t, from_ms, 240) }
-    comes * (1.0 - soft(t, to_ms - 220, 220))
-}
 priv fn since(t: u64, ms: u64) -> f32 { if t < bloodshot.ms(ms) { 0.0 } else { (t - bloodshot.ms(ms)).to_f32() / 1.0e9 } }
+priv fn is_in(t: u64, from_ms: u64, to_ms: u64) -> bool { t >= bloodshot.ms(from_ms) && t < bloodshot.ms(to_ms) }
 priv fn shown(ink: ui.Color, much: f32) -> ui.Color { ui.Color { a: ink.a * much, ..ink } }
+priv fn mixed(from: f32, to: f32, much: f32) -> f32 { from + (to - from) * much }
 
 /// It crouches before each jump, stretches on the way and wobbles after.
 priv fn jumping(t: u64, x: f32, hops: [Hop]) -> Pose {
@@ -319,35 +421,125 @@ priv fn jumping(t: u64, x: f32, hops: [Hop]) -> Pose {
     pose
 }
 
-/// How a drop looks. It stands at `y`.
-@derive(Copy)
-priv struct Drop {
-    x: f32, y: f32, r: f32, squash: f32 = 1.0, splash: f32 = 0.0, look_x: f32 = 0.0, look_y: f32 = 0.0, open: f32 = 1.0, mood: f32 = 0.0,
-    lean: f32 = 0.0, seed: f32 = 1.0, bite: f32 = 0.0, on_red: f32 = 0.0, high: f32 = 1.0, wide: f32 = 1.0, much: f32 = 1.0,
-}
-priv const FINE: f32 = 0.0
-priv const HAPPY: f32 = 1.0
-priv const DEAD: f32 = 2.0
-priv const FACELESS: f32 = 3.0
-
 /// Eyes shut now and then, for a moment.
 priv fn blinking(t: u64, phase: f32) -> f32 {
     let s: f32 = t.to_f32() / 1.0e9 + phase
     let u: f32 = (s - (s / 2.6).floor() * 2.6) / 0.16
     if u < 1.0 { (2.0 * u - 1.0).abs() } else { 1.0 }
 }
+/// 1 on the beat, and less until the next.
+priv fn thump(t: u64) -> f32 {
+    let s: f32 = (t % bloodshot.ms(500)).to_f32() / 1.0e9
+    std.f32.exp(-9.0 * s)
+}
 
-pub struct EveryWay { priv drop: bloodshot.gpu.ShaderId, priv curtain: bloodshot.gpu.ShaderId, priv bitten: bloodshot.gpu.ShaderId, priv snore: bloodshot.gpu.ShaderId, priv first: Tree, priv second: Tree, priv widths: Vec<Width>, priv eight_w: f32 }
+// --- The camera
+
+/// What is in the middle of the picture, how close it is, and how far it shakes.
+@derive(Copy)
+priv struct Cam { x: f32, y: f32, z: f32, sx: f32 = 0.0, sy: f32 = 0.0 }
+priv fn Cam.px(cam: Cam, x: f32) -> f32 { (x - cam.x) * cam.z + 480.0 + cam.sx }
+priv fn Cam.py(cam: Cam, y: f32) -> f32 { (y - cam.y) * cam.z + 270.0 + cam.sy }
+
+/// From then on, and so long, to there.
+@derive(Copy)
+priv struct Move { at: u64, lasts: u64, x: f32, y: f32, z: f32, ease: bloodshot.Ease = .CubicInOut }
+
+// Where things are. By day it all stands on one ground.
+priv const GROUND: f32 = 300.0
+priv const STEP_X: [f32; 3] = [170.0, 410.0, 650.0]
+priv const ROOM_X: [f32; 3] = [1_250.0, 1_900.0, 2_550.0]
+priv const CODE_X: f32 = 2_876.0
+/// Where the tree grows from.
+priv const ROOT: f32 = 3_460.0
+priv const END: f32 = 3_930.0
+
+priv const SHOT: [Move; 17] = [
+    Move { at: 1_000, lasts: 950, x: 170.0, y: 270.0, z: 1.25 },
+    Move { at: 2_450, lasts: 620, x: 410.0, y: 270.0, z: 1.25 },
+    Move { at: HIT, lasts: 130, x: 410.0, y: 262.0, z: 1.55, ease: .ExpoOut },
+    Move { at: BACK, lasts: 620, x: 340.0, y: 318.0, z: 1.42 },
+    Move { at: 7_400, lasts: 640, x: 540.0, y: 270.0, z: 1.25 },
+    Move { at: MORE, lasts: 460, x: 1_250.0, y: 282.0, z: 1.34 },
+    Move { at: MORE + ROOM, lasts: 460, x: 1_900.0, y: 282.0, z: 1.34 },
+    Move { at: MORE + 2 * ROOM, lasts: 460, x: 2_550.0, y: 282.0, z: 1.34 },
+    Move { at: BUGS, lasts: 460, x: 3_209.0, y: 260.0, z: 1.28 },
+    Move { at: DARK + 200, lasts: 1_000, x: 3_470.0, y: 262.0, z: 1.9 },
+    Move { at: GROW, lasts: 1_300, x: 3_742.0, y: 262.0, z: 1.26 },
+    Move { at: FOUND, lasts: 420, x: 3_770.0, y: 352.0, z: 1.58, ease: .ExpoOut },
+    Move { at: FIX - 40, lasts: 520, x: 3_122.0, y: 246.0, z: 1.52 },
+    Move { at: REGROW - 40, lasts: 560, x: 3_742.0, y: 262.0, z: 1.26 },
+    Move { at: DOUBT - 40, lasts: 560, x: 3_150.0, y: 246.0, z: 1.5 },
+    Move { at: BITE - 200, lasts: 420, x: 2_950.0, y: 236.0, z: 2.2 },
+    Move { at: FULL, lasts: 620, x: 3_196.0, y: 260.0, z: 1.14 },
+]
+
+/// What makes the picture shake: when, and how much.
+priv const JOLTS: [(u64, f32); 13] = [(2_000, 2.0), (3_000, 2.0), (HIT, 17.0), (8_000, 2.0), (DARK, 4.0), (FOUND + 60, 9.0), (FOUND + 310, 9.0), (35_500, 9.0), (36_000, 9.0), (36_500, 9.0), (36_750, 9.0), (37_000, 9.0), (37_250, 12.0)]
+
+priv fn camera(t: u64) -> Cam {
+    let cam = Cam { x: -44.0, y: 247.0, z: 3.2 }
+    for move_ in SHOT {
+        let u: f32 = bloodshot.ease_at(move_.ease, after(t, move_.at, move_.lasts))
+        if u <= 0.0 { break }
+        cam = Cam { x: mixed(cam.x, move_.x, u), y: mixed(cam.y, move_.y, u), z: cam.z * std.f32.pow(move_.z / cam.z, u), ..cam }
+    }
+    // Along with the vampire, from bite to bite.
+    if is_in(t, BITE, FULL + 620) {
+        let here: f32 = after(t, BITE, 300) * (1.0 - bloodshot.ease_at(.CubicInOut, after(t, FULL, 620)))
+        let (x, y): (f32, f32) = bite_at(t)
+        cam.x = mixed(cam.x, x + 46.0, here)
+        cam.y = mixed(cam.y, y - 8.0, here)
+    }
+    for (at, much) in JOLTS {
+        let s: f32 = since(t, at)
+        if s <= 0.0 || s > 0.8 { continue }
+        let left: f32 = much * std.f32.exp(-8.5 * s)
+        cam.sx += left * std.f32.sin(71.0 * s + at.to_f32())
+        cam.sy += left * std.f32.cos(59.0 * s)
+    }
+    cam
+}
+
+// --- What there is to draw with
+
+/// How a drop looks. It stands at `y`.
+@derive(Copy)
+priv struct Drop {
+    x: f32, y: f32, r: f32, squash: f32 = 1.0, splash: f32 = 0.0, look_x: f32 = 0.0, look_y: f32 = 0.0, open: f32 = 1.0, mood: f32 = 0.0,
+    lean: f32 = 0.0, seed: f32 = 1.0, bite: f32 = 0.0, ground: f32 = 0.0, high: f32 = 1.0, wide: f32 = 1.0, much: f32 = 1.0, dark: f32 = 0.0, cape: f32 = 0.0,
+}
+priv const FINE: f32 = 0.0
+priv const HAPPY: f32 = 1.0
+priv const DEAD: f32 = 2.0
+priv const FACELESS: f32 = 3.0
+/// Grounds: paper, blood, and the night.
+priv const ON_RED: f32 = 1.0
+priv const AT_NIGHT: f32 = 2.0
+
+pub struct EveryWay {
+    priv drop: bloodshot.gpu.ShaderId, priv lens: bloodshot.gpu.ShaderId, priv curtain: bloodshot.gpu.ShaderId, priv bitten: bloodshot.gpu.ShaderId, priv snore: bloodshot.gpu.ShaderId,
+    priv coffin: bloodshot.gpu.ShaderId, priv first: Tree, priv second: Tree, priv widths: Vec<Width>, priv heads: Vec<Line>, priv title: Vec<f32>,
+}
 /// Of what stands around its middle: a painter can't measure.
 priv struct Width { text: str, wide: f32 }
+/// A headline, and where each word of it starts.
+priv struct Line { words: Vec<(str, f32)> }
 
 priv fn EveryWay.put(film: EveryWay, mut stage: bloodshot.Stage, d: Drop) {
-    if d.much < 0.02 { return }
+    if d.much < 0.02 || d.r < 0.3 { return }
     let wide: f32 = d.r * (2.4 + 4.0 * d.splash)
     let tall: f32 = d.r * (3.8 + 3.0 * d.splash * d.high)
-    let looks = bloodshot.gpu.CustomParams.zero().set(0, wide).set(1, tall).set(2, d.r).set(3, d.squash).set(4, d.splash).set(5, d.look_x).set(6, d.look_y).set(7, d.open)
-        .set(8, d.mood).set(9, d.lean).set(10, d.seed).set(11, d.bite).set(12, d.on_red).set(13, d.high).set(14, d.wide)
+    if d.x + wide < 2.0 || d.x - wide > 958.0 || d.y + d.r * 0.6 < 2.0 || d.y - tall > 538.0 { return }
+    let looks = bloodshot.gpu.CustomParams.zero().set(0, d.dark).set(1, d.cape).set(2, d.r).set(3, d.squash).set(4, d.splash).set(5, d.look_x).set(6, d.look_y).set(7, d.open)
+        .set(8, d.mood).set(9, d.lean).set(10, d.seed).set(11, d.bite).set(12, d.ground).set(13, d.high).set(14, d.wide)
     stage.shader(ui.Rect.new(d.x - wide, d.y - tall, 2.0 * wide, tall + d.r * 0.6), film.drop.stamp(looks), 0.0, d.much)
+}
+/// As the camera sees it.
+/// Shaders are on top of all text, so at night whoever gets close to the headline is gone.
+priv fn EveryWay.see(film: EveryWay, mut stage: bloodshot.Stage, cam: Cam, d: Drop) {
+    let y: f32 = cam.py(d.y)
+    film.put(mut stage, Drop { x: cam.px(d.x), y, r: d.r * cam.z, much: d.much * (if d.ground == AT_NIGHT { ui.clamp01((y - 2.4 * d.r * cam.z - 90.0) / 12.0) } else { 1.0 }), ..d })
 }
 
 /// Three letters on their way up.
@@ -356,8 +548,11 @@ priv fn EveryWay.snoring(film: EveryWay, mut stage: bloodshot.Stage, x: f32, y: 
         let u: f32 = (s + k.to_f32() * 0.8) / 2.4
         let up: f32 = u - u.floor()
         let size: f32 = r * (0.8 + 0.7 * up)
-        let looks = bloodshot.gpu.CustomParams.zero().set(0, 16.0).set(1, 16.0).set(2, size).set(3, ink.0).set(4, ink.1).set(5, ink.2)
-        stage.shader(ui.Rect.new(x + r * 6.0 * up - 16.0, y - r * 12.0 * up - 16.0, 32.0, 32.0), film.snore.stamp(looks), 0.0, much * (1.0 - (2.0 * up - 1.0) * (2.0 * up - 1.0)))
+        let half: f32 = 2.2 * r
+        let at: (f32, f32) = (x + r * 6.0 * up, y - r * 12.0 * up)
+        if at.0 + half < 2.0 || at.0 - half > 958.0 { continue }
+        let looks = bloodshot.gpu.CustomParams.zero().set(0, half).set(1, half).set(2, size).set(3, ink.0).set(4, ink.1).set(5, ink.2)
+        stage.shader(ui.Rect.new(at.0 - half, at.1 - half, 2.0 * half, 2.0 * half), film.snore.stamp(looks), 0.0, much * (1.0 - (2.0 * up - 1.0) * (2.0 * up - 1.0)))
     }
 }
 
@@ -366,8 +561,40 @@ priv fn say(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, ke
     // The check wants all the contrast from 0.85 on.
     bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { ink: shown(spec.ink, if much > 0.84 && much < 1.0 { 0.84 } else { much }), ..spec })
 }
+/// As the camera sees it. What is out of the picture isn't there, and what is cut by its edge may be.
+priv fn tell(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, key: str, text: str, much: f32, spec: bloodshot.TextSpec) {
+    let (x, y, size): (f32, f32, f32) = (cam.px(spec.x), cam.py(spec.y), spec.size_pt * cam.z)
+    let wide: f32 = text.len().to_f32() * size * 0.66
+    if much < 0.02 || x + wide < 0.0 || x > 960.0 || y + size * 0.7 < 0.0 || y > 540.0 { return }
+    stage.bleed_begin(v)
+    say(mut v, mut stage, key, text, much, bloodshot.TextSpec { x, y, size_pt: size, loose: 1.0, ..spec })
+    stage.bleed_end(v)
+}
+/// What of it is in the picture.
 priv fn box(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
-    if fill.a > 0.02 { let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill }) }
+    let (left, top): (f32, f32) = (std.num.max<f32>(x, 0.0), std.num.max<f32>(y, 0.0))
+    let (right, bottom): (f32, f32) = (std.num.min<f32>(x + w, 960.0), std.num.min<f32>(y + h, 540.0))
+    if fill.a > 0.02 && right - left > 0.4 && bottom - top > 0.4 { let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(left, top, right - left, bottom - top), bloodshot.PanelSpec { radius, fill }) }
+}
+priv fn slab(mut v: ui.View<bloodshot.PreviewMsg>, cam: Cam, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) { box(mut v, key, cam.px(x), cam.py(y), w * cam.z, h * cam.z, radius * cam.z, fill) }
+/// A disc that the edge of the picture may cut.
+priv fn disc(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, r: f32, fill: ui.Color) {
+    if fill.a < 0.02 || x + r < 0.0 || x - r > 960.0 || y - r > 540.0 || y + r < 0.0 { return }
+    stage.bleed_begin(v)
+    let place = stage.place_signed(mut v, key, x - r, y - r, 2.0 * r, 2.0 * r)
+    let looks = v.style(ui.Style { radius: r, corners: ui.CornerShape.Rounded, bg: .Some(fill) })
+    v.stack("$key-disc", ui.Box { style: looks, w: ui.Sizing.Fixed { pt: 2.0 * r }, h: ui.Sizing.Fixed { pt: 2.0 * r } }) { _ => () }
+    v.end(move place)
+    stage.bleed_end(v)
+}
+/// From there down, and wider than the picture: what is cut by the edge stands on it too.
+priv fn backdrop(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, top: f32, fill: ui.Color) {
+    stage.bleed_begin(v)
+    let place = stage.place_signed(mut v, key, -800.0, top, 2_560.0, 1_200.0)
+    let looks = v.style(ui.Style { bg: .Some(fill) })
+    v.stack("$key-fill", ui.Box { style: looks, w: ui.Sizing.Fixed { pt: 2_560.0 }, h: ui.Sizing.Fixed { pt: 1_200.0 } }) { _ => () }
+    v.end(move place)
+    stage.bleed_end(v)
 }
 /// Around its middle.
 priv fn EveryWay.centered(film: EveryWay, x: f32, y: f32, text: str, size_pt: f32, face: u8, ink: ui.Color) -> bloodshot.TextSpec {
@@ -375,136 +602,220 @@ priv fn EveryWay.centered(film: EveryWay, x: f32, y: f32, text: str, size_pt: f3
     for one in film.widths { if one.text == text { wide = one.wide } }
     bloodshot.TextSpec { x: x - wide * 0.5, y, size_pt, face, ink }
 }
-/// The line on top, and a smaller one below it.
-priv fn head(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, below: str, much: f32) {
-    say(mut v, mut stage, key, text, much, bloodshot.TextSpec { x: LEFT, y: 36.0, size_pt: 36.0, face: LOUD, ink: INK })
-    say(mut v, mut stage, "$key-below", below, much, bloodshot.TextSpec { x: LEFT, y: 86.0, size_pt: 17.0, face: SANS, ink: SOFT })
+
+// --- What it says
+
+/// The line on top, and a smaller one below it. From the word `late` on it comes `later`.
+priv struct Head { says: str, below: str, from: u64, to: u64, late: u64 = 99, later: u64 = 0, below_at: u64 = 350 }
+priv const HEAD_PT: f32 = 43.0
+priv fn heads() -> [Head; 13] {
+    [
+        Head { says: "This is your code", below: "It does one step after the other.", from: 0, to: HIT - 60 },
+        Head { says: "Sometimes it dies", below: "Halfway through, of course. The card is charged and nothing is shipped.", from: HIT + 500, to: BACK, below_at: 300 },
+        Head { says: "Restate knows how far it got", below: "Each step is in its journal. So your code comes back, skips those, and goes on.", from: BACK + 260, to: MORE },
+        Head { says: "It also looks after the rest", below: "Timers, queues, state and calls, in one server under your code.", from: MORE + 160, to: BUGS },
+        Head { says: "But it runs your bugs just as reliably", below: "Can this lose somebody's money?", from: BUGS + 160, to: DARK, below_at: 1_200 },
+        Head { says: "So try every way it can go", below: "On a model of Restate, right in your tests: no server, no network, no waiting.", from: DARK + 850, to: COUNT },
+        Head { says: "6 ways, in under a millisecond", below: "Everything that can fail does, and it crashes wherever it hurts.", from: COUNT, to: FOUND },
+        Head { says: "In two of them, the money is gone", below: "The card was charged, it crashed before Restate knew, and the next try failed.", from: FOUND + 60, to: FIX },
+        Head { says: "So give it back", below: "When it doesn't work out, for whatever reason, refund the order.", from: FIX + 100, to: REGROW },
+        Head { says: "8 ways now, and everybody lives", below: "Paid or refunded, however it goes.", from: REGROW + 100, to: DOUBT, late: 3, later: 1_900, below_at: 2_200 },
+        Head { says: "But are the tests any good?", below: "They could just be polite.", from: DOUBT + 100, to: BITE - 120, below_at: 700 },
+        Head { says: "It bites holes in your code to find out", below: "One mistake at a time, and each time a test has to scream.", from: BITE - 60, to: FULL },
+        Head { says: "6 bites, 6 screams", below: "Your tests are fine. Leave a law out, and it tells you which bite nobody felt.", from: FULL + 60, to: NAME },
+    ]
 }
 
-// --- 1. What Restate does
+/// Word by word, each from below and a little too far.
+priv fn EveryWay.headline(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let all = heads()
+    let (ink, soft_ink): (ui.Color, ui.Color) = if t < bloodshot.ms(DARK) { (INK, SOFT) } else { (PAPER, ASH) }
+    for i in 0..all.len {
+        let head = all[i]
+        if !is_in(t, head.from, head.to) { continue }
+        // The first is there from the start, and at the end again.
+        let goes: f32 = after(t, head.to - 170, 170)
+        let words: [(str, f32)] = film.heads[i].words
+        for k in 0..words.len {
+            let start: u64 = head.from + k * 55 + (if k >= head.late { head.later } else { 0 })
+            let u: f32 = if i == 0 { 1.0 } else { after(t, start, 300) }
+            if u <= 0.0 { continue }
+            let y: f32 = 26.0 + 30.0 * (1.0 - bloodshot.ease_at(.BackOut, u)) - 18.0 * goes * goes
+            say(mut v, mut stage, "head$i-$k", words[k].0, ui.clamp01(u * 3.0) * (1.0 - goes), bloodshot.TextSpec { x: LEFT + words[k].1, y, size_pt: HEAD_PT, face: LOUD, ink, loose: 1.0 })
+        }
+        let below: f32 = if i == 0 { 1.0 } else { soft(t, head.from + head.below_at, 260) }
+        say(mut v, mut stage, "below$i", head.below, below * (1.0 - goes), bloodshot.TextSpec { x: LEFT + 1.0, y: 83.0, size_pt: 18.0, face: SANS, ink: soft_ink })
+    }
+}
 
-priv const GROUND: f32 = 300.0
+// --- 1. By day: what Restate does
+
 priv const STEPS: [str; 3] = ["reserve", "charge", "ship"]
-priv const STEP_X: [f32; 3] = [290.0, 530.0, 770.0]
+priv const ENTRIES: [str; 3] = ["1 reserved", "2 charged", "3 shipped"]
 /// When a step is in the journal.
-priv const JOURNALED: [u64; 3] = [1_250, 2_250, 6_900]
-priv const HOPS: [Hop; 3] = [Hop { at: 550, lasts: 420, from: 120.0, to: 290.0 }, Hop { at: 1_550, lasts: 420, from: 290.0, to: 530.0 }, Hop { at: 6_150, lasts: 460, from: 530.0, to: 770.0 }]
+priv const JOURNALED: [u64; 3] = [2_240, 3_240, 8_240]
+priv const HOPS: [Hop; 3] = [Hop { at: 1_540, lasts: 460, from: 0.0, to: 170.0, high: 46.0 }, Hop { at: 2_540, lasts: 460, from: 170.0, to: 410.0, high: 62.0 }, Hop { at: 7_540, lasts: 460, from: 410.0, to: 650.0, high: 26.0 }]
+priv const HILLS: [(f32, f32, f32); 9] = [(-60.0, 120.0, 0.0), (210.0, 190.0, 0.0), (470.0, 130.0, 0.0), (760.0, 210.0, 0.0), (1_060.0, 150.0, 0.0), (1_330.0, 220.0, 0.0), (1_640.0, 140.0, 0.0), (1_900.0, 200.0, 0.0), (2_200.0, 170.0, 0.0)]
 
-priv fn EveryWay.opening(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, much: f32) {
-    if much < 0.02 { return }
-    box(mut v, "ground", LEFT, GROUND, 848.0, 2.0, 0.0, shown(INK, much))
-    box(mut v, "journal-edge", LEFT, 384.0, 848.0, 104.0, 14.0, shown(EDGE, much))
-    box(mut v, "journal", LEFT + 1.5, 385.5, 845.0, 101.0, 12.5, shown(CARD, much))
-    say(mut v, mut stage, "journal-name", "Restate's", much, bloodshot.TextSpec { x: LEFT + 22.0, y: 414.0, size_pt: 16.0, face: BOLD, ink: SOFT })
-    say(mut v, mut stage, "journal-name2", "journal", much, bloodshot.TextSpec { x: LEFT + 22.0, y: 435.0, size_pt: 16.0, face: BOLD, ink: SOFT })
+priv fn EveryWay.day(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    backdrop(mut stage, mut v, "sky", -300.0, PAPER)
+    // Hills far away, which go by more slowly.
+    let far = Cam { x: cam.x * 0.45, z: 1.0 + (cam.z - 1.0) * 0.5, ..cam }
+    for i in 0..HILLS.len {
+        let (x, r, _): (f32, f32, f32) = HILLS[i]
+        disc(mut stage, mut v, "hill$i", far.px(x), cam.py(GROUND) + r * 0.35 * far.z, r * far.z, HILL)
+    }
+    film.sky(mut v, mut stage, cam, t)
+    // The ground is Restate.
+    let top: f32 = cam.py(GROUND)
+    backdrop(mut stage, mut v, "ground", top, INK)
+    film.steps(mut v, mut stage, cam, t)
+    film.rooms(mut v, mut stage, cam, t)
+    film.desk(mut v, mut stage, cam, t)
+}
+
+priv fn EveryWay.steps(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    if t > bloodshot.ms(MORE + 500) { return }
+    tell(mut v, mut stage, cam, "journal", "Restate's journal", 1.0, bloodshot.TextSpec { x: 116.0, y: 412.0, size_pt: 14.0, face: BOLD, ink: ROSE })
+    slab(mut v, cam, "line", 108.0, 362.0, 676.0, 1.0, 0.0, SOFT)
+    let recalled: f32 = if is_in(t, BACK + 250, BACK + 1_400) { thump(t) } else { 0.0 }
     for i in 0..STEPS.len {
         let x: f32 = STEP_X[i]
-        box(mut v, "stone$i", x - 46.0, GROUND, 92.0, 8.0, 3.0, shown(INK, much))
-        say(mut v, mut stage, "step$i", STEPS[i], much, film.centered(x, GROUND + 16.0, STEPS[i], 19.0, MONO, INK))
-        // A drop of it falls into the journal, and is the entry.
-        let falls: f32 = after(t, JOURNALED[i] - 260, 260)
-        if falls > 0.0 && falls < 1.0 { film.put(mut stage, Drop { x: x - 58.0, y: GROUND + 14.0 + (436.0 - GROUND) * falls * falls, r: 8.0, mood: FACELESS, much }) }
-        let there: f32 = after(t, JOURNALED[i], 300)
+        let pressed: f32 = 5.0 * bloodshot.flash(t, bloodshot.ms(JOURNALED[i] - 240), bloodshot.ms(300))
+        slab(mut v, cam, "stone$i", x - 50.0, GROUND - 7.0 + pressed, 100.0, 9.0, 3.0, INK)
+        tell(mut v, mut stage, cam, "step$i", STEPS[i], 1.0, film.centered(x, GROUND + 18.0, STEPS[i], 20.0, MONO, PAPER))
+        // A drop of it sinks into the ground, and is the entry.
+        let falls: f32 = after(t, JOURNALED[i] - 240, 240)
+        if falls > 0.0 && falls < 1.0 { film.see(mut stage, cam, Drop { x: x - 54.0, y: GROUND + 10.0 + 88.0 * falls * falls, r: 7.0, mood: FACELESS, ground: AT_NIGHT }) }
+        let there: f32 = after(t, JOURNALED[i], 220)
         if there <= 0.0 { continue }
-        film.put(mut stage, Drop { x: x - 58.0, y: 446.0, r: 10.0, squash: 1.0 + 0.45 * bloodshot.flash(t, bloodshot.ms(JOURNALED[i]), bloodshot.ms(360)), mood: FACELESS, much })
-        say(mut v, mut stage, "entry$i", "${i + 1}  ${STEPS[i]}", much * there, bloodshot.TextSpec { x: x - 26.0, y: 412.0, size_pt: 18.0, face: BOLD, ink: INK })
-        say(mut v, mut stage, "result$i", "done", much * there, bloodshot.TextSpec { x: x - 5.0, y: 436.0, size_pt: 15.0, face: SANS, ink: SOFT })
+        let beats: f32 = if i < 2 { recalled } else { 0.0 }
+        film.see(mut stage, cam, Drop { x: x - 54.0, y: 399.0, r: 9.0 * (1.0 + 0.45 * beats), squash: 1.0 + 0.45 * bloodshot.flash(t, bloodshot.ms(JOURNALED[i]), bloodshot.ms(360)), mood: FACELESS, ground: AT_NIGHT })
+        tell(mut v, mut stage, cam, "entry$i", ENTRIES[i], there, bloodshot.TextSpec { x: x - 36.0, y: 378.0, size_pt: 17.0, face: BOLD, ink: PAPER })
+        // What it knows goes back up.
+        for k in 0..3 {
+            let rises: f32 = after(t, BACK + 480 + i * 60 + k * 130, 340)
+            if i == 2 || rises <= 0.0 || rises >= 1.0 { continue }
+            let u: f32 = bloodshot.ease_at(.CubicIn, rises)
+            film.see(mut stage, cam, Drop { x: mixed(x - 54.0, 410.0, u), y: mixed(392.0, GROUND, u) - 40.0 * u * (1.0 - u), r: 6.0, mood: FACELESS, ground: AT_NIGHT })
+        }
     }
     // It falls on it, and stays a while.
-    let falls: f32 = after(t, HIT, 170)
-    let bottom: f32 = -20.0 + (GROUND - 8.0 + 20.0) * falls * falls - 330.0 * bloodshot.ease_at(.CubicIn, after(t, BACK + 100, 420))
-    if falls > 0.0 && bottom > -10.0 {
-        box(mut v, "kill", STEP_X[1] - 92.0, bottom - 84.0, 184.0, 84.0, 10.0, shown(INK, much))
-        if bottom > 88.0 { say(mut v, mut stage, "kill-9", "kill -9", much, bloodshot.TextSpec { loose: 1.0, ..film.centered(STEP_X[1], bottom - 62.0, "kill -9", 30.0, MONO, PAPER) }) }
-    }
-    let pose = jumping(t, 120.0, HOPS)
-    let flat: f32 = bloodshot.ease_at(.CubicOut, after(t, HIT + 150, 460))
-    let whole: f32 = bloodshot.ease_at(.CubicInOut, after(t, BACK + 520, 620))
-    let is_back: bool = t > bloodshot.ms(BACK + 1_140)
-    let wobble: f32 = if is_back && t < bloodshot.ms(6_020) { 0.26 * std.f32.exp(-6.0 * since(t, BACK + 1_140)) * std.f32.cos(22.0 * since(t, BACK + 1_140)) } else { 0.0 }
-    let (look_x, look_y): (f32, f32) = if t < bloodshot.ms(HIT - 250) { (0.8, 0.0) } else if t < bloodshot.ms(HIT + 200) { (0.0, -1.0) } else if t < bloodshot.ms(5_900) { (-0.3, 0.8) } else { (0.8, 0.0) }
-    let is_done: bool = t > bloodshot.ms(6_800)
-    film.put(mut stage, Drop {
-        x: pose.x, y: GROUND - pose.up, r: 27.0, squash: pose.squash - wobble, splash: flat * (1.0 - whole), lean: pose.lean, look_x, look_y, seed: 4.0, high: 0.8, much
-        open: blinking(t, 1.3), mood: if is_done { HAPPY } else if flat > 0.0 && whole < 0.95 { DEAD } else { FINE },
+    let falls: f32 = after(t, HIT - 110, 110)
+    let bottom: f32 = mixed(-60.0, GROUND - 12.0, falls * falls) - 480.0 * bloodshot.ease_at(.CubicIn, after(t, BACK + 40, 380))
+    let is_killed: bool = falls > 0.0 && bottom > -110.0
+    let pose = jumping(t, 0.0, HOPS)
+    let flat: f32 = bloodshot.ease_at(.CubicOut, after(t, HIT - 8, 430))
+    let whole: f32 = bloodshot.ease_at(.CubicInOut, after(t, BACK + 700, 480))
+    let is_back: bool = t > bloodshot.ms(BACK + 1_160)
+    let wobble: f32 = if is_back && t < bloodshot.ms(7_400) { 0.26 * std.f32.exp(-6.0 * since(t, BACK + 1_160)) * std.f32.cos(22.0 * since(t, BACK + 1_160)) } else { 0.0 }
+    let (look_x, look_y): (f32, f32) = if t < bloodshot.ms(900) { (0.0, 0.0) } else if t < bloodshot.ms(3_450) { (0.9, 0.0) } else if t < bloodshot.ms(HIT + 100) { (0.0, -1.1) } else if t < bloodshot.ms(7_250) { (-0.2, 0.6) } else { (0.9, 0.0) }
+    let is_done: bool = t > bloodshot.ms(8_060)
+    // It sees it coming.
+    let fright: f32 = soft(t, 3_480, 120) * (1.0 - after(t, HIT, 60))
+    film.see(mut stage, cam, Drop {
+        x: pose.x, y: GROUND - 6.0 - pose.up, r: 30.0, squash: pose.squash - wobble - 0.07 * fright, splash: flat * (1.0 - whole), lean: pose.lean, look_x, look_y, seed: 4.0, high: 1.1
+        open: blinking(t, 1.9) * (1.0 + 0.22 * fright), mood: if is_done { HAPPY } else if flat > 0.0 && whole < 0.95 { DEAD } else { FINE },
     })
+    if is_killed {
+        slab(mut v, cam, "kill", STEP_X[1] - 96.0, bottom - 92.0, 192.0, 92.0, 10.0, INK)
+        tell(mut v, mut stage, cam, "kill-9", "kill -9", 1.0, film.centered(STEP_X[1], bottom - 68.0, "kill -9", 32.0, MONO, PAPER))
+    }
 }
-
-// --- 2. And the rest of it
 
 priv const REST: [(str, str); 3] = [("Wait for months", "with nothing running meanwhile"), ("One at a time", "for each key, the others queue"), ("Calls get their answer", "whoever crashes on the way")]
+priv const DAYS: u64 = 90
+/// When the alarm goes, in its room.
+priv const WAKES: u64 = MORE + 1_500
 
-priv fn EveryWay.more(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
-    let much: f32 = during(t, MORE, BUGS)
-    if much < 0.02 { return }
+/// The sun and the moon go round it, and down behind the ground.
+priv fn EveryWay.sky(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    if !is_in(t, MORE, MORE + ROOM + 500) { return }
+    let turns: f32 = 3.16 * bloodshot.ease_at(.CubicInOut, after(t, MORE + 150, WAKES - MORE - 150))
+    let turning: [(str, ui.Color, f32); 2] = [("sun", ui.Color.srgb(244u8, 158u8, 92u8, 1.0), 0.0), ("moon", ui.Color.srgb(128u8, 112u8, 134u8, 1.0), 0.5)]
+    for (key, ink, half) in turning {
+        let a: f32 = 6.2831853 * (turns + half)
+        disc(mut stage, mut v, key, cam.px(ROOM_X[0] - 250.0 * std.f32.cos(a)), cam.py(GROUND + 8.0 - 118.0 * std.f32.sin(a)), 30.0 * cam.z, ink)
+    }
+}
+
+priv fn EveryWay.rooms(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    if !is_in(t, MORE, BUGS + 500) { return }
     for i in 0..REST.len {
-        let x: f32 = 190.0 + 290.0 * i.to_f32()
-        let come: f32 = much * soft(t, MORE + 200 + 350 * i, 300)
-        let rise: f32 = 14.0 * (1.0 - come)
-        box(mut v, "pane-edge$i", x - 134.0, 146.0 + rise, 268.0, 220.0, 16.0, shown(EDGE, come))
-        box(mut v, "pane$i", x - 132.5, 147.5 + rise, 265.0, 217.0, 14.5, shown(CARD, come))
-        box(mut v, "floor$i", x - 104.0, 318.0 + rise, 208.0, 2.0, 0.0, shown(INK, come))
-        say(mut v, mut stage, "name$i", REST[i].0, come, film.centered(x, 388.0, REST[i].0, 21.0, BOLD, INK))
-        say(mut v, mut stage, "more$i", REST[i].1, come, film.centered(x, 418.0, REST[i].1, 16.0, SANS, SOFT))
-        if i == 0 {
-            let breath: f32 = std.f32.sin(since(t, MORE) * 2.6)
-            film.put(mut stage, Drop { x: x - 20.0, y: 318.0, r: 30.0, squash: 1.07 + 0.035 * breath, open: 0.0, much: come })
-            film.snoring(mut stage, x + 26.0, 246.0, 5.0, since(t, MORE), come, (100.0, 76.0, 77.0))
+        let x: f32 = ROOM_X[i]
+        tell(mut v, mut stage, cam, "name$i", REST[i].0, 1.0, film.centered(x, GROUND + 26.0, REST[i].0, 27.0, BOLD, PAPER))
+        tell(mut v, mut stage, cam, "more$i", REST[i].1, 1.0, film.centered(x, GROUND + 66.0, REST[i].1, 18.0, SANS, ASH))
+    }
+    {
+        let x: f32 = ROOM_X[0]
+        let is_up: bool = t > bloodshot.ms(WAKES)
+        let breath: f32 = std.f32.sin(since(t, MORE) * 9.0)
+        let hop = jumping(t, x, [Hop { at: WAKES + 130, lasts: 260, from: x, to: x, high: 17.0 }; 1])
+        film.see(mut stage, cam, Drop { x, y: GROUND - hop.up, r: 38.0, squash: if is_up { hop.squash } else { 1.07 + 0.03 * breath }, open: if is_up { 1.1 } else { 0.0 } })
+        if !is_up { film.snoring(mut stage, cam.px(x + 54.0), cam.py(240.0), 5.0 * cam.z, since(t, MORE), 1.0, (100.0, 76.0, 77.0)) }
+        let day: u64 = 1 + (bloodshot.ease_at(.CubicInOut, after(t, MORE + 150, WAKES - MORE - 150)) * (DAYS - 1).to_f32()).to_u64()
+        tell(mut v, mut stage, cam, "day", "day ${if day < 10 { " " } else { "" }}$day", 1.0, film.centered(x, GROUND + 104.0, "day 90", 22.0, MONO, ROSE))
+    }
+    {
+        // Whoever is in front gets in, and the others move up, on each beat.
+        let x: f32 = ROOM_X[1]
+        slab(mut v, cam, "door", x + 118.0, 186.0, 66.0, 116.0, 10.0, INK)
+        let s: f32 = since(t, MORE + ROOM) / 0.5
+        let turn: f32 = s.floor()
+        let u: f32 = ui.clamp01((s - turn) / 0.62)
+        for k in 0..5 {
+            let place: f32 = k.to_f32() - u
+            let here: f32 = if k == 0 { 1.0 - ui.clamp01((u - 0.5) * 2.4) } else if k == 4 { u } else { 1.0 }
+            film.see(mut stage, cam, Drop { x: x + 78.0 - place * 70.0, y: GROUND - 24.0 * 4.0 * u * (1.0 - u), r: 23.0, look_x: 0.9, squash: 1.0 - 0.14 * std.f32.sin(6.2831853 * u), open: blinking(t, (k.to_f32() + turn) * 0.7), much: here })
         }
-        if i == 1 {
-            // Whoever is in front gets in, and the others move up.
-            box(mut v, "door", x + 62.0, 214.0, 46.0, 104.0, 8.0, shown(INK, come))
-            let s: f32 = since(t, MORE + 1_300) / 0.9
-            let turn: f32 = s.floor()
-            let u: f32 = ui.clamp01((s - turn) / 0.55)
-            for k in 0..4 {
-                let place: f32 = k.to_f32() - u
-                let at: f32 = x + 34.0 - place * 46.0
-                let up: f32 = 16.0 * 4.0 * u * (1.0 - u)
-                let here: f32 = if k == 0 { 1.0 - ui.clamp01((u - 0.5) * 2.4) } else if k == 3 { u } else { 1.0 }
-                film.put(mut stage, Drop { x: at, y: 318.0 - up, r: 15.0, look_x: 0.8, squash: 1.0 + 0.08 * (1.0 - u), open: blinking(t, k.to_f32() - turn), much: come * here })
-            }
-        }
-        if i == 2 {
-            let s: f32 = since(t, MORE + 1_200) / 1.5
-            let u: f32 = s - s.floor()
-            let there: f32 = ui.clamp01(u / 0.4)
-            let answer: f32 = ui.clamp01((u - 0.5) / 0.4)
-            let at: f32 = if answer > 0.0 { 1.0 - answer } else { there }
-            let is_on: bool = (u < 0.4 || answer > 0.0) && answer < 1.0 && s > 0.0
-            film.put(mut stage, Drop { x: x - 72.0, y: 318.0, r: 22.0, look_x: 0.9, look_y: if is_on { -0.5 } else { 0.0 }, open: blinking(t, 0.4), squash: 1.0 + 0.16 * std.f32.exp(-9.0 * u) * std.f32.sin(30.0 * u), mood: if u > 0.9 && s > 0.0 { HAPPY } else { FINE }, much: come })
-            film.put(mut stage, Drop { x: x + 72.0, y: 318.0, r: 22.0, look_x: -0.9, look_y: if is_on { -0.5 } else { 0.0 }, open: blinking(t, 1.7), much: come })
-            if is_on { film.put(mut stage, Drop { x: x - 52.0 + 104.0 * at, y: 288.0 - 58.0 * 4.0 * at * (1.0 - at), r: 7.0, mood: FACELESS, much: come }) }
+    }
+    {
+        // One calls, crashes while the other works, and is there again for the answer.
+        let x: f32 = ROOM_X[2]
+        let start: u64 = MORE + 2 * ROOM
+        let asks: f32 = after(t, start + 380, 370)
+        let answers: f32 = after(t, start + 1_150, 420)
+        let gone: f32 = bloodshot.ease_at(.CubicOut, after(t, start + 780, 300))
+        let back: f32 = bloodshot.ease_at(.CubicInOut, after(t, start + 1_140, 320))
+        let caught: f32 = since(t, start + 1_570)
+        film.see(mut stage, cam, Drop {
+            x: x - 140.0, y: GROUND, r: 34.0, look_x: 0.9, look_y: if answers > 0.0 { -0.6 } else { 0.0 }, splash: gone * (1.0 - back), seed: 9.0, high: 0.9, wide: 0.8
+            squash: 1.0 + (if caught > 0.0 { 0.24 * std.f32.exp(-8.0 * caught) * std.f32.cos(24.0 * caught) } else { 0.0 }), mood: if caught > 0.0 { HAPPY } else if gone > 0.0 && back < 0.95 { DEAD } else { FINE },
+        })
+        film.see(mut stage, cam, Drop { x: x + 140.0, y: GROUND, r: 34.0, look_x: -0.9, look_y: if asks > 0.0 && asks < 1.0 { -0.6 } else { 0.0 }, open: blinking(t, 0.7), squash: 1.0 + 0.10 * std.f32.sin(since(t, start + 750) * 25.0) * (if asks >= 1.0 && answers <= 0.0 { 1.0 } else { 0.0 }), mood: if caught > 0.0 { HAPPY } else { FINE } })
+        let on_its_way: [(f32, f32, f32); 2] = [(asks, -96.0, 96.0), (answers, 96.0, -96.0)]
+        for (u, from, to) in on_its_way {
+            if u > 0.0 && u < 1.0 { film.see(mut stage, cam, Drop { x: x + mixed(from, to, u), y: 262.0 - 56.0 * 4.0 * u * (1.0 - u), r: 11.0, mood: FACELESS, lean: (from - to) / 300.0 }) }
         }
     }
 }
 
-// --- 3. The code, and every way it can go
+// --- 2. The code
 
 priv const CODE_PT: f32 = 14.0
 priv const CODE_TOP: f32 = 144.0
 priv const CODE_STEP: f32 = 22.0
-priv const TYPED: u64 = 1_500
+priv const TYPED: u64 = 1_400
 priv const OPENING: [str; 4] = ["@derive(durable.Handler)", "pub fn Invoice.pay(order: Order) -> str", "    needs { durable.Journal }", "    fails { durable.Stop } {"]
 priv const BEFORE: str = "    charge.run(order)?"
 priv const AFTER: [str; 7] = ["    charge.run(order) catch {", "        durable.Stop.Failed(why) => {", "            refund.run(order.id)?", "            fail .Failed(why.clone())", "        },", "        _ => ?,", "    }"]
 
 priv fn row_y(row: f32) -> f32 { CODE_TOP + row * CODE_STEP }
-priv fn at_row(row: f32, ink: ui.Color) -> bloodshot.TextSpec { bloodshot.TextSpec { x: LEFT, y: row_y(row), size_pt: CODE_PT, face: MONO, ink } }
+priv fn at_row(row: f32, ink: ui.Color) -> bloodshot.TextSpec { bloodshot.TextSpec { x: CODE_X, y: row_y(row), size_pt: CODE_PT, face: MONO, ink } }
 
-priv fn draw_code(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, much: f32) {
+priv fn draw_code(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64, much: f32) {
     if much < 0.02 { return }
-    for i in 0..OPENING.len { say(mut v, mut stage, "open$i", OPENING[i], much, at_row(i.to_f32(), SOFT)) }
+    let (ink, soft_ink): (ui.Color, ui.Color) = if t < bloodshot.ms(DARK) { (INK, SOFT) } else { (PAPER, ASH) }
+    for i in 0..OPENING.len { tell(mut v, mut stage, cam, "open$i", OPENING[i], much, at_row(i.to_f32(), soft_ink)) }
     let top: f32 = OPENING.len.to_f32()
     // The brace makes room, and then what is new is typed, at one speed, on from what is there.
-    let room: f32 = bloodshot.ease_at(.CubicInOut, after(t, FIX + 200, 380))
-    let settling: f32 = if t > bloodshot.ms(FIX + 160) && t < bloodshot.ms(FIX + 640) { 1.0 } else { 0.0 }
-    say(mut v, mut stage, "end", "}", much, bloodshot.TextSpec { loose: settling, ..at_row(top + 1.0 + (AFTER.len.to_f32() - 1.0) * room, SOFT) })
-    if t < bloodshot.ms(FIX + 580) { say(mut v, mut stage, "body0", BEFORE, much, at_row(top, INK)); return }
+    let room: f32 = bloodshot.ease_at(.CubicInOut, after(t, FIX + 350, 300))
+    tell(mut v, mut stage, cam, "end", "}", much, at_row(top + 1.0 + (AFTER.len.to_f32() - 1.0) * room, soft_ink))
+    if t < bloodshot.ms(FIX + 680) { tell(mut v, mut stage, cam, "body0", BEFORE, much, at_row(top, ink)); return }
     let there: u64 = BEFORE.trim().len() - 1
     let all: u64 = 0
     for line in AFTER { all += line.trim().len() }
-    let typed: f32 = there.to_f32() + after(t, FIX + 580, TYPED) * (all - there + 6).to_f32()
+    let typed: f32 = there.to_f32() + after(t, FIX + 680, TYPED) * (all - there + 6).to_f32()
     let before: u64 = 0
     for i in 0..AFTER.len {
         let words: str = AFTER[i].trim()
@@ -513,10 +824,26 @@ priv fn draw_code(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Sta
         if mine <= 0.0 { break }
         let n: u64 = std.num.min<u64>(mine.to_u64() + 1, words.len())
         let comes: f32 = if i == 0 { 1.0 } else { ui.clamp01(mine / 6.0) }
-        say(mut v, mut stage, "body$i", AFTER[i][..margin + n].clone(), much * comes, at_row(top + i.to_f32(), if i == 0 || i == 2 { INK } else { SOFT }))
+        tell(mut v, mut stage, cam, "body$i", AFTER[i][..margin + n].clone(), much * comes, at_row(top + i.to_f32(), if i == 0 || i == 2 { ink } else { soft_ink }))
         before += words.len()
     }
 }
+
+priv fn EveryWay.desk(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    if t < bloodshot.ms(BUGS) { return }
+    draw_code(mut v, mut stage, cam, t, 1.0)
+    let law: f32 = soft(t, BUGS + 1_700, 260)
+    tell(mut v, mut stage, cam, "law-name", "What must always hold", law, bloodshot.TextSpec { x: CODE_X, y: 332.0, size_pt: 17.0, face: BOLD, ink: ASH })
+    tell(mut v, mut stage, cam, "law", "\"paid, or refunded\"", law, bloodshot.TextSpec { x: CODE_X, y: 362.0, size_pt: 21.0, face: MONO, ink: PAPER })
+    film.see(mut stage, cam, reader(t))
+}
+/// It has a look at the code.
+priv fn reader(t: u64) -> Drop {
+    let reads: f32 = since(t, BUGS + 500) * 1.4
+    Drop { x: ROOT, y: GROUND, r: 52.0, look_x: -1.0 + 0.35 * std.f32.sin(reads * 3.0), look_y: -0.35, open: blinking(t, 0.35), squash: 1.0 + 0.02 * std.f32.sin(reads * 4.0) }
+}
+
+// --- 3. By night: every way it can go
 
 /// On two lines: the action worked, and the service crashed before Restate had the result.
 priv const GAP: str = "charged, but"
@@ -526,54 +853,52 @@ priv const GAP_2: str = "not journaled"
 priv struct Node { parent: Option<u64>, x: f32, y: f32, label: str, depth: u64, is_end: bool, is_lost: bool }
 priv struct Tree { nodes: Vec<Node>, vessels: bloodshot.gpu.ShaderId }
 
-priv const ROOT: f32 = 496.0
-priv const END: f32 = 826.0
-
 priv fn start_of(y: f32) -> Node { Node { parent: .None, x: ROOT, y, label: "", depth: 0, is_end: false, is_lost: false } }
-priv fn step(parent: u64, depth: u64, x: f32, y: f32, label: str) -> Node { Node { parent: .Some(parent), x, y, label: label.clone(), depth, is_end: false, is_lost: false } }
+priv fn step(parent: u64, depth: u64, x: f32, y: f32, label: str) -> Node { Node { parent: .Some(parent), x: ROOT + x, y, label: label.clone(), depth, is_end: false, is_lost: false } }
 priv fn end(parent: u64, depth: u64, y: f32, label: str) -> Node { Node { parent: .Some(parent), x: END, y, label: label.clone(), depth, is_end: true, is_lost: false } }
 priv fn lost(node: Node) -> Node { Node { parent: node.parent, x: node.x, y: node.y, label: node.label.clone(), depth: node.depth, is_end: node.is_end, is_lost: true } }
 
 /// What `charge.run(order)?` alone can come to.
 priv fn without_refund() -> Vec<Node> {
     let row: f32 = 57.0
-    let y: f32 = 160.0
+    let y: f32 = 166.0
     [
         lost(start_of(y + 2.0 * row)),
-        step(0, 1, 618.0, y, "works"), end(1, 2, y, "paid"),
-        step(0, 1, 618.0, y + row, "fails"), end(3, 2, y + row, "not charged"),
-        step(0, 1, 618.0, y + 2.0 * row, "cancelled"), end(5, 2, y + 2.0 * row, "not charged"),
-        lost(step(0, 1, 618.0, y + 4.0 * row, GAP)),
-        step(7, 2, 736.0, y + 3.0 * row, "works"), end(8, 3, y + 3.0 * row, "paid"),
-        lost(step(7, 2, 736.0, y + 4.0 * row, "then fails")), lost(end(10, 3, y + 4.0 * row, "money gone")),
-        lost(step(7, 2, 736.0, y + 5.0 * row, "cancelled")), lost(end(12, 3, y + 5.0 * row, "money gone")),
+        step(0, 1, 165.0, y, "works"), end(1, 2, y, "paid"),
+        step(0, 1, 165.0, y + row, "fails"), end(3, 2, y + row, "not charged"),
+        step(0, 1, 165.0, y + 2.0 * row, "cancelled"), end(5, 2, y + 2.0 * row, "not charged"),
+        lost(step(0, 1, 165.0, y + 4.0 * row, GAP)),
+        step(7, 2, 330.0, y + 3.0 * row, "works"), end(8, 3, y + 3.0 * row, "paid"),
+        lost(step(7, 2, 330.0, y + 4.0 * row, "then fails")), lost(end(10, 3, y + 4.0 * row, "money gone")),
+        lost(step(7, 2, 330.0, y + 5.0 * row, "cancelled")), lost(end(12, 3, y + 5.0 * row, "money gone")),
     ]
 }
 
-/// And with the refund. "Twice": a crash before it was journaled, and it ran again.
+/// And with the refund. "Retried": a crash before it was journaled, and it ran again.
 priv fn with_refund() -> Vec<Node> {
-    let row: f32 = 43.0
-    let y: f32 = 152.0
+    let row: f32 = 42.0
+    let y: f32 = 160.0
     [
         start_of(y + 3.0 * row),
-        step(0, 1, 606.0, y, "works"), end(1, 2, y, "paid"),
-        step(0, 1, 606.0, y + 1.5 * row, "fails"),
-        step(3, 2, 786.0, y + row, "refund"), end(4, 3, y + row, "refunded"),
-        step(3, 2, 786.0, y + 2.0 * row, "refund, retried"), end(6, 3, y + 2.0 * row, "refunded"),
-        step(0, 1, 606.0, y + 3.5 * row, "cancelled"),
-        step(8, 2, 786.0, y + 3.0 * row, "refund"), end(9, 3, y + 3.0 * row, "refunded"),
-        step(8, 2, 786.0, y + 4.0 * row, "refund, retried"), end(11, 3, y + 4.0 * row, "refunded"),
-        step(0, 1, 606.0, y + 6.0 * row, GAP),
-        step(13, 2, 704.0, y + 5.0 * row, "works"), end(14, 3, y + 5.0 * row, "paid"),
-        step(13, 2, 704.0, y + 6.0 * row, "then fails"),
-        step(16, 3, 786.0, y + 6.0 * row, "refund"), end(17, 4, y + 6.0 * row, "refunded"),
-        step(13, 2, 704.0, y + 7.0 * row, "cancelled"),
-        step(19, 3, 786.0, y + 7.0 * row, "refund"), end(20, 4, y + 7.0 * row, "refunded"),
+        step(0, 1, 148.0, y, "works"), end(1, 2, y, "paid"),
+        step(0, 1, 148.0, y + 1.5 * row, "fails"),
+        step(3, 2, 395.0, y + row, "refund"), end(4, 3, y + row, "refunded"),
+        step(3, 2, 395.0, y + 2.0 * row, "refund, retried"), end(6, 3, y + 2.0 * row, "refunded"),
+        step(0, 1, 148.0, y + 3.5 * row, "cancelled"),
+        step(8, 2, 395.0, y + 3.0 * row, "refund"), end(9, 3, y + 3.0 * row, "refunded"),
+        step(8, 2, 395.0, y + 4.0 * row, "refund, retried"), end(11, 3, y + 4.0 * row, "refunded"),
+        step(0, 1, 148.0, y + 6.0 * row, GAP),
+        step(13, 2, 280.0, y + 5.0 * row, "works"), end(14, 3, y + 5.0 * row, "paid"),
+        step(13, 2, 280.0, y + 6.0 * row, "then fails"),
+        step(16, 3, 395.0, y + 6.0 * row, "refund"), end(17, 4, y + 6.0 * row, "refunded"),
+        step(13, 2, 280.0, y + 7.0 * row, "cancelled"),
+        step(19, 3, 395.0, y + 7.0 * row, "refund"), end(20, 4, y + 7.0 * row, "refunded"),
     ]
 }
 
-/// When a node comes, after its tree.
-priv fn delay_of(nodes: [Node], i: u64) -> u64 { 160 + nodes[i].depth * 330 + i * 24 }
+/// When a node comes, after its tree, and how long the way there takes.
+priv fn delay_of(nodes: [Node], i: u64) -> u64 { 100 + nodes[i].depth * 400 + i * 14 }
+priv const WAY: u64 = 460
 
 /// The shader of a tree has its edges in it.
 priv fn vessels(nodes: [Node], entry: str) -> bloodshot.gpu.CustomShaderSpec {
@@ -596,49 +921,67 @@ priv fn of(n: f32) -> str {
     "${all / 1_000}.${"000"[..3 - rest.len()]}${rest}f"
 }
 
-/// Grows from the first on, step by step. `found` splashes the ends that lose the money, and the others lose their color.
-priv fn EveryWay.draw_tree(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, name: str, tree: Tree, t: u64, start_ms: u64, much: f32, found_ms: u64, happy_ms: u64) {
-    if much < 0.02 || t < bloodshot.ms(start_ms) { return }
-    let found: f32 = soft(t, found_ms, 350)
-    let looks = bloodshot.gpu.CustomParams.zero().set(0, since(t, start_ms)).set(1, since(t, start_ms) * 1.15).set(2, found)
-    stage.shader(ui.Rect.new(ROOT - 12.0, 128.0, END - ROOT + 24.0, 350.0), tree.vessels.stamp(looks), 0.0, much)
-    // It beats like a heart.
-    let beat: f32 = since(t, start_ms) * 1.15
-    let thump: f32 = std.f32.exp(-9.0 * (beat - beat.floor()))
+/// How far along the way somebody is, as the vessel grows.
+priv fn on_the_way(from: Node, to: Node, u: f32) -> (f32, f32) {
+    let g: f32 = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+    let (bend, high): (f32, f32) = (16.0, (to.y - from.y).abs())
+    let done: f32 = (to.x - from.x + high) * g
+    if done < bend { return (from.x + done, from.y) }
+    if done < bend + high { return (from.x + bend, from.y + (done - bend) * (if to.y > from.y { 1.0 } else { -1.0 })) }
+    (from.x + done - high, to.y)
+}
+
+/// Grows from the first on, and it runs along every branch at once. `found` splashes the ends that lose the money, and the others go dark.
+priv fn EveryWay.draw_tree(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, name: str, tree: Tree, t: u64, start_ms: u64, gone_ms: u64, found_ms: u64, happy_ms: u64) {
+    if !is_in(t, start_ms, gone_ms) { return }
+    let found: f32 = soft(t, found_ms, 300)
+    let looks = bloodshot.gpu.CustomParams.zero().set(0, since(t, start_ms)).set(1, since(t, start_ms) * 2.0).set(2, found).set(3, cam.x).set(4, cam.y).set(5, cam.z).set(6, cam.sx).set(7, cam.sy)
+    stage.shader(ui.Rect.new(0.0, 0.0, 960.0, 540.0), tree.vessels.stamp(looks), 0.0, 1.0)
     let root = tree.nodes[0]
-    film.put(mut stage, Drop { x: root.x - 8.0, y: root.y + 21.0, r: 20.0 * (1.0 + 0.09 * thump), look_x: 0.9, open: blinking(t, 0.2), mood: if t > bloodshot.ms(happy_ms) { HAPPY } else { FINE }, much: much * soft(t, start_ms, 200) })
+    // It beats like a heart.
+    film.see(mut stage, cam, Drop { x: root.x - 8.0, y: root.y + 21.0, r: 20.0 * (1.0 + 0.10 * thump(t)), look_x: 0.9, open: blinking(t, 0.2), mood: if t > bloodshot.ms(happy_ms) { HAPPY } else { FINE }, ground: AT_NIGHT })
     let ends: u64 = 0
     for i in 0..tree.nodes.len() {
         let node = tree.nodes[i]
         let .Some(p) = node.parent else { continue }
-        let start: u64 = start_ms + delay_of(tree.nodes.view_of(), i) + 330
-        let here: f32 = much * soft(t, start, 200)
+        let leaves: u64 = start_ms + delay_of(tree.nodes.view_of(), i)
+        let u: f32 = after(t, leaves, WAY)
+        if u > 0.0 && u < 1.0 {
+            let (x, y): (f32, f32) = on_the_way(tree.nodes[p], node, u)
+            film.see(mut stage, cam, Drop { x: x + 3.0, y: y + 9.0, r: 9.5, look_x: 1.0, lean: -0.5, squash: 1.0 + 0.10 * std.f32.sin(u * 30.0), ground: AT_NIGHT })
+        }
+        let here: f32 = soft(t, leaves + 200, 200)
         if here < 0.02 { continue }
         if !node.is_end {
             // On the vessel that leads to it.
-            let ink: ui.Color = if node.is_lost { INK } else { bloodshot.mix_color(INK, SOFT, found) }
-            say(mut v, mut stage, "$name-$i", node.label, here, bloodshot.TextSpec { x: tree.nodes[p].x + 24.0, y: node.y - 24.0, size_pt: 14.0, face: SANS, ink })
-            if node.label == GAP { say(mut v, mut stage, "$name-gap", GAP_2, here, bloodshot.TextSpec { x: tree.nodes[p].x + 24.0, y: node.y + 6.0, size_pt: 14.0, face: SANS, ink }) }
+            let ink: ui.Color = if node.is_lost { PAPER } else { bloodshot.mix_color(PAPER, ASH, found) }
+            let much: f32 = here * (if node.is_lost { 1.0 } else { 1.0 - 0.3 * found })
+            tell(mut v, mut stage, cam, "$name-$i", node.label, much, bloodshot.TextSpec { x: tree.nodes[p].x + 24.0, y: node.y - 24.0, size_pt: 14.0, face: SANS, ink })
+            if node.label == GAP { tell(mut v, mut stage, cam, "$name-gap", GAP_2, much, bloodshot.TextSpec { x: tree.nodes[p].x + 24.0, y: node.y + 6.0, size_pt: 14.0, face: SANS, ink }) }
             continue
         }
         ends += 1
-        let pop: f32 = after(t, start, 420)
-        let size: f32 = 11.0 * bloodshot.ease_at(.BackOut, pop)
-        let burst: f32 = if node.is_lost { bloodshot.ease_at(.CubicOut, after(t, found_ms + ends * 60, 420)) } else { 0.0 }
-        let cheer: f32 = after(t, happy_ms + ends * 70, 420)
-        let ink: ui.Color = if node.is_lost && burst > 0.0 { BLOOD } else { bloodshot.mix_color(INK, SOFT, found) }
-        film.put(mut stage, Drop {
-            x: node.x + 10.0, y: node.y + 11.0 - 13.0 * 4.0 * cheer * (1.0 - cheer), r: size, splash: burst, wide: 0.42, high: 0.7, seed: ends.to_f32() + 3.0, much: here
-            look_x: if found > 0.5 { 0.0 } else { -0.7 }, look_y: if found > 0.5 { 0.9 } else { 0.0 }, open: blinking(t, ends.to_f32() * 0.37)
-            mood: if burst > 0.0 { DEAD } else if cheer > 0.0 { HAPPY } else { FINE },
+        let arrives: u64 = leaves + WAY - 30
+        if t < bloodshot.ms(arrives) { continue }
+        let size: f32 = 11.5 * mixed(0.8, 1.0, bloodshot.ease_at(.BackOut, after(t, arrives, 300)))
+        // One after the other.
+        let burst: f32 = if node.is_lost { bloodshot.ease_at(.CubicOut, after(t, found_ms + 50 + (ends - 5) * 250, 420)) } else { 0.0 }
+        // They jump on every beat, and not quite together.
+        let cheers: f32 = since(t, happy_ms + ends * 25) * 2.0
+        let hop: f32 = ui.clamp01((cheers - cheers.floor()) / 0.7)
+        let ink: ui.Color = if node.is_lost && burst > 0.0 { HURT } else { bloodshot.mix_color(PAPER, ASH, found) }
+        film.see(mut stage, cam, Drop {
+            x: node.x + 10.0, y: node.y + 11.0 - (if cheers > 0.0 { 12.0 * 4.0 * hop * (1.0 - hop) } else { 0.0 }), r: size, splash: burst, wide: 0.5, high: 0.9, seed: ends.to_f32() + 3.0, much: 1.0 - 0.45 * found * (if node.is_lost { 0.0 } else { 1.0 })
+            look_x: if found > 0.5 { 0.0 } else { -0.7 }, look_y: if found > 0.5 { 0.9 } else { 0.0 }, open: blinking(t, ends.to_f32() * 0.37), ground: AT_NIGHT
+            mood: if burst > 0.0 { DEAD } else if cheers > 0.0 { HAPPY } else { FINE },
         })
         // It goes on dripping.
         if burst >= 1.0 {
-            let s: f32 = since(t, found_ms + 300 + ends * 130) / 0.95
+            let s: f32 = since(t, found_ms + 500 + ends * 130) / 0.95
             let u: f32 = s - s.floor()
-            film.put(mut stage, Drop { x: node.x + 14.0, y: node.y + 16.0 + 40.0 * u * u, r: 3.6, mood: FACELESS, much: here * (1.0 - ui.clamp01((u - 0.7) / 0.3)) })
+            film.see(mut stage, cam, Drop { x: node.x + 14.0, y: node.y + 16.0 + 36.0 * u * u, r: 3.6, mood: FACELESS, ground: AT_NIGHT, much: 1.0 - ui.clamp01((u - 0.7) / 0.3) })
         }
-        say(mut v, mut stage, "$name-$i", node.label, here, bloodshot.TextSpec { x: node.x + 33.0, y: node.y - 10.0, size_pt: 14.0, face: BOLD, ink })
+        tell(mut v, mut stage, cam, "$name-$i", node.label, here * (if node.is_lost { 1.0 } else { 1.0 - 0.3 * found }), bloodshot.TextSpec { x: node.x + 33.0, y: node.y - 10.0, size_pt: 14.0, face: BOLD, ink })
     }
 }
 
@@ -656,117 +999,172 @@ priv fn mistakes() -> [Mistake; 6] {
         Mistake { says: "returns another payment", row: 1, at: 36, long: 3 },
     ]
 }
+priv const LETTER: f32 = 0.6 * CODE_PT
+/// The middle of what it bites.
+priv fn bitten_at(one: Mistake) -> (f32, f32) { (CODE_X + (one.at.to_f32() + one.long.to_f32() * 0.5) * LETTER, row_y(one.row.to_f32()) + 10.0) }
+/// Where it stands before the first bite, and after the last.
+priv const PERCH: (f32, f32) = (3_322.0, 322.0)
+priv const SATED: (f32, f32) = (3_236.0, 400.0)
 
-priv fn EveryWay.bites(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, much: f32) {
-    if much < 0.02 { return }
+/// Where it is on its way from bite to bite. It is there when it snaps.
+priv fn bite_at(t: u64) -> (f32, f32) {
     let all = mistakes()
-    let letter: f32 = 0.6 * CODE_PT
-    let from: (f32, f32) = (430.0, 440.0)
-    let (x, y): (f32, f32) = from
-    let bite: f32 = 0.35 * soft(t, DOUBT + 700, 250)
-    let flat: f32 = 1.0
-    let look: f32 = -0.8
+    let (x, y): (f32, f32) = PERCH
+    for i in 0..all.len {
+        let u: f32 = bloodshot.ease_at(.CubicInOut, after(t, SNAPS[i] - 190, 180))
+        if u <= 0.0 { break }
+        let to: (f32, f32) = bitten_at(all[i])
+        x = mixed(x, to.0, u)
+        y = mixed(y, to.1, u)
+    }
+    (x, y)
+}
+
+priv fn EveryWay.vampire(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    if !is_in(t, DOUBT - 40, NAME) { return }
+    // The moon comes up behind it, and it has a cape.
+    let moon: f32 = bloodshot.ease_at(.CubicOut, after(t, DOUBT + 300, 800)) * (1.0 - soft(t, BITE - 200, 260))
+    if moon > 0.0 {
+        let (x, y): (f32, f32) = (cam.px(PERCH.0 + 6.0), cam.py(PERCH.1 - 62.0))
+        disc(mut stage, mut v, "moon", x, y, 78.0 * cam.z * (0.6 + 0.4 * moon), shown(MOON, moon))
+        let seas: [(str, f32, f32, f32); 3] = [("sea1", -30.0, -28.0, 13.0), ("sea2", 34.0, -40.0, 8.0), ("sea3", 46.0, 4.0, 11.0)]
+        for (key, dx, dy, r) in seas { disc(mut stage, mut v, key, x + dx * cam.z, y + dy * cam.z, r * cam.z, shown(ui.Color.srgb(228u8, 200u8, 180u8, 1.0), moon)) }
+    }
+    let all = mistakes()
     for i in 0..all.len {
         let one = all[i]
-        let start: u64 = BITE + i * EVERY_BITE
-        let on: (f32, f32) = (LEFT + (one.at.to_f32() + one.long.to_f32() * 0.5) * letter, row_y(one.row.to_f32()) + 10.0)
-        let bitten: f32 = after(t, start + 200, 40) * (1.0 - soft(t, start + EVERY_BITE - 130, 130))
+        let on: (f32, f32) = bitten_at(one)
+        let next: u64 = if i + 1 < SNAPS.len { SNAPS[i + 1] } else { FULL + 200 }
+        let bitten: f32 = after(t, SNAPS[i], 30) * (1.0 - soft(t, next - 110, 110))
         if bitten > 0.02 {
-            let wide: f32 = one.long.to_f32() * letter * 0.5
-            stage.shader(ui.Rect.new(on.0 - wide - 16.0, on.1 - 18.0, 2.0 * wide + 32.0, 36.0), film.bitten.stamp(bloodshot.gpu.CustomParams.zero().set(0, wide + 16.0).set(1, 18.0).set(2, wide).set(3, bitten)), 0.0, 1.0)
+            let wide: f32 = one.long.to_f32() * LETTER * 0.5
+            let z: f32 = cam.z
+            stage.shader(ui.Rect.new(cam.px(on.0) - (wide + 16.0) * z, cam.py(on.1) - 18.0 * z, 2.0 * (wide + 16.0) * z, 36.0 * z), film.bitten.stamp(bloodshot.gpu.CustomParams.zero().set(0, (wide + 16.0) * z).set(1, 18.0 * z).set(2, wide).set(3, bitten).set(4, z)), 0.0, 1.0)
         }
-        // There, a snap, and on to the next.
-        let there: f32 = bloodshot.ease_at(.CubicInOut, after(t, start - 60, 250))
-        let was: (f32, f32) = if i == 0 { from } else { (LEFT + (all[i - 1].at.to_f32() + all[i - 1].long.to_f32() * 0.5) * letter, row_y(all[i - 1].row.to_f32()) + 10.0) }
-        let hover: f32 = 34.0 * soft(t, start + 240, 200)
-        if there > 0.0 {
-            x = was.0 + (on.0 - was.0) * there + (if i == 0 { 0.0 } else { hover_x(all[i - 1].long) * (1.0 - there) }) + hover_x(one.long) * soft(t, start + 240, 200)
-            y = (if i == 0 { was.1 } else { was.1 + 40.0 }) * (1.0 - there) + (on.1 + 12.0) * there + hover * 0.85
-            bite = 1.0 - bloodshot.flash(t, bloodshot.ms(start + 190), bloodshot.ms(170))
-            flat = 1.0 + 0.16 * bloodshot.flash(t, bloodshot.ms(start + 200), bloodshot.ms(260))
-            look = 0.0
-        }
-        let told: f32 = much * soft(t, start + 230, 160)
-        let line: f32 = 160.0 + i.to_f32() * 42.0
-        say(mut v, mut stage, "mistake$i", one.says, told, bloodshot.TextSpec { x: 568.0, y: line, size_pt: 17.0, face: SANS, ink: INK })
-        say(mut v, mut stage, "noticed$i", "ouch!", told * soft(t, start + 380, 140), bloodshot.TextSpec { x: 846.0, y: line, size_pt: 17.0, face: BOLD, ink: BLOOD })
-        box(mut v, "rule$i", 568.0, line + 31.0, 324.0, 1.0, 0.0, shown(EDGE, told))
+        // All of them, when it is over.
+        let told: f32 = soft(t, FULL + 250 + i * 70, 200)
+        let line: f32 = 148.0 + i.to_f32() * 36.0
+        tell(mut v, mut stage, cam, "mistake$i", one.says, told, bloodshot.TextSpec { x: 3_300.0, y: line, size_pt: 17.0, face: SANS, ink: PAPER })
+        tell(mut v, mut stage, cam, "noticed$i", "ouch!", told, bloodshot.TextSpec { x: 3_524.0, y: line, size_pt: 17.0, face: BOLD, ink: HURT })
+        slab(mut v, cam, "rule$i", 3_300.0, line + 28.0, 272.0, 1.0, 0.0, shown(SOFT, told))
     }
-    let sated: f32 = soft(t, FULL, 360)
-    x = x + (from.0 - x) * sated
-    y = y + (from.1 - y) * sated
-    let is_full: bool = t > bloodshot.ms(FULL + 200)
-    film.put(mut stage, Drop { x, y, r: 21.0, squash: flat, look_x: look, look_y: -0.4, bite: if is_full { 0.0 } else { bite }, open: blinking(t, 0.9), mood: if is_full { HAPPY } else { FINE }, much })
+    let (x, y): (f32, f32) = bite_at(t)
+    let snap: f32 = 0.0
+    let after_snap: f32 = 1.0
+    for at in SNAPS {
+        snap = std.num.max<f32>(snap, bloodshot.flash(t, bloodshot.ms(at - 14), bloodshot.ms(150)))
+        // Back from the hole, so that it can be seen.
+        if t >= bloodshot.ms(at) { after_snap = after(t, at + 20, 80) } else if t >= bloodshot.ms(at - 190) { after_snap = 1.0 - after(t, at - 190, 150) }
+    }
+    let rests: f32 = if t < bloodshot.ms(SNAPS[0] - 190) { 0.0 } else { after_snap }
+    let sated: f32 = bloodshot.ease_at(.CubicInOut, after(t, FULL + 80, 480))
+    let cape: f32 = bloodshot.ease_at(.BackOut, after(t, DOUBT + 900, 380))
+    let bite: f32 = (if t < bloodshot.ms(SNAPS[0] - 190) { 0.55 * soft(t, DOUBT + 1_150, 200) } else { 1.15 }) * (1.0 - snap)
+    let is_full: bool = t > bloodshot.ms(FULL + 300)
+    let size: f32 = mixed(mixed(32.0, 21.0, bloodshot.ease_at(.CubicInOut, after(t, SNAPS[0] - 190, 180))), 26.0, sated)
+    let down: f32 = if t < bloodshot.ms(SNAPS[0] - 190) { 0.0 } else { 16.0 }
+    film.see(mut stage, cam, Drop {
+        x: mixed(x + 58.0 * rests, SATED.0, sated), y: mixed(y + down + 44.0 * rests, SATED.1, sated) - 26.0 * bloodshot.flash(t, bloodshot.ms(DOUBT + 900), bloodshot.ms(300)), r: size
+        squash: 1.0 + 0.22 * snap, look_x: if is_full { 0.8 } else { -0.6 }, look_y: -0.2, bite: if is_full { 0.0 } else { bite }, open: blinking(t, 0.9), mood: if is_full { HAPPY } else { FINE }, ground: AT_NIGHT, cape,
+    })
+    // Somebody screams, each time.
+    for i in 0..all.len {
+        let until: u64 = if i + 1 < SNAPS.len { SNAPS[i + 1] - 40 } else { FULL + 80 }
+        if !is_in(t, SNAPS[i] + 30, until) { continue }
+        let on: (f32, f32) = bitten_at(all[i])
+        let pop: f32 = bloodshot.ease_at(.BackOut, after(t, SNAPS[i] + 30, 130))
+        tell(mut v, mut stage, cam, "ouch$i", "ouch!", 1.0, bloodshot.TextSpec { x: on.0 + 22.0, y: on.1 - 20.0 - 26.0 * pop, size_pt: 14.0 + 16.0 * pop, face: LOUD, ink: HURT })
+    }
 }
-/// Beside what it bit off, so that the hole can be seen.
-priv fn hover_x(long: u64) -> f32 { 26.0 + long.to_f32() * 2.0 }
+
+priv const STARS: [(f32, f32, f32); 14] = [(2_860.0, 150.0, 1.2), (2_930.0, 420.0, 1.0), (3_030.0, 455.0, 1.5), (3_120.0, 130.0, 1.1), (3_210.0, 470.0, 1.0), (3_290.0, 190.0, 1.4), (3_370.0, 410.0, 1.1), (3_430.0, 150.0, 1.5), (3_420.0, 360.0, 1.0), (3_560.0, 480.0, 1.3), (3_650.0, 140.0, 1.0), (3_790.0, 490.0, 1.2), (3_990.0, 200.0, 1.4), (4_010.0, 420.0, 1.1)]
+
+priv fn EveryWay.night(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, cam: Cam, t: u64) {
+    backdrop(mut stage, mut v, "dark", -300.0, NIGHT)
+    let lit: f32 = soft(t, DARK + 1_000, 500)
+    for i in 0..STARS.len {
+        let (x, y, r): (f32, f32, f32) = STARS[i]
+        disc(mut stage, mut v, "star$i", cam.px(cam.x + (x - cam.x) * 0.8), cam.py(y), r * 1.3, shown(ui.Color.srgb(120u8, 84u8, 104u8, 1.0), lit))
+    }
+    // Only its eyes, and then it dares to go where the tree grows from.
+    if t < bloodshot.ms(GROW) {
+        let goes: f32 = bloodshot.ease_at(.CubicInOut, after(t, GROW - 460, 440))
+        let s: f32 = since(t, DARK)
+        let look: f32 = if s < 0.35 { 0.0 } else if s < 0.62 { -1.0 } else if s < 0.9 { 1.0 } else { 0.5 }
+        let open: f32 = if s < 0.16 { 0.3 } else if s > 0.30 && s < 0.36 || s > 0.60 && s < 0.65 { 0.25 } else { 1.15 }
+        film.see(mut stage, cam, Drop { x: ROOT - 8.0 * goes, y: mixed(GROUND, film.first.nodes[0].y + 21.0, goes) - 30.0 * 4.0 * goes * (1.0 - goes), r: mixed(mixed(52.0, 24.0, soft(t, DARK + 250, 800)), 20.0, goes), look_x: look, open, dark: 1.0 - lit, ground: AT_NIGHT })
+    }
+    if t >= bloodshot.ms(FIX - 40) { draw_code(mut v, mut stage, cam, t, if is_in(t, REGROW + 600, DOUBT - 100) { 0.0 } else { 1.0 }) }
+    if is_in(t, FIX - 40, REGROW + 600) || t >= bloodshot.ms(DOUBT - 40) && t < bloodshot.ms(BITE + 200) {
+        let broken: f32 = if t < bloodshot.ms(WHOLE) { 1.0 } else { 0.0 }
+        let y: f32 = if broken > 0.5 { 300.0 } else { 356.0 }
+        tell(mut v, mut stage, cam, "law-name", "What must always hold", 1.0, bloodshot.TextSpec { x: 3_230.0, y, size_pt: 14.0, face: BOLD, ink: ASH })
+        tell(mut v, mut stage, cam, "law", "\"paid, or refunded\"", 1.0, bloodshot.TextSpec { x: 3_230.0, y: y + 23.0, size_pt: CODE_PT, face: MONO, ink: bloodshot.mix_color(PAPER, HURT, broken) })
+        if broken < 0.5 { tell(mut v, mut stage, cam, "law2", "\"charged for the order\"", 1.0, bloodshot.TextSpec { x: 3_230.0, y: y + 45.0, size_pt: CODE_PT, face: MONO, ink: PAPER }) }
+    }
+    film.draw_tree(mut v, mut stage, cam, "first", film.first, t, GROW, FIX + 500, FOUND, OVER)
+    film.draw_tree(mut v, mut stage, cam, "second", film.second, t, REGROW + 60, DOUBT + 540, OVER, WHOLE)
+    film.vampire(mut v, mut stage, cam, t)
+    // What it says has the night behind it, whatever goes by.
+    if t >= bloodshot.ms(GROW) { box(mut v, "band", 0.0, 0.0, 960.0, 108.0, 0.0, NIGHT) }
+}
 
 // --- 5. The end
 
+/// It falls, and bounces twice.
+priv fn falling(u: f32) -> f32 {
+    if u < 0.5 { return 4.0 * u * u }
+    if u < 0.8 { let v: f32 = (u - 0.65) / 0.15; return 1.0 - 0.09 * (1.0 - v * v) }
+    let v: f32 = (u - 0.9) / 0.1
+    1.0 - 0.025 * (1.0 - v * v)
+}
+
+priv const TITLE: str = "durableblood"
+
 priv fn EveryWay.closing(film: EveryWay, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
-    let much: f32 = during(t, NAME, DRAIN)
-    say(mut v, mut stage, "title", "durableblood", much, bloodshot.TextSpec { x: LEFT, y: 124.0, size_pt: 92.0, face: LOUD, ink: PAPER })
-    say(mut v, mut stage, "what", "Try every way it can go. Then sleep well.", much * soft(t, NAME + 350, 300), bloodshot.TextSpec { x: LEFT + 4.0, y: 250.0, size_pt: 28.0, face: BOLD, ink: PAPER })
-    let later: f32 = much * soft(t, NAME + 800, 300)
-    say(mut v, mut stage, "get", "npx degit igalshilman/durableblood/template my-service", later, bloodshot.TextSpec { x: LEFT + 4.0, y: 330.0, size_pt: 19.0, face: MONO, ink: PAPER })
-    say(mut v, mut stage, "for", "An SDK for Restate, in Blood", later, bloodshot.TextSpec { x: LEFT + 4.0, y: 370.0, size_pt: 18.0, face: SANS, ink: ROSE })
+    // Letter by letter, each falls into place.
+    for i in 0..TITLE.len() {
+        let u: f32 = after(t, NAME + 40 + i * 62, 360)
+        if u <= 0.0 { continue }
+        let y: f32 = 118.0 - 210.0 * (1.0 - falling(u))
+        stage.bleed_begin(v)
+        say(mut v, mut stage, "title$i", TITLE[i..i + 1].clone(), ui.clamp01(u * 5.0), bloodshot.TextSpec { x: LEFT - 4.0 + film.title[i], y, size_pt: 98.0, face: LOUD, ink: PAPER, loose: if u < 1.0 { 1.0 } else { 0.0 } })
+        stage.bleed_end(v)
+    }
+    say(mut v, mut stage, "what", "Try every way it can go. Then sleep well.", soft(t, NAME + 1_000, 300), bloodshot.TextSpec { x: LEFT + 2.0, y: 250.0, size_pt: 27.0, face: BOLD, ink: PAPER })
+    let later: f32 = soft(t, NAME + 1_500, 300)
+    say(mut v, mut stage, "get", "npx degit igalshilman/durableblood/template my-service", later, bloodshot.TextSpec { x: LEFT + 2.0, y: 404.0, size_pt: 17.0, face: MONO, ink: PAPER })
+    say(mut v, mut stage, "for", "An SDK for Restate, in Blood", later, bloodshot.TextSpec { x: LEFT + 2.0, y: 438.0, size_pt: 18.0, face: SANS, ink: ROSE })
+    // The sun is about to come up.
     let s: f32 = since(t, NAME)
-    film.put(mut stage, Drop { x: 800.0, y: 484.0, r: 46.0, squash: 1.07 + 0.03 * std.f32.sin(s * 2.6), open: 0.0, on_red: 1.0, much })
-    film.snoring(mut stage, 852.0, 372.0, 7.0, s, much, (255.0, 214.0, 208.0))
+    let stands: f32 = bloodshot.ease_at(.BackOut, after(t, NAME + 300, 460))
+    let y: f32 = 590.0 - 240.0 * stands
+    stage.shader(ui.Rect.new(674.0, y - 176.0, 236.0, 352.0), film.coffin.stamp(bloodshot.gpu.CustomParams.zero().set(0, 104.0).set(1, 164.0)), 0.0, 1.0)
+    film.put(mut stage, Drop { x: 792.0, y: y + 128.0, r: 55.0, squash: 1.05 + 0.03 * std.f32.sin(s * 3.14159), open: 0.0, ground: AT_NIGHT, cape: 0.62 })
+    film.snoring(mut stage, 846.0, y - 24.0, 7.5, s, soft(t, NAME + 900, 300), (255.0, 214.0, 208.0))
 }
 
 impl bloodshot.Painter for EveryWay {
     fn draw(film: EveryWay, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
         let t: u64 = sample.t_ns
-        let is_red: bool = t >= bloodshot.ms(NAME - 80) && t < bloodshot.ms(DRAIN)
-        let ground = v.style(ui.Style { bg: .Some(if is_red { BLOOD } else { PAPER }) })
+        let is_red: bool = t >= bloodshot.ms(NAME - 60) && t < bloodshot.ms(DRAIN)
+        // Under what runs out at the end is the beginning.
+        let is_again: bool = t >= bloodshot.ms(DRAIN)
+        let now: u64 = if is_again { 0 } else { t }
+        let is_dark: bool = now >= bloodshot.ms(DARK)
+        let ground = v.style(ui.Style { bg: .Some(if is_red { BLOOD } else if is_dark { NIGHT } else { PAPER }) })
         v.stack("root", ui.Box { style: ground, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
             if is_red { film.closing(mut v, mut stage, t); return }
-            // Under what runs out at the end is the beginning.
-            let is_again: bool = t >= bloodshot.ms(DRAIN)
-            let now: u64 = if is_again { 0 } else { t }
-            head(mut v, mut stage, "o1", "This is your code", "It does one step after the other.", during(now, 0, HIT))
-            head(mut v, mut stage, "o2", "Sometimes it dies", "Halfway through, of course. The card is charged and nothing is shipped.", during(now, HIT + 100, BACK))
-            head(mut v, mut stage, "o3", "Restate knows how far it got", "Each step is in its journal. So your code comes back, skips those, and goes on.", during(now, BACK, MORE))
-            film.opening(mut v, mut stage, now, during(now, 0, MORE))
-            head(mut v, mut stage, "o4", "It also looks after the rest", "Timers, queues, state and calls, in one server next to your code.", during(now, MORE, BUGS))
-            film.more(mut v, mut stage, now)
-
-            head(mut v, mut stage, "h1", "But it runs your bugs just as reliably", "Can this lose somebody's money?", during(now, BUGS, GROW))
-            head(mut v, mut stage, "h2", "So try every way it can go", "On a model of Restate, right in your tests: no server, no network, no waiting.", during(now, GROW, COUNT))
-            head(mut v, mut stage, "h3", "6 ways, in under a millisecond", "Everything that can fail does, and it crashes wherever it hurts.", during(now, COUNT, FOUND))
-            head(mut v, mut stage, "h4", "In two of them, the money is gone", "The card was charged, it crashed before Restate knew, and the next try failed.", during(now, FOUND, FIX))
-            head(mut v, mut stage, "h5", "So give it back", "When it doesn't work out, for whatever reason, refund the order.", during(now, FIX, REGROW))
-            head(mut v, mut stage, "h6", "8 ways now", "", during(now, REGROW, DOUBT))
-            say(mut v, mut stage, "h7", ", and everybody lives", during(now, WHOLE, DOUBT), bloodshot.TextSpec { x: LEFT + film.eight_w, y: 36.0, size_pt: 36.0, face: LOUD, ink: INK })
-            say(mut v, mut stage, "h7-below", "Paid or refunded, however it goes.", during(now, WHOLE, DOUBT), bloodshot.TextSpec { x: LEFT, y: 86.0, size_pt: 17.0, face: SANS, ink: SOFT })
-            head(mut v, mut stage, "h8", "But are the tests any good?", "They could just be polite.", during(now, DOUBT, BITE - 100))
-            head(mut v, mut stage, "h9", "It bites holes in your code to find out", "One mistake at a time, and each time a test has to scream.", during(now, BITE - 100, FULL))
-            head(mut v, mut stage, "h10", "6 bites, 6 screams", "Your tests are fine. Leave a law out, and it tells you which bite nobody felt.", during(now, FULL, NAME))
-
-            let code: f32 = if now < bloodshot.ms(BUGS) { 0.0 } else { soft(now, BUGS + 150, 260) }
-            draw_code(mut v, mut stage, now, code)
-            let law: f32 = soft(now, BUGS + 1_100, 300)
-            say(mut v, mut stage, "law-name", "What must always hold", law, bloodshot.TextSpec { x: LEFT, y: 428.0, size_pt: 15.0, face: BOLD, ink: SOFT })
-            let broken: f32 = soft(now, FOUND, 300) * (1.0 - soft(now, WHOLE, 300))
-            say(mut v, mut stage, "law", "\"paid, or refunded\"", law, bloodshot.TextSpec { x: LEFT, y: 452.0, size_pt: CODE_PT, face: MONO, ink: bloodshot.mix_color(INK, BLOOD, broken) })
-            say(mut v, mut stage, "law2", "\"charged for the order\"", law * soft(now, DOUBT, 300), bloodshot.TextSpec { x: LEFT, y: 474.0, size_pt: CODE_PT, face: MONO, ink: INK })
-
-            // It has a look at the code, and then jumps to where the tree grows from.
-            if now >= bloodshot.ms(BUGS) && now < bloodshot.ms(GROW) {
-                let hops: [Hop; 1] = [Hop { at: GROW - 480, lasts: 460, from: 640.0, to: ROOT - 8.0, high: 90.0 }]
-                let pose = jumping(now, 640.0, hops)
-                let rises: f32 = after(now, GROW - 480, 460)
-                let size: f32 = 52.0 - 32.0 * rises
-                let y: f32 = 396.0 + (film.first.nodes[0].y + 21.0 - 396.0) * rises
-                film.put(mut stage, Drop { x: pose.x + 60.0 * (1.0 - rises), y: y - pose.up, r: size, squash: pose.squash, lean: pose.lean, look_x: -1.0, look_y: -0.3, open: blinking(now, 1.0), much: soft(now, BUGS + 100, 260) })
+            let cam = camera(now)
+            if is_dark { film.night(mut v, mut stage, cam, now) } else { film.day(mut v, mut stage, cam, now) }
+            // It hits the lens too, and goes back with the rest.
+            if is_in(now, HIT + 20, BACK + 1_250) {
+                let pull: f32 = after(now, BACK + 260, 900)
+                stage.shader(ui.Rect.new(0.0, 0.0, 960.0, 540.0), film.lens.stamp(bloodshot.gpu.CustomParams.zero().set(0, since(now, HIT + 20)).set(1, pull).set(2, cam.px(410.0)).set(3, cam.py(GROUND - 14.0))), 0.0, 1.0)
             }
-            film.draw_tree(mut v, mut stage, "first", film.first, now, GROW, 1.0 - soft(now, FIX, 240), FOUND, OVER)
-            film.draw_tree(mut v, mut stage, "second", film.second, now, REGROW - 500, 1.0 - soft(now, DOUBT, 240), OVER, WHOLE)
-            film.bites(mut v, mut stage, now, soft(now, DOUBT + 200, 300))
-
+            film.headline(mut v, mut stage, now)
             if t >= bloodshot.ms(POUR) && !is_again {
-                let down: f32 = after(t, POUR, NAME - POUR)
+                let down: f32 = after(t, POUR, NAME - POUR - 60)
                 stage.shader(ui.Rect.new(0.0, 0.0, 960.0, 540.0), film.curtain.stamp(bloodshot.gpu.CustomParams.zero().set(0, -40.0 + 620.0 * down * down * (3.0 - 2.0 * down)).set(1, 190.0 * std.f32.sin(3.14159 * std.f32.pow(down, 0.7)))), 0.0, 1.0)
             }
             if is_again {
@@ -777,7 +1175,141 @@ impl bloodshot.Painter for EveryWay {
     }
 }
 
-priv fn build_scene() -> bloodshot.Scene<EveryWay> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+// --- What it sounds like
+
+priv fn beat(mut track: audio.sfx.Track, at: u64, much: f64) {
+    // Lub, dub.
+    track.sub_lock(bloodshot.ms(at), 74.0, 46.0, 130.0, much)
+    track.sub_lock(bloodshot.ms(at + 170), 62.0, 40.0, 110.0, much * 0.6)
+}
+/// Off it goes, and there it is.
+priv fn hop(mut track: audio.sfx.Track, hop: Hop, pan: f32) {
+    track.glide_tone(bloodshot.ms(hop.at), hop.lasts.to_f64() * 0.7, 300.0, 560.0, pan, pan, 0.10)
+    track.tap(bloodshot.ms(hop.at + hop.lasts), 210.0, 0.45, 90.0, 0.25, pan, 0.50)
+    // A drop falls into the ground.
+    track.glide_tone(bloodshot.ms(hop.at + hop.lasts + 200), 90.0, 620.0, 1_180.0, pan, pan, 0.14)
+}
+/// Something wet.
+priv fn splat(mut track: audio.sfx.Track, at: u64, much: f64) {
+    for i in 0..9 {
+        let pan: f32 = if i % 2 == 0 { 0.55 } else { -0.55 }
+        track.tap(bloodshot.ms(at + 12 + i * i * 7), 190.0 + 47.0 * ((i * 5) % 9).to_f64(), 0.35, 46.0, 0.55, pan, much * (1.0 - 0.08 * i.to_f64()))
+    }
+}
+
+priv const PLUCK_ROOM: f32 = 0.35
+
+/// From one cut to the next. In each a bar is two seconds, and the next starts with the picture.
+priv fn sheet(lasts: u64) -> audio.Score { audio.Score.new(audio.Groove.straight(120.0), audio.Key.d_minor(), bloodshot.ms(lasts)) }
+
+/// Its heart gives the beat, and stops when it dies.
+priv fn soundtrack() -> audio.Buffer {
+    let track = audio.sfx.Track.new(bloodshot.ms(OVER), 48000u32)
+    let (pluck, sub, kit) = (audio.Rack.glass_fm_pluck().room(PLUCK_ROOM), audio.Rack.warm_analog_sub(), audio.Rack.braun_kit())
+    let walk = sheet(HIT)
+    walk.pluck(pluck, 1u32, 2u32, "1...5...3...5...", "6...4...5...4...", 4)
+    walk.bass(sub, 1u32, 2u32, "1~~~....5~~~....", "4", 2, 20.0)
+    walk.drums(kit, .Rim, 1u32, 2u32, "....x.......x...", "....4.......4...")
+    let day = sheet(DARK - BACK)
+    day.pluck(pluck, 1u32, 1u32, "........1.3.5.8.", "........3.4.5.6.", 4)
+    day.pluck(pluck, 2u32, 5u32, "1...5.3.8...5.3.", "6...4.4.6...4.4.", 4)
+    day.bass(sub, 2u32, 5u32, "1~~~..1~5~~~..3~", "4", 2, 20.0)
+    day.drums(kit, .Kick, 2u32, 5u32, "x.......x.......", "6.......6.......")
+    day.drums(kit, .ClosedHat, 2u32, 5u32, "..x...x...x...x.", "..3...4...3...4.")
+    day.drums(kit, .Rim, 2u32, 5u32, "....x.......x...", "....5.......5...")
+    day.bass(sub, 6u32, 6u32, "2~~~~~~~1~~~~~~~", "4", 2, 60.0)
+    let tries = sheet(FOUND - DARK)
+    tries.pluck(pluck, 2u32, 2u32, "1.3.5.8.1.3.5.8.", "3.3.3.3.4.4.4.5.", 4)
+    tries.pluck(pluck, 3u32, 3u32, "1358135813581358", "5456545654565456", 5)
+    tries.bass(sub, 2u32, 3u32, "1~~~~~~~6~~~~~~~", "4", 2, 40.0)
+    let rest = sheet(OVER - FOUND)
+    rest.bass(sub, 1u32, 2u32, "1~~~~~~~~~~~~~~~", "4", 2, 20.0)
+    rest.pluck(pluck, 2u32, 3u32, "1.....5.....3...", "3.....3.....4...", 4)
+    rest.pluck(pluck, 4u32, 4u32, "1358135813581358", "3343434445454556", 4)
+    rest.bass(sub, 3u32, 4u32, "6~~~~~~~7~~~~~~~", "4", 2, 40.0)
+    rest.pluck(pluck, 5u32, 5u32, "8.5.3.5.8.5.3.5.", "7.5.5.5.7.5.5.5.", 5)
+    rest.bass(sub, 5u32, 5u32, "1~~~..1~5~~~..3~", "4", 2, 20.0)
+    for (bar, steps) in [(5u32, "x...x...x...x..."), (7u32, "x...x...x...x.x."), (8u32, "x.x.x..........."),] { rest.drums(kit, .Kick, bar, bar, steps, "") }
+    rest.drums(kit, .ClosedHat, 5u32, 5u32, "..x...x...x...x.", "")
+    // The moon is up.
+    rest.pluck(pluck, 6u32, 6u32, "1...2...1...2...", "4...4...4...5...", 3)
+    rest.bass(sub, 6u32, 7u32, "1~~~~~~~2~~~~~~~", "4", 2, 60.0)
+    rest.pluck(pluck, 8u32, 9u32, "....1.3.5...3...", "....5.5.6...4...", 4)
+    // And to bed.
+    rest.pluck(pluck, 10u32, 11u32, "5.....3.1.....3.", "5.....4.5.....3.", 4)
+    rest.bass(sub, 10u32, 11u32, "1~~~~~~~~~~~~~~~", "4", 2, 20.0)
+    for (score, at) in [(walk, 0u64), (day, BACK), (tries, DARK), (rest, FOUND)] { track.mix_buffer(score.bounce_raw(audio.KitBank.empty()), bloodshot.ms(at), -11.5) }
+
+    for k in 0..7 { beat(mut track, k * 500, 0.34) }
+    for k in 0..20 { beat(mut track, 7_500 + k * 500, 0.22) }
+    for k in 0..5 { beat(mut track, DARK + k * 1_000, 0.50) }
+    for k in 0..4 { beat(mut track, WHOLE + k * 500, 0.30) }
+    for k in 0..5 { beat(mut track, NAME + k * 1_000, 0.26) }
+
+    for i in 0..HOPS.len { hop(mut track, HOPS[i], -0.3 + 0.3 * i.to_f32()) }
+    // The blow, and then nothing but what drips.
+    track.add_anticipation_riser(HIT.to_f64() / 1_000.0 - 0.02, 0.30, -16.0)
+    track.add_cinema_impact(HIT.to_f64() / 1_000.0, 0.7, -3.0)
+    track.stamp_thunk(bloodshot.ms(HIT), 0.0, 1.3)
+    track.sub_lock(bloodshot.ms(HIT), 84.0, 34.0, 900.0, 1.1)
+    splat(mut track, HIT + 20, 0.34)
+    let drips: [(u64, f64); 3] = [(HIT + 900, 900.0), (HIT + 1_350, 760.0), (HIT + 1_700, 980.0)]
+    for (at, hz) in drips { track.tap(bloodshot.ms(at), hz, 1.6, 50.0, 0.1, 0.3, 0.12) }
+    track.sweep(bloodshot.ms(BACK + 40), 360.0, 300.0, 2_400.0, 1.2, 0.0, 0.0, 0.16)
+    // All of it is pulled back in.
+    track.sweep(bloodshot.ms(BACK + 300), 820.0, 260.0, 3_200.0, 1.4, -0.6, 0.0, 0.16)
+    track.modal_pop(bloodshot.ms(BACK + 1_160), 0.6)
+    for k in 0..6 { track.add_harmonic_tick((BACK + 480 + k * 130).to_f64() / 1_000.0, 440.0 * std.f64.pow(1.1225, k.to_f64()), -0.3, -24.0) }
+
+    // The camera is off to the next one.
+    for at in [MORE, MORE + ROOM, MORE + 2 * ROOM, BUGS, FIX - 40, REGROW - 40, DOUBT - 40] { track.sweep(bloodshot.ms(at), 420.0, 500.0, 1_900.0, 0.9, -0.7, 0.7, 0.11) }
+    for k in 0..4 { track.add_harmonic_tick((WAKES + k * 90).to_f64() / 1_000.0, 1_174.66, 0.1, -19.0) }
+    for k in 0..4 { track.tap(bloodshot.ms(MORE + ROOM + 310 + k * 500), 240.0, 0.5, 70.0, 0.25, 0.3, 0.32) }
+    let calls: u64 = MORE + 2 * ROOM
+    track.glide_tone(bloodshot.ms(calls + 380), 370.0, 380.0, 660.0, -0.5, 0.5, 0.13)
+    splat(mut track, calls + 780, 0.22)
+    track.glide_tone(bloodshot.ms(calls + 1_150), 420.0, 660.0, 440.0, 0.5, -0.5, 0.13)
+    track.add_harmonic_tick((calls + 1_570).to_f64() / 1_000.0, 880.0, -0.4, -16.0)
+
+    // Lights out.
+    track.mouse_click(bloodshot.ms(DARK), 0.0, 0.9)
+    track.sub_lock(bloodshot.ms(DARK), 50.0, 30.0, 420.0, 0.4)
+    for at in [DARK + 300, DARK + 600] { track.tap(bloodshot.ms(at), 1_500.0, 0.9, 24.0, 0.3, 0.1, 0.10) }
+    for (nodes, start) in [(without_refund(), GROW), (with_refund(), REGROW + 60)] {
+        for i in 1..nodes.len() {
+            let pan: f32 = -0.5 + 0.25 * nodes[i].depth.to_f32()
+            let hz: f64 = 1_174.66 - (nodes[i].y.to_f64() - 160.0) * 2.0
+            track.add_harmonic_tick((start + delay_of(nodes.view_of(), i) + WAY).to_f64() / 1_000.0, hz, pan, if nodes[i].is_end { -19.0 } else { -25.0 })
+        }
+    }
+    // Two of them die, one after the other.
+    for at in [FOUND + 50, FOUND + 300] {
+        track.add_cinema_impact(at.to_f64() / 1_000.0, 0.85, -7.0)
+        splat(mut track, at, 0.26)
+    }
+    for k in 0..40 { track.key_tick(bloodshot.ms(FIX + 690 + k * 34 + (k * 7) % 11), if k % 2 == 0 { 0.15 } else { -0.15 }, 0.16 + 0.03 * ((k * 5) % 4).to_f64()) }
+    for k in 0..4 { track.tap(bloodshot.ms(WHOLE + 350 + k * 500), 260.0, 0.5, 80.0, 0.3, 0.3, 0.40) }
+
+    // The cape, and the fangs.
+    track.sweep(bloodshot.ms(DOUBT + 860), 260.0, 300.0, 2_600.0, 1.0, 0.5, 0.2, 0.22)
+    track.add_harmonic_tick((DOUBT + 1_200).to_f64() / 1_000.0, 1_760.0, 0.3, -17.0)
+    for at in SNAPS {
+        track.stamp_thunk(bloodshot.ms(at), 0.0, 0.8)
+        for k in 0..4 { track.key_tick(bloodshot.ms(at + k * 13), 0.0, 0.42 - 0.07 * k.to_f64()) }
+        // Ouch.
+        track.glide_tone(bloodshot.ms(at + 45), 130.0, 980.0, 520.0, 0.2, 0.2, 0.30)
+    }
+    track.sweep(bloodshot.ms(POUR), 960.0, 900.0, 180.0, 0.9, -0.2, 0.2, 0.24)
+    track.sub_lock(bloodshot.ms(NAME - 40), 60.0, 32.0, 500.0, 0.5)
+    for i in 0..TITLE.len() { track.tap(bloodshot.ms(NAME + 220 + i * 62), 300.0 + 24.0 * i.to_f64(), 0.55, 80.0, 0.3, -0.5 + 0.08 * i.to_f32(), 0.36) }
+    track.stamp_thunk(bloodshot.ms(NAME + 520), 0.5, 0.35)
+    // It snores.
+    for k in 0..2 { track.sweep(bloodshot.ms(NAME + 1_500 + k * 1_300), 700.0, 180.0, 420.0, 2.2, 0.5, 0.5, 0.10) }
+    track.sweep(bloodshot.ms(DRAIN), 900.0, 1_300.0, 200.0, 1.0, 0.0, 0.0, 0.18)
+    track.master_clean(-18.0, -1.5)
+}
+
+priv fn build_scene(wav: Option<str>) -> bloodshot.Scene<EveryWay> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
     let fonts: Vec<bloodshot.FontSpec> = [
         bloodshot.FontSpec { slot: SANS, spec: "/usr/share/fonts/opentype/inter/Inter-Medium.otf" },
         bloodshot.FontSpec { slot: BOLD, spec: "/usr/share/fonts/opentype/inter/Inter-Bold.otf" },
@@ -786,42 +1318,68 @@ priv fn build_scene() -> bloodshot.Scene<EveryWay> needs { std.sys.Fs, bloodshot
     ]
     for font in fonts { let _ = bloodshot.register_font_file(font.spec, font.slot) }
     let seq = bloodshot.Seq.new()
-    for (name, at) in [("Code", 0u64), ("Hit", HIT), ("Back", BACK), ("More", MORE), ("Bugs", BUGS), ("Grow", GROW), ("Found", FOUND), ("Fix", FIX), ("Regrow", REGROW), ("Doubt", DOUBT), ("Bite", BITE), ("Full", FULL), ("Pour", POUR), ("Name", NAME), ("Drain", DRAIN)] {
+    for (name, at) in [("Code", 0u64), ("Hit", HIT), ("Back", BACK), ("More", MORE), ("Bugs", BUGS), ("Dark", DARK), ("Grow", GROW), ("Found", FOUND), ("Fix", FIX), ("Regrow", REGROW), ("Whole", WHOLE), ("Doubt", DOUBT), ("Bite", BITE), ("Full", FULL), ("Pour", POUR), ("Name", NAME), ("Drain", DRAIN)] {
         seq.seek(bloodshot.ms(at))
         let _ = seq.beat(name)
     }
     seq.seek(bloodshot.ms(OVER))
     let shaders = bloodshot.gpu.ShaderTable {}
     let drop = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "drop", entry: "drop_pass", msl: "$LIQUID$DROP" })?
+    let lens = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "lens", entry: "lens_pass", msl: "$LIQUID$LENS" })?
     let curtain = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "curtain", entry: "curtain_pass", msl: "$LIQUID$CURTAIN" })?
     let bitten = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "bitten", entry: "bitten_pass", msl: "$LIQUID$BITTEN" })?
     let snore = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "snore", entry: "snore_pass", msl: "$LIQUID$SNORE" })?
+    let coffin = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "coffin", entry: "coffin_pass", msl: "$LIQUID$COFFIN" })?
     let first = Tree { nodes: without_refund(), vessels: shaders.add(vessels(without_refund(), "first_pass"))? }
     let second = Tree { nodes: with_refund(), vessels: shaders.add(vessels(with_refund(), "second_pass"))? }
-    let widths: Vec<Width> = [Width { text: "kill -9", wide: bloodshot.exact_advance("kill -9", 30.0, MONO) }]
-    for name in STEPS { widths.push(Width { text: name.clone(), wide: bloodshot.exact_advance(name, 19.0, MONO) }) }
+    let widths: Vec<Width> = [Width { text: "kill -9", wide: bloodshot.exact_advance("kill -9", 32.0, MONO) }, Width { text: "day 90", wide: bloodshot.exact_advance("day 90", 22.0, MONO) }]
+    for name in STEPS { widths.push(Width { text: name.clone(), wide: bloodshot.exact_advance(name, 20.0, MONO) }) }
     for (name, more) in REST {
-        widths.push(Width { text: name.clone(), wide: bloodshot.exact_advance(name, 21.0, BOLD) })
-        widths.push(Width { text: more.clone(), wide: bloodshot.exact_advance(more, 16.0, SANS) })
+        widths.push(Width { text: name.clone(), wide: bloodshot.exact_advance(name, 27.0, BOLD) })
+        widths.push(Width { text: more.clone(), wide: bloodshot.exact_advance(more, 18.0, SANS) })
     }
+    let lines: Vec<Line> = []
+    for head in heads() {
+        let words: Vec<(str, f32)> = []
+        let before: str = ""
+        for word in std.text.split(head.says, " ") {
+            words.push((word.clone(), if before.is_empty() { 0.0 } else { bloodshot.exact_advance(before, HEAD_PT, LOUD) }))
+            before = "$before$word "
+        }
+        lines.push(Line { words })
+    }
+    let audio: Vec<bloodshot.AudioClip> = match wav {
+        .Some(path) => {
+            bloodshot.write_wav_i16(path, soundtrack())?
+            [bloodshot.AudioClip.single(path)]
+        }
+        .None => []
+    }
+    let title: Vec<f32> = [if i == 0 { 0.0 } else { bloodshot.exact_advance(TITLE[..i].clone(), 98.0, LOUD) } for i in 0..TITLE.len()]
     bloodshot.Scene<EveryWay> {
         title: "Every Way It Can Go", duration_ns: bloodshot.ms(OVER), tl: seq.compile_timeline()?
         spec: bloodshot.CanvasSpec.hd1080p60()
-        rig: EveryWay { drop, curtain, bitten, snore, first, second, widths, eight_w: bloodshot.exact_advance("8 ways now", 36.0, LOUD) }
-        audio: [], fonts, shaders
-        // The ground turns red under the curtain, and back.
-        cuts: [bloodshot.ms(NAME - 80), bloodshot.ms(DRAIN)]
-        whips: [bloodshot.Span { start_ns: bloodshot.ms(HIT - 40), end_ns: bloodshot.ms(HIT + 220) }, bloodshot.Span { start_ns: bloodshot.ms(BACK + 60), end_ns: bloodshot.ms(BACK + 560) }]
+        rig: EveryWay { drop, lens, curtain, bitten, snore, coffin, first, second, widths, heads: lines, title }
+        audio, fonts, shaders
+        // The lights go out, and the ground turns red under the curtain, and back.
+        cuts: [bloodshot.ms(DARK), bloodshot.ms(NAME - 60), bloodshot.ms(DRAIN)]
+        whips: [
+            bloodshot.Span { start_ns: bloodshot.ms(900), end_ns: bloodshot.ms(3_100) }, bloodshot.Span { start_ns: bloodshot.ms(HIT - 120), end_ns: bloodshot.ms(HIT + 900) }, bloodshot.Span { start_ns: bloodshot.ms(BACK), end_ns: bloodshot.ms(DARK) }
+            bloodshot.Span { start_ns: bloodshot.ms(DARK), end_ns: bloodshot.ms(POUR) }, bloodshot.Span { start_ns: bloodshot.ms(NAME), end_ns: bloodshot.ms(NAME + 1_500) },
+        ]
     }
 }
-
 pub fn main() -> u8 {
     provide { bloodshot.FilmHost } {
         let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
         try {
             params.apply_cli_overrides()?
             let .Some(opts) = params.finish()? else { return 0u8 }
-            bloodshot.run_scene_cli(build_scene()?, opts)
+            if !opts.uses_audio() { return bloodshot.run_scene_cli(build_scene(.None)?, opts) }
+            let (pid, nonce) = std.sys.Fs.temp_seed("every-way")
+            let wav = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "every-way-$pid-$nonce.wav")
+            defer { std.sys.Fs.remove(wav) ?? () }
+            bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
         } catch {
             e => { std.sys.Stdio.eprintln("Every Way: ${e.detail}"); 1u8 }
         }
