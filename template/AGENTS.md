@@ -121,6 +121,7 @@ it plants. So:
 | `a closure is second-class` | a closure in a closure can't use what the outer one has: make it a function. Or a local hides a function of that name |
 | `unsupported word in this position`, after `match f(x) {` | the `{` is taken for an argument of `f`: `let found = f(x)` first |
 | `duplicate_definition: ..Service_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another, or a namespace of its own. For workflows too: nothing has to be called `run` |
+| `this call needs durable.Writes` | a `Shared` handler, or one of a service, doesn't write state: make it `Exclusive`, with `needs { durable.Object }`. The same for `Reads`, `Promises` and `Commits`: see "What is derived" |
 | `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
 | `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
 | `expected durable.Nothing, found ()` | an answer without a value is `durable.Nothing {}` |
@@ -217,15 +218,31 @@ actions, and when all are taken they run one after another. If yours wait for ea
 | | For | Its signature |
 | --- | --- | --- |
 | `@derive(durable.Service)` | a handler | `fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop }` |
-| `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 ..` |
-| `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 ..` |
-| `@derive(durable.Workflow)` | the one handler of a workflow that runs, once for each key. Its others are `Shared` | `fn Loan.run(cents: u64) -> Stage ..` |
-| `@derive(durable.ActorHandler)`, `@derive(durable.ActorView)` | an actor, and what reads it: see "Actors" | `fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop }` |
+| `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 needs { durable.Object } ..` |
+| `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 needs { durable.View } ..` |
+| `@derive(durable.Workflow)` | the one handler of a workflow that runs, once for each key. Its others are `Shared` | `fn Loan.run(cents: u64) -> Stage needs { durable.Flow } ..` |
+| `@derive(durable.ActorHandler)` | an actor: see "Actors" | `fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } ..` |
+| `@derive(durable.ActorView)` | what reads it | `fn Jar.coins() -> Vec<str> needs { durable.Committed } ..` |
 | `@derive(durable.Act)` | an action, tried until it works or is refused | `fn charge(order: Order, once: str) -> str needs { .. } fails { durable.Trouble }` |
 | `@derive(durable.ActForever)` | an action, tried until it works | the same |
 
 Each takes one value or none, and gives one or none. An action has `once: str` after it, or `_once` when it doesn't use it;
 `@durable.Act(at_most: 3) once: str` tries it so many times.
+
+What a handler `needs` is what it may do, and the compiler holds it to that, also in the functions it calls:
+
+| `needs` | What it may do | In |
+| --- | --- | --- |
+| `durable.Journal` | actions, calls, awakeables, timers, the time | every handler but those of actors |
+| `durable.View` | that, and read state | `Shared`, `Exclusive`, `Workflow` |
+| `durable.Object` | that, and write state | `Exclusive`, `Workflow` |
+| `durable.Flow` | that, and use promises | `Workflow` |
+| `durable.Promises` | only promises: a `Shared` handler of a workflow `needs { durable.View, durable.Promises }`, or less | `Shared`, `Workflow` |
+| `durable.Actor` | read, commit, call and act | `ActorHandler` |
+| `durable.Committed` | only read what was committed | `ActorHandler`, `ActorView` |
+
+Give a helper the least that it needs, and more handlers can call it. One that `needs { durable.Reads }` or `{ durable.Writes }` only
+touches state.
 
 | From a handler | From an action | |
 | --- | --- | --- |
@@ -250,7 +267,7 @@ pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", n
 
 | | |
 | --- | --- |
-| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps; only an `Exclusive` handler or a `Workflow` writes |
+| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps |
 | `AWAKEABLE.create()?` | `.id` to give away, `.future` to wait for; `AWAKEABLE.resolve(id, v)?`, `.reject(id, failure)?`, `.is_id(id)` |
 | `PROMISE.future()?` | to wait for; `PROMISE.peek()?` is `.None` when it isn't there yet. `PROMISE.resolve(v)?`, `.reject(failure)?` from a `Shared` handler, before or after: the second time fails, with the code 409 |
 | `future.wait()?`, `future.wait_for(ms)?` | the result; `.None` when it takes longer. Both use the future up |

@@ -8,6 +8,9 @@
 /// **promise**. A promise is like an awakeable, with a name instead of an id, so there's no id to send to anyone. It can be completed
 /// before the workflow waits for it, and only once: a second `resolve` fails.
 ///
+/// The workflow `needs { durable.Flow }`, which is what an object has plus promises. `Loan.decide` below does nothing but complete a
+/// promise, so `durable.Promises` is enough for it.
+///
 /// In lesson 9 the model made up the answers of the boss. Here the answer comes from our own handler `Loan.decide`, so the test has to call
 /// that, with `beside`. Otherwise nobody would decide.
 namespace tutorial.workflow;
@@ -27,7 +30,7 @@ pub fn pay_out(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.ep
 
 /// Applies for a loan of this many cents. Without a decision within a week, it is refused.
 @derive(durable.Workflow)
-pub fn Loan.run(cents: u64) -> Stage needs { durable.Journal } fails { durable.Stop } {
+pub fn Loan.run(cents: u64) -> Stage needs { durable.Flow } fails { durable.Stop } {
     STAGE.set(.Waits)?
     let is_approved: bool = DECISION.future()?.wait_for(A_WEEK)? ?? false
     if is_approved { pay_out.run(cents)? }
@@ -38,11 +41,11 @@ pub fn Loan.run(cents: u64) -> Stage needs { durable.Journal } fails { durable.S
 
 /// For the bank, to approve or refuse the loan.
 @derive(durable.Shared)
-pub fn Loan.decide(is_approved: bool) needs { durable.Journal } fails { durable.Stop } { DECISION.resolve(is_approved)? }
+pub fn Loan.decide(is_approved: bool) needs { durable.Promises } fails { durable.Stop } { DECISION.resolve(is_approved)? }
 
 /// How far the application is, or `None` if nobody has applied under this key.
 @derive(durable.Shared)
-pub fn Loan.stage() -> Option<Stage> needs { durable.Journal } fails { durable.Stop } { STAGE.get()? }
+pub fn Loan.stage() -> Option<Stage> needs { durable.View } fails { durable.Stop } { STAGE.get()? }
 
 pub bundle Loan.Handlers = { durable.Nobody.Serves, Loan.run.Serves, Loan.decide.Serves, Loan.stage.Serves }
 

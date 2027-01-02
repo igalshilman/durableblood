@@ -40,7 +40,7 @@ priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
 priv enum Started { Result(Future<u64>), Timer(Slot) }
 
 /// Does all of it, and gives back what it saw.
-priv fn any(ops: Vec<Op>) -> Vec<str> needs { Journal } fails { Stop } {
+priv fn any(ops: Vec<Op>) -> Vec<str> needs { Flow } fails { Stop } {
     let seen: Vec<str> = []
     let started: Vec<Started> = []
     let had: Vec<Slot> = []
@@ -113,7 +113,7 @@ priv fn waited_for(one: Started) -> str needs { Journal } fails { Stop } {
     }
 }
 
-priv layer Any.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(ANY) { ops => any(ops)? }? } }
+priv layer Any.Handlers: Handlers needs { Flow } { fn serve(mut call: Serving) fails { Stop } { call.on(ANY) { ops => any(ops)? }? } }
 
 /// What was performed and not refused.
 priv shareable service Noted { fn note(what: Performed); fn all() -> Vec<Performed>; }

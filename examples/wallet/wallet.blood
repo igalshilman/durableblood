@@ -49,10 +49,10 @@ pub fn Wallet.give_back(id: str) needs { durable.Actor } fails { durable.Stop } 
 }
 
 @derive(durable.ActorView)
-pub fn Wallet.money() -> u64 needs { durable.Actor } fails { durable.Stop } { MONEY.get()? ?? 0 }
+pub fn Wallet.money() -> u64 needs { durable.Committed } fails { durable.Stop } { MONEY.get()? ?? 0 }
 
 @derive(durable.ActorView)
-pub fn Wallet.payments() -> Vec<str> needs { durable.Actor } fails { durable.Stop } { PAID.ids()? }
+pub fn Wallet.payments() -> Vec<str> needs { durable.Committed } fails { durable.Stop } { PAID.ids()? }
 
 // --- An order, whose id is the key
 

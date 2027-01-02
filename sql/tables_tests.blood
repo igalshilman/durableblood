@@ -15,7 +15,7 @@ priv struct Note { id: u64, words: str }
 @derive(std.Json, Eq, Show)
 priv struct Rated { id: u64, words: str, stars: u64 }
 
-priv fn notes_of(mut db: Db) -> Vec<str> needs { durable.Actor } fails { durable.Stop } { [one.words.clone() for one in db.query<Note>("SELECT id, words FROM notes ORDER BY id")?] }
+priv fn notes_of(mut db: Db) -> Vec<str> needs { durable.Committed } fails { durable.Stop } { [one.words.clone() for one in db.query<Note>("SELECT id, words FROM notes ORDER BY id")?] }
 
 priv fn adds(words: str) -> Statement { run("INSERT INTO notes (words) VALUES (?)", [value(words)]) }
 
@@ -28,13 +28,13 @@ priv fn Diary.write(all: Vec<str>) -> Vec<str> needs { durable.Actor } fails { d
 }
 
 @derive(durable.ActorView)
-priv fn Diary.read() -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+priv fn Diary.read() -> Vec<str> needs { durable.Committed } fails { durable.Stop } {
     let db: Db = NOTES.open()?
     notes_of(mut db)?
 }
 
 @derive(durable.ActorView)
-priv fn Diary.rated() -> Vec<Rated> needs { durable.Actor } fails { durable.Stop } {
+priv fn Diary.rated() -> Vec<Rated> needs { durable.Committed } fails { durable.Stop } {
     let db: Db = RATED.open()?
     db.query<Rated>("SELECT id, words, stars FROM notes ORDER BY id")?
 }
@@ -514,7 +514,7 @@ priv fn Diary.pour(times: u64) needs { durable.Actor } fails { durable.Stop } {
 
 /// Reads the same in three ways, one after the other.
 @derive(durable.ActorView)
-priv fn Diary.looks() -> Vec<u64> needs { durable.Actor } fails { durable.Stop } {
+priv fn Diary.looks() -> Vec<u64> needs { durable.Committed } fails { durable.Stop } {
     let db: Db = TALE.open()?
     let lines: u64 = db.query<Count>("SELECT count(*) AS n FROM lines")?[0].n
     let by_words: u64 = db.query<Note>("SELECT id, words FROM lines ORDER BY words")?.len()

@@ -31,28 +31,28 @@ pub fn Transfer.run(order: Order) needs { durable.Journal } fails { durable.Stop
     let _ = got.wait()?
 }
 
-priv fn money() -> u64 needs { durable.Journal } fails { durable.Stop } {
+priv fn money() -> u64 needs { durable.View } fails { durable.Stop } {
     if MONEY.get()? is .Some(cents) { return cents }
     fail .Failed(durable.Failure { message: "there is no account ${durable.key()}", code: 404 })
 }
 
 /// The key is the number of the account. Those that change it give back the balance after it.
 @derive(durable.Exclusive)
-pub fn Account.open() -> u64 needs { durable.Journal } fails { durable.Stop } {
+pub fn Account.open() -> u64 needs { durable.Object } fails { durable.Stop } {
     if MONEY.get()? is .Some(cents) { return cents }
     MONEY.set(0)?
     0
 }
 
 @derive(durable.Exclusive)
-pub fn Account.deposit(cents: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+pub fn Account.deposit(cents: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
     let after: u64 = money()?.saturating_add(cents)
     MONEY.set(after)?
     after
 }
 
 @derive(durable.Exclusive)
-pub fn Account.withdraw(cents: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+pub fn Account.withdraw(cents: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
     let before: u64 = money()?
     if before < cents { fail .Failed(durable.Failure { message: "not enough money", code: 402 }) }
     MONEY.set(before - cents)?
@@ -60,6 +60,6 @@ pub fn Account.withdraw(cents: u64) -> u64 needs { durable.Journal } fails { dur
 }
 
 @derive(durable.Shared)
-pub fn Account.balance() -> u64 needs { durable.Journal } fails { durable.Stop } { money()? }
+pub fn Account.balance() -> u64 needs { durable.View } fails { durable.Stop } { money()? }
 
 pub bundle Transfer.Handlers = { durable.Nobody.Serves, Transfer.run.Serves, Account.open.Serves, Account.deposit.Serves, Account.withdraw.Serves, Account.balance.Serves }

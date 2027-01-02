@@ -42,10 +42,46 @@ pub fn Shop.two_values(from: str, to: str) needs { durable.Journal } {} //! it t
 pub fn Shop.fails_otherwise() needs { durable.Journal } fails { durable.Trouble } { fail .Retry(durable.Failure { message: "no" }) } //! it says `fails { durable.Stop }`, and nothing else
 
 @derive(durable.ActorHandler)
-pub fn Shop.has_a_journal() needs { durable.Journal } {} //! `needs { durable.Actor }` alone
+pub fn Shop.has_a_journal() needs { durable.Journal } {} //! `durable.Journal` isn't for this kind of handler: an `ActorHandler` has no journal, and `needs { durable.Actor }`
 
 @derive(durable.Exclusive)
-pub fn Shop.has_none() needs { durable.Actor } {} //! `needs { durable.Journal }` alone
+pub fn Shop.has_none() needs { durable.Actor } {} //! `durable.Actor` isn't for this kind of handler: an `Exclusive` one `needs { durable.Object }`
+
+priv const COUNT: durable.State<u64> = durable.State { service: "Shop", name: "count" }
+priv const VERDICT: durable.Promise<bool> = durable.Promise { service: "Shop", name: "verdict" }
+priv const CENTS: durable.Cell<u64> = durable.Cell { actor: "Shop", name: "cents" }
+
+@derive(durable.Shared)
+pub fn Shop.reads_and_writes() needs { durable.Object } fails { durable.Stop } { COUNT.set(1)? } //! `durable.Object` isn't for this kind of handler: a `Shared` one only reads what is kept, and `needs { durable.View }`
+
+@derive(durable.Shared)
+pub fn Shop.reads() needs { durable.View } fails { durable.Stop } { COUNT.set(1)? } //! this call needs `durable.Writes`
+
+priv fn sets(n: u64) needs { durable.Writes } fails { durable.Stop } { COUNT.set(n)? }
+
+@derive(durable.Shared)
+pub fn Shop.has_it_written() needs { durable.View } fails { durable.Stop } { sets(1)? } //! this call needs `durable.Writes`
+
+@derive(durable.Service)
+pub fn Shop.keeps() needs { durable.Object } fails { durable.Stop } { COUNT.set(1)? } //! `durable.Object` isn't for this kind of handler: a `Service` keeps nothing, and `needs { durable.Journal }`
+
+@derive(durable.Service)
+pub fn Shop.looks() -> u64 needs { durable.Journal } fails { durable.Stop } { COUNT.get()? ?? 0 } //! this call needs `durable.Reads`
+
+@derive(durable.Exclusive)
+pub fn Shop.waits_for_a_promise() -> bool needs { durable.Flow } fails { durable.Stop } { VERDICT.future()?.wait()? } //! `durable.Flow` isn't for this kind of handler: an `Exclusive` one `needs { durable.Object }`
+
+@derive(durable.Exclusive)
+pub fn Shop.keeps_a_promise() needs { durable.Object } fails { durable.Stop } { VERDICT.resolve(true)? } //! this call needs `durable.Promises`
+
+@derive(durable.Workflow)
+pub fn Shop.touches_the_disk() needs { durable.Flow, std.sys.Fs } { let _ = std.sys.Fs.exists("x") } //! what touches std.sys.Fs is an action
+
+@derive(durable.ActorView)
+pub fn Shop.changes() needs { durable.Actor } fails { durable.Stop } { durable.Actor.commit([CENTS.set(1)])? } //! `durable.Actor` isn't for this kind of handler: an `ActorView` only reads what was committed
+
+@derive(durable.ActorView)
+pub fn Shop.commits() needs { durable.Committed } fails { durable.Stop } { durable.Actor.commit([CENTS.set(1)])? } //! this call needs `durable.Commits`
 
 @derive(durable.Service)
 pub struct NotAFunction {} //! it is for a function

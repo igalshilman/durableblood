@@ -41,7 +41,7 @@ pub fn Warehouse.book(asked: Move) -> i64 needs { durable.Actor } fails { durabl
 
 /// What there is of everything, and how often it was moved.
 @derive(durable.ActorView)
-pub fn Warehouse.report() -> Vec<Line> needs { durable.Actor } fails { durable.Stop } {
+pub fn Warehouse.report() -> Vec<Line> needs { durable.Committed } fails { durable.Stop } {
     let db: sql.Db = STOCK.open()?
     db.query<Line>("SELECT sku, items.qty AS qty, count(*) AS moves FROM items JOIN moves USING (sku) GROUP BY sku ORDER BY sku")?
 }

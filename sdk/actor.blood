@@ -8,16 +8,25 @@
 namespace durable;
 
 /// The effect of an actor's handler, as `Journal` is of the others: with one of them it can't use what is for the other.
-pub shareable service Actor {
+pub bundle Actor = { Committed, Commits }
+
+/// What an actor does to itself, to the world and to others. A view doesn't.
+pub shareable service Commits {
     /// See `Journal.issue`.
     fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop };
+}
+
+/// Reading what was committed, and waiting: all that a view does.
+pub shareable service Committed {
+    /// Asks Restate something that changes nothing.
+    fn ask(command: Command) -> Slot fails { Stop };
     /// Waits until one of them has its result, and gives its place among them.
     fn soonest(slots: Vec<Slot>) -> u64 fails { Stop };
     /// Waits for its result.
     fn finish(slot: Slot) -> Option<str> fails { Stop };
     fn running() -> Invocation;
     /// See `Journal.misread`.
-    fn cant_read(why: str) -> Stop;
+    fn cant_use(why: str) -> Stop;
     /// Whether others may write while it runs.
     fn is_view() -> bool;
 }
@@ -50,18 +59,18 @@ priv fn without_slash(id: str) -> str { if id == "" { NO_ID } else { std.text.re
 fn with_slash(name: str) -> str { if name == NO_ID { "" } else { std.text.replace(std.text.replace(name, "%2F", "/"), "%25", "%") } }
 priv const NO_ID: str = "%"
 
-pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Actor } fails { Stop } {
+pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Committed } fails { Stop } {
     if found(.Get { service: cell.actor.clone(), key: cell.name.clone() })? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
 }
 
 /// Asks for the value, and waits only when the handler does: for those who read many.
-pub fn Cell.start<T: std.Json>(cell: Cell<T>) -> Pending<Option<T>> needs { Actor } fails { Stop } {
-    Pending<Option<T>> { slot: Actor.begin(.Get { service: cell.actor.clone(), key: cell.name.clone() }, nothing_to_say, nothing_to_say)? }
+pub fn Cell.start<T: std.Json>(cell: Cell<T>) -> Pending<Option<T>> needs { Committed } fails { Stop } {
+    Pending<Option<T>> { slot: Committed.ask(.Get { service: cell.actor.clone(), key: cell.name.clone() })? }
 }
 
 /// The ids that have a value: `PAID.at(id)` for each. In the order of the alphabet. Restate gives the names of all that the actor keeps for it,
 /// so whoever keeps many thousands and needs a few has a cell with their ids.
-pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Actor } fails { Stop } {
+pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Committed } fails { Stop } {
     kept_as<Vec<str>>(found(.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" })? ?? "[]")?
 }
 
@@ -83,8 +92,8 @@ pub fn Actor.commit(move writes: Vec<Write>) needs { Actor } fails { Stop } {
     for command in commands { bytes += match command { .Set { key, value, .. } => key.len + value.len, .Clear { key, .. } => key.len, _ => 0 } }
     // Restate would refuse it, and it would try that again and again.
     if bytes > MOST_BYTES { fail .Failed(Failure { message: "a commit of $bytes bytes: there may be $MOST_BYTES", code: 413 }) }
-    for command in commands { let _ = Actor.begin(command, nothing_to_say, nothing_to_say)? }
-    let _ = found(.Commit)?
+    for command in commands { let _ = Commits.begin(command, nothing_to_say, nothing_to_say)? }
+    let _ = Committed.finish(Commits.begin(.Commit, nothing_to_say, nothing_to_say)?)?
 }
 
 const MOST_BYTES: u64 = 16 * 1_024 * 1_024
@@ -93,23 +102,23 @@ const MOST_BYTES: u64 = 16 * 1_024 * 1_024
 pub fn Write.leave(move writes: Vec<Write>) { let Write { .. } = Write.all(move writes) }
 
 /// The key of the actor.
-pub fn Actor.key() -> str needs { Actor } { Actor.running().key.clone() }
+pub fn Actor.key() -> str needs { Committed } { Committed.running().key.clone() }
 
 /// See `durable.header`.
-pub fn Actor.header(name: str) -> Option<str> needs { Actor } { Actor.running().header(name) }
+pub fn Actor.header(name: str) -> Option<str> needs { Committed } { Committed.running().header(name) }
 
 /// The same whenever this invocation runs again, and never that of another: for remembering that it did something.
-pub fn Actor.id() -> str needs { Actor } { Actor.running().id.clone() }
+pub fn Actor.id() -> str needs { Committed } { Committed.running().id.clone() }
 
 /// The time, in milliseconds since the Unix epoch. When it runs again it is another.
-pub fn Actor.now() -> u64 needs { Actor } fails { Stop } { kept_as<u64>(found(.Now)? ?? "null")? }
+pub fn Actor.now() -> u64 needs { Committed } fails { Stop } { kept_as<u64>(found(.Now)? ?? "null")? }
 
 /// A name that nobody else has. When it runs again it is another.
-pub fn Actor.unique() -> str needs { Actor } fails { Stop } { kept_as<str>(found(.Unique)? ?? "null")? }
+pub fn Actor.unique() -> str needs { Actor } fails { Stop } { kept_as<str>(Committed.finish(Commits.begin(.Unique, nothing_to_say, nothing_to_say)?)? ?? "null")? }
 
 /// Whether somebody cancelled this invocation, in this attempt or one before. An actor that calls others hears of it from them. Others ask, where
 /// it does no harm to stop: before the action that can't be undone.
-pub fn Actor.is_cancelled() -> bool needs { Actor } fails { Stop } { kept_as<bool>(found(.IsCancelled)? ?? "null")? }
+pub fn Actor.is_cancelled() -> bool needs { Committed } fails { Stop } { kept_as<bool>(found(.IsCancelled)? ?? "null")? }
 
 /// Calls the handler, and waits for its result. `called` is any name for the call that is unique in this invocation. When this one runs
 /// again and calls it by the same name, it gets the result of the same call, as long as Restate remembers that: for a day, unless the handler
@@ -119,8 +128,8 @@ pub fn Handler.call_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<
 }
 
 /// Calls it, and waits only when the handler does: see `Pending.wait`.
-pub fn Handler.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Pending<Out> needs { Actor } fails { Stop } {
-    Pending<Out> { slot: Actor.begin(.Call { target: target_of(handler), input: std.json.encode(input), once: called.clone() }, nothing_to_say, { => json_variations<In>() })? }
+pub fn Handler.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Pending<Out> needs { Commits } fails { Stop } {
+    Pending<Out> { slot: Commits.begin(.Call { target: target_of(handler), input: std.json.encode(input), once: called.clone() }, nothing_to_say, { => json_variations<In>() })? }
 }
 
 /// Has the handler called when it is committed, or so long after that.
@@ -136,25 +145,23 @@ pub fn Action.run_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: 
 
 /// Starts it. It has to be waited for: then all that were started are performed at the same time. When one of them has to be tried again the
 /// actor runs again as soon as the others are over, and performs all of them again.
-pub fn Action.start_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: Action<In, Out>, called: str, input: In) -> Pending<Out> needs { Actor } fails { Stop } {
-    Pending<Out> { slot: Actor.begin(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: called.clone() }, { => json_examples<Out>() }, { => json_variations<In>() })? }
+pub fn Action.start_as<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: Action<In, Out>, called: str, input: In) -> Pending<Out> needs { Commits } fails { Stop } {
+    Pending<Out> { slot: Commits.begin(.Run { action: action.name.clone(), input: std.json.encode(input), retry: action.retry, once: called.clone() }, { => json_examples<Out>() }, { => json_variations<In>() })? }
 }
 
 /// The result to come of what an actor started: as a `Future`, for those without a journal.
 pub struct Pending<T> { priv slot: Slot }
 
-pub fn Pending.wait<T: std.Json>(move pending: Pending<T>) -> T needs { Actor } fails { Stop } { kept_as<T>(Actor.finish(pending.slot)? ?? "null")? }
+pub fn Pending.wait<T: std.Json>(move pending: Pending<T>) -> T needs { Committed } fails { Stop } { kept_as<T>(Committed.finish(pending.slot)? ?? "null")? }
 
 /// For `durable.Actor.first`.
 pub fn Pending.slot<T>(pending: Pending<T>) -> Slot { pending.slot }
 
 /// Waits until one of them has its result, and gives its place in the list. `wait` has the result then, and the others go on. After a crash
 /// another one may be the first, so commit what was decided before anything depends on it.
-pub fn Actor.first(slots: Vec<Slot>) -> u64 needs { Actor } fails { Stop } { Actor.soonest(slots)? }
+pub fn Actor.first(slots: Vec<Slot>) -> u64 needs { Committed } fails { Stop } { Committed.soonest(slots)? }
 
 /// Does it, and gives back what comes of it.
-priv fn found(command: Command) -> Option<str> needs { Actor } fails { Stop } { Actor.finish(Actor.begin(command, nothing_to_say, nothing_to_say)?)? }
+priv fn found(command: Command) -> Option<str> needs { Committed } fails { Stop } { Committed.finish(Committed.ask(command)?)? }
 
-priv fn nothing_to_say() -> Vec<str> { [] }
-
-priv fn kept_as<T: std.Json>(text: str) -> T needs { Actor } fails { Stop } { match decoded<T>(text) { .Ok(value) => value, .Err(why) => fail Actor.cant_read(why) } }
+priv fn kept_as<T: std.Json>(text: str) -> T needs { Committed } fails { Stop } { match decoded<T>(text) { .Ok(value) => value, .Err(why) => fail Committed.cant_use(why) } }

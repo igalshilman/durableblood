@@ -8,7 +8,7 @@ priv const STAGE: State<str> = State { service: "Trip", name: "stage" }
 priv fn Trip.pack(bags: u64, _once: str) {}
 
 @derive(durable.Workflow)
-priv fn Trip.run(bags: u64) -> u64 needs { Journal } fails { Stop } {
+priv fn Trip.run(bags: u64) -> u64 needs { Flow } fails { Stop } {
     STAGE.set("waits")?
     let verdict: u64 = VERDICT.future()?.wait_for(1_000)? ?? 0
     if verdict > 0 { Trip.pack.run(bags)? }
@@ -17,10 +17,10 @@ priv fn Trip.run(bags: u64) -> u64 needs { Journal } fails { Stop } {
 }
 
 @derive(durable.Shared)
-priv fn Trip.decide(verdict: u64) needs { Journal } fails { Stop } { if verdict == 9 { VERDICT.reject(Failure { message: "no" })? } else { VERDICT.resolve(verdict)? } }
+priv fn Trip.decide(verdict: u64) needs { Promises } fails { Stop } { if verdict == 9 { VERDICT.reject(Failure { message: "no" })? } else { VERDICT.resolve(verdict)? } }
 
 @derive(durable.Shared)
-priv fn Trip.look() -> Option<u64> needs { Journal } fails { Stop } { VERDICT.peek()? }
+priv fn Trip.look() -> Option<u64> needs { Journal, Promises } fails { Stop } { VERDICT.peek()? }
 
 /// Tells it before it starts it, and asks after it.
 @derive(durable.Service)
@@ -129,21 +129,21 @@ test "that it ran already has the code of a cancellation, and is none" {
 // --- What Restate would refuse, or try forever
 
 @derive(durable.Exclusive)
-priv fn Trip.change() needs { Journal } fails { Stop } { STAGE.clear()? }
+priv fn Trip.change() needs { Object } fails { Stop } { STAGE.clear()? }
 
 priv const LOST: Promise<u64> = Promise { service: "Desk", name: "lost" }
 
 @derive(durable.Shared)
-priv fn Desk.lose() needs { Journal } fails { Stop } { LOST.resolve(1)? }
+priv fn Desk.lose() needs { Promises } fails { Stop } { LOST.resolve(1)? }
 
-@derive(durable.Service)
-priv fn Desk.peek() needs { Journal } fails { Stop } { let _ = VERDICT.peek()? }
+@derive(durable.Shared)
+priv fn Desk.peek() needs { Journal, Promises } fails { Stop } { let _ = VERDICT.peek()? }
 
 test "a promise is one of a workflow, and only of that" {
     let wrong: Vec<str> = provide { Anything, Nobody.Serves, Desk.lose.Serves, Desk.peek.Serves, Trip.run.Serves } {
         [
             explore(Desk.lose_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? "",
-            explore(Desk.peek_handler, Nothing {}).counterexample({ _ => true }) ?? "",
+            explore(Desk.peek_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? "",
         ]
     }
     assert wrong[0].contains("uses the promise `lost`, and Desk is no workflow")
@@ -160,7 +160,7 @@ priv fn Hike.eat(_once: str) {}
 priv const RAIN: Promise<bool> = Promise { service: "Hike", name: "rain" }
 
 @derive(durable.Workflow)
-priv fn Hike.walk(looks: bool) -> bool needs { Journal } fails { Stop } {
+priv fn Hike.walk(looks: bool) -> bool needs { Flow } fails { Stop } {
     let rain: Future<bool> = RAIN.future()?
     if rain.wait_for(1_000)? is .Some(wet) { return wet }
     Hike.eat.run()?
@@ -168,7 +168,7 @@ priv fn Hike.walk(looks: bool) -> bool needs { Journal } fails { Stop } {
 }
 
 @derive(durable.Shared)
-priv fn Hike.warn() needs { Journal } fails { Stop } { RAIN.resolve(true)? }
+priv fn Hike.warn() needs { Promises } fails { Stop } { RAIN.resolve(true)? }
 
 test "nobody hears a promise that comes too late, unless it is looked at" {
     provide { Anything, Nobody.Serves, Hike.walk.Serves, Hike.warn.Serves } {

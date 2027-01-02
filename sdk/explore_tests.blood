@@ -12,7 +12,7 @@ priv const TOTAL: State<u64> = State { service: "Shop", name: "total" }
 /// Which mistake.
 priv const SHOP: Handler<str, u64> = Handler { service: "Shop", name: "shop", kind: .Exclusive }
 
-priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
+priv fn shop(how: str) -> u64 needs { Object } fails { Stop } {
     match how {
         "forgets the money" => { let _ = CHARGE.run(5)?; SHIP.run(5)? },
         "forgets the action" => { let _ = CHARGE.start(5)?; 0 },
@@ -64,7 +64,7 @@ priv fn shop(how: str) -> u64 needs { Journal } fails { Stop } {
     }
 }
 
-priv layer Shop.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(SHOP) { how => shop(how)? }? } }
+priv layer Shop.Handlers: Handlers needs { Object } { fn serve(mut call: Serving) fails { Stop } { call.on(SHOP) { how => shop(how)? }? } }
 
 priv layer Shop.World: Actions {
     fn perform(mut call: Performing) fails { Trouble } {
@@ -96,7 +96,7 @@ test "of many stories, the one with the fewest faults, and then the shortest" {
 /// Asks until it is there, and never waits.
 priv const ASKER: Handler<Nothing, u64> = Handler { service: "Asker", name: "ask", kind: .Exclusive }
 priv const FOUND: State<u64> = State { service: "Asker", name: "found" }
-priv layer Asker.Handlers: Handlers needs { Journal } {
+priv layer Asker.Handlers: Handlers needs { View } {
     fn serve(mut call: Serving) fails { Stop } { call.on(ASKER) { _ => loop { if FOUND.get()? is .Some(n) { return n } } }? }
 }
 

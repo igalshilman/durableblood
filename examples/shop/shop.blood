@@ -49,7 +49,7 @@ priv fn is_approved(order: Order) -> bool needs { durable.Journal } fails { dura
 
 /// Whether there was one left. The key is the item.
 @derive(durable.Exclusive)
-pub fn Stock.reserve() -> bool needs { durable.Journal } fails { durable.Stop } {
+pub fn Stock.reserve() -> bool needs { durable.Object } fails { durable.Stop } {
     let count: u64 = COUNT.get()? ?? 0
     if count == 0 { return false }
     COUNT.set(count - 1)?
@@ -57,13 +57,13 @@ pub fn Stock.reserve() -> bool needs { durable.Journal } fails { durable.Stop } 
 }
 
 @derive(durable.Exclusive)
-pub fn Stock.add(more: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+pub fn Stock.add(more: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
     let count: u64 = (COUNT.get()? ?? 0).saturating_add(more)
     COUNT.set(count)?
     count
 }
 
 @derive(durable.Shared)
-pub fn Stock.left() -> u64 needs { durable.Journal } fails { durable.Stop } { COUNT.get()? ?? 0 }
+pub fn Stock.left() -> u64 needs { durable.View } fails { durable.Stop } { COUNT.get()? ?? 0 }
 
 pub bundle Shop.Handlers = { durable.Nobody.Serves, Shop.checkout.Serves, Shop.recall.Serves, Stock.reserve.Serves, Stock.add.Serves, Stock.left.Serves }

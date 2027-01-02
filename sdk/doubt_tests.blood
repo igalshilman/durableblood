@@ -138,13 +138,13 @@ priv const ROLL: State<u64> = State { service: "Vote", name: "roll" }
 
 /// Says yes only if somebody did before the time was over, and somebody can vote.
 @derive(Workflow)
-priv fn Vote.hold() -> bool needs { Journal } fails { Stop } {
+priv fn Vote.hold() -> bool needs { Flow } fails { Stop } {
     sleep(10)?
     (WORD.peek()? ?? false) && (ROLL.get()? ?? 0) > 0
 }
 
 @derive(Shared)
-priv fn Vote.say(word: bool) needs { Journal } fails { Stop } { WORD.resolve(word)? }
+priv fn Vote.say(word: bool) needs { Promises } fails { Stop } { WORD.resolve(word)? }
 
 priv const NAMES: Cell<u64> = Cell { actor: "Choir", name: "names" }
 
@@ -193,7 +193,7 @@ priv const TURNS: State<u64> = State { service: "Wheel", name: "turns" }
 fn Wheel.spin(care: Care, _once: str) -> Care { care }
 
 @derive(durable.Exclusive)
-fn Wheel.turn(care: Care) needs { Journal } fails { Stop } {
+fn Wheel.turn(care: Care) needs { Object } fails { Stop } {
     let turns: u64 = TURNS.get()? ?? 0
     if turns >= 2 { return }
     TURNS.set(turns + 1)?
@@ -302,7 +302,7 @@ priv fn ring(door: u64, _once: str) {}
 
 /// Who has a room goes to three doors, and never hears who answers meanwhile.
 @derive(Exclusive)
-priv fn Guest.walks() needs { Journal } fails { Stop } {
+priv fn Guest.walks() needs { Object } fails { Stop } {
     if ROOM.get()? is .None { return }
     let answer: Ticket<bool> = ONCE_THERE.create()?
     call_out.run(answer.id)?

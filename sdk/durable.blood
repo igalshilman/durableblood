@@ -104,17 +104,16 @@ priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
 
 // --- State
 
-pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Journal } fails { Stop } {
-    if did(.Get { service: state.service.clone(), key: state.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Reads } fails { Stop } {
+    let .Some(text) = Reads.kept(state.service, state.name)? else { return .None }
+    match decoded<T>(text) { .Ok(value) => .Some(value), .Err(why) => fail Reads.cant_read(why) }
 }
 
-pub fn State.set<T: std.Json + std.Draw>(state: State<T>, value: T) needs { Journal } fails { Stop } {
-    let _ = say(.Set { service: state.service.clone(), key: state.name.clone(), value: std.json.encode(value) }, { => json_variations<T>() })?
+pub fn State.set<T: std.Json + std.Draw>(state: State<T>, value: T) needs { Writes } fails { Stop } {
+    Writes.keep(state.service, state.name, .Some(std.json.encode(value)), { => json_variations<T>() })?
 }
 
-pub fn State.clear<T>(state: State<T>) needs { Journal } fails { Stop } {
-    let _ = issue(.Clear { service: state.service.clone(), key: state.name.clone() })?
-}
+pub fn State.clear<T>(state: State<T>) needs { Writes } fails { Stop } { Writes.keep(state.service, state.name, .None, nothing_to_say)? }
 
 // --- Awakeables
 
@@ -144,26 +143,22 @@ priv fn complete(id: str, move result: Result<str, Failure>, variants: () -> Vec
 // --- Promises of a workflow
 
 /// Its result, once somebody completes it, or did.
-pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Journal } fails { Stop } {
-    Future<T> { slot: issue(.AwaitPromise { service: promise.service.clone(), name: promise.name.clone() })? }
+pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Promises } fails { Stop } {
+    Future<T> { slot: Promises.promised(promise.service, promise.name)? }
 }
 
 /// What it was completed with, if it was. One that was rejected fails.
-pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal } fails { Stop } {
-    if did(.PeekPromise { service: promise.service.clone(), name: promise.name.clone() })? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal, Promises } fails { Stop } {
+    if Promises.peeked(promise.service, promise.name)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 /// Fails when it is completed already, whatever with: with the code 409.
-pub fn Promise.resolve<T: std.Json + std.Draw>(promise: Promise<T>, value: T) needs { Journal } fails { Stop } {
-    complete_promise(promise.service, promise.name, .Ok(std.json.encode(value)), { => json_variations<T>() })?
+pub fn Promise.resolve<T: std.Json + std.Draw>(promise: Promise<T>, value: T) needs { Promises } fails { Stop } {
+    Promises.complete(promise.service, promise.name, .Ok(std.json.encode(value)), { => json_variations<T>() })?
 }
 
-pub fn Promise.reject<T>(promise: Promise<T>, failure: Failure) needs { Journal } fails { Stop } {
-    complete_promise(promise.service, promise.name, .Err(failure.clone()), nothing_to_say)?
-}
-
-priv fn complete_promise(service: str, name: str, move result: Result<str, Failure>, variants: () -> Vec<str>) needs { Journal } fails { Stop } {
-    let _ = outcome_at(say(.CompletePromise { service: service.clone(), name: name.clone(), result }, variants)?)?
+pub fn Promise.reject<T>(promise: Promise<T>, failure: Failure) needs { Promises } fails { Stop } {
+    Promises.complete(promise.service, promise.name, .Err(failure.clone()), nothing_to_say)?
 }
 
 // --- Waiting

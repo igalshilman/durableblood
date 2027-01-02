@@ -86,7 +86,7 @@ test "a name is for one" {
 
 /// Prints, stamps, counts, sends: every way to say something.
 priv const RUN: Handler<u64, str> = Handler { service: "Office", name: "run" }
-priv layer Office.Handlers: Handlers needs { Journal } {
+priv layer Office.Handlers: Handlers needs { Object } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(RUN) { n =>
             let _ = STAMP.of("a").call(n)?

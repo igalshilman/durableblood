@@ -12,7 +12,7 @@ priv const CARELESS: Handler<u64, u64> = Handler { service: "Careless", name: "a
 priv const PATIENT: Handler<u64, u64> = Handler { service: "Careless", name: "wait" }
 priv const LATER: Handler<u64, u64> = Handler { service: "Careless", name: "later" }
 
-priv layer Box.Handlers: Handlers needs { Journal } {
+priv layer Box.Handlers: Handlers needs { Object } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(PUT) { n => put(n)? }?
         call.on(MOVE) { to => move_to(to)? }?
@@ -24,9 +24,9 @@ priv layer Box.Handlers: Handlers needs { Journal } {
     }
 }
 
-priv fn put(n: u64) -> u64 needs { Journal } fails { Stop } { let weighed: u64 = WEIGH.run(n)?; HELD.set(weighed)?; weighed }
+priv fn put(n: u64) -> u64 needs { Journal, Writes } fails { Stop } { let weighed: u64 = WEIGH.run(n)?; HELD.set(weighed)?; weighed }
 
-priv fn move_to(to: str) -> u64 needs { Journal } fails { Stop } {
+priv fn move_to(to: str) -> u64 needs { Object } fails { Stop } {
     let n: u64 = HELD.get()? ?? 0
     HELD.set(0)?
     PUT.of(to).call(n)?
@@ -141,7 +141,7 @@ priv const TWICE: Handler<Nothing, Nothing> = Handler { service: "Notes", name: 
 priv const ONE_AND_ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "one and another" }
 priv const ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "another" }
 
-priv layer Seen.Handlers: Handlers needs { Journal } {
+priv layer Seen.Handlers: Handlers needs { Flow } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(SHIFT) { tells =>
             if tells { SUM.of("a").send(Nothing {})? }
@@ -200,7 +200,7 @@ priv const WRONG: Handler<str, Nothing> = Handler { service: "Box", name: "wrong
 priv const WRONG_SERVICE: Handler<Nothing, Option<u64>> = Handler { service: "Careless", name: "wrong" }
 priv const THEIRS: State<u64> = State { service: "Careless", name: "held" }
 
-priv layer Wrong.Handlers: Handlers needs { Journal } {
+priv layer Wrong.Handlers: Handlers needs { Object } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(WRONG) { how =>
             match how {

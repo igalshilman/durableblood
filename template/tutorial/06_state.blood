@@ -4,6 +4,9 @@
 /// object run one at a time for each key, so nobody else can change the points between `get` and `set`. `Shared` handlers can run at
 /// the same time as others, and only read.
 ///
+/// What a handler `needs` says what it may do with the data. `durable.Object` is the journal plus reading and writing, for `Exclusive`
+/// handlers. `durable.View` is the journal plus reading, for `Shared` ones. So a `Shared` handler that writes doesn't compile.
+///
 /// In a test you **set the state directly** with `durable.Start { state: [..] }`, so you don't need calls to get there. That makes
 /// it cheap to test the limits. A law can then look at the state at the end, and not only at what the handler returned.
 namespace tutorial.state;
@@ -12,7 +15,7 @@ pub const POINTS: durable.State<u64> = durable.State { service: "Points", name: 
 
 /// Returns the new number of points.
 @derive(durable.Exclusive)
-pub fn Points.add(more: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
+pub fn Points.add(more: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
     // `get` returns `None` when nothing is stored yet.
     let points: u64 = (POINTS.get()? ?? 0).saturating_add(more)
     POINTS.set(points)?
@@ -21,7 +24,7 @@ pub fn Points.add(more: u64) -> u64 needs { durable.Journal } fails { durable.St
 
 /// Returns whether there were enough points.
 @derive(durable.Exclusive)
-pub fn Points.spend(cost: u64) -> bool needs { durable.Journal } fails { durable.Stop } {
+pub fn Points.spend(cost: u64) -> bool needs { durable.Object } fails { durable.Stop } {
     let points: u64 = POINTS.get()? ?? 0
     if points < cost { return false }
     POINTS.set(points - cost)?
@@ -29,7 +32,7 @@ pub fn Points.spend(cost: u64) -> bool needs { durable.Journal } fails { durable
 }
 
 @derive(durable.Shared)
-pub fn Points.balance() -> u64 needs { durable.Journal } fails { durable.Stop } { POINTS.get()? ?? 0 }
+pub fn Points.balance() -> u64 needs { durable.View } fails { durable.Stop } { POINTS.get()? ?? 0 }
 
 pub bundle Points.Handlers = { durable.Nobody.Serves, Points.add.Serves, Points.spend.Serves, Points.balance.Serves }
 
@@ -80,3 +83,5 @@ test "customers don't share points" {
 
 // Try it: write `points <= cost` instead of `points < cost`. The test that spends 3 of 10 points still passes. The one that spends
 // 3 of 3 fails, which is why limits deserve tests of their own.
+//
+// And this: call `POINTS.set(0)?` in `Points.balance`. The compiler says that it needs `durable.Writes`, and `durable.View` doesn't have that.

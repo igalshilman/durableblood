@@ -29,7 +29,7 @@ pub fn needs_approval(what: Use) -> bool { what.tool != "search" && what.tool !=
 
 /// The next answer in a chat. The key is the id of the chat.
 @derive(durable.Exclusive)
-pub fn Chat.say(text: str) -> str needs { durable.Journal } fails { durable.Stop } {
+pub fn Chat.say(text: str) -> str needs { durable.Object } fails { durable.Stop } {
     let history: Vec<Message> = HISTORY.get()? ?? []
     history.push(Message { role: .User, text: text.clone() })
     for _ in 0..MOST_TURNS {

@@ -3,8 +3,8 @@
 /// through all that can happen to it, as the same code answers it: see `Attempt`.
 namespace durable;
 
-/// The effect of a handler. One that needs this and nothing else can't read a clock, draw a random
-/// number or call the network: it doesn't compile. What touches the world is an `Action`.
+/// The effect of a handler: actions, calls, awakeables, time and waiting. One that needs this and nothing else can't read a clock, draw
+/// a random number or call the network: it doesn't compile. What touches the world is an `Action`.
 pub shareable service Journal {
     /// Writes a command to the journal, or repeats it. Gives back the slot of its result. `examples`: what may come there,
     /// as JSON. A test takes it from these if it doesn't say more, and Restate has the real thing. `variants`: what else the handler
@@ -24,6 +24,40 @@ pub shareable service Journal {
     /// The next of a sequence that is the same in every attempt.
     fn random() -> u64;
 }
+
+/// Reading what the object, or the workflow, keeps.
+pub shareable service Reads {
+    /// As JSON, or `.None` if nothing is kept by that name.
+    fn kept(service: str, name: str) -> Option<str> fails { Stop };
+    /// See `Journal.misread`.
+    fn cant_read(why: str) -> Stop;
+}
+
+/// Writing it. Only one handler of the object at a time may.
+pub shareable service Writes {
+    /// `.None` clears it. `variants`: see `Journal.issue`.
+    fn keep(service: str, name: str, value: Option<str>, variants: () -> Vec<str>) fails { Stop };
+}
+
+/// The promises of a workflow.
+pub shareable service Promises {
+    fn promised(service: str, name: str) -> Slot fails { Stop };
+    /// What it was completed with, if it was.
+    fn peeked(service: str, name: str) -> Option<str> fails { Stop };
+    fn complete(service: str, name: str, result: Result<str, Failure>, variants: () -> Vec<str>) fails { Stop };
+}
+
+/// What a handler of each kind may do, as one word for its `needs`. With less of it, a function can be called from more of them.
+///
+/// For a `Shared` handler: all that one of a service does, and it reads what the object keeps. In a workflow it
+/// `needs { durable.View, durable.Promises }`.
+pub bundle View = { Journal, Reads }
+
+/// For an `Exclusive` handler: it writes that too.
+pub bundle Object = { Journal, Reads, Writes }
+
+/// For a `Workflow`: it has promises too.
+pub bundle Flow = { Journal, Reads, Writes, Promises }
 
 /// What the handler gets, once, from the next wait after somebody cancelled the invocation; or from
 /// the call it waits for, which is cancelled too: see `is_steady`.

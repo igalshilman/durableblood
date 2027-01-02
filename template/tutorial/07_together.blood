@@ -14,7 +14,7 @@ pub const SEATS: u64 = 2
 
 /// Takes a seat if there is one, and returns whether there was.
 @derive(durable.Exclusive)
-pub fn Seats.take(guest: str) -> bool needs { durable.Journal } fails { durable.Stop } {
+pub fn Seats.take(guest: str) -> bool needs { durable.Object } fails { durable.Stop } {
     let guests: Vec<str> = GUESTS.get()? ?? []
     if guests.len() >= SEATS { return false }
     guests.push(guest.clone())
@@ -24,11 +24,11 @@ pub fn Seats.take(guest: str) -> bool needs { durable.Journal } fails { durable.
 
 /// Returns whether a seat is free, without taking it.
 @derive(durable.Shared)
-pub fn Seats.are_left() -> bool needs { durable.Journal } fails { durable.Stop } { (GUESTS.get()? ?? []).len() < SEATS }
+pub fn Seats.are_left() -> bool needs { durable.View } fails { durable.Stop } { (GUESTS.get()? ?? []).len() < SEATS }
 
 /// Takes a seat without checking. The caller has to know that one is free.
 @derive(durable.Exclusive)
-pub fn Seats.sit(guest: str) needs { durable.Journal } fails { durable.Stop } {
+pub fn Seats.sit(guest: str) needs { durable.Object } fails { durable.Stop } {
     let guests: Vec<str> = GUESTS.get()? ?? []
     guests.push(guest.clone())
     GUESTS.set(guests)?

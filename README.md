@@ -37,7 +37,7 @@ the second try may fail. Your code has to get that right, and it is hard to test
 - **Your tests get tested too.** `check` [removes each step and changes each value](template/tutorial/04_doubt.blood), and tells you
   which of those your tests wouldn't notice.
 - **The compiler catches the rest.** A handler that reads the clock or opens a socket doesn't compile, because it would do something else when Restate runs
-  it again. Neither does a failure you forgot to handle.
+  it again. Neither does a handler that should only read and writes state, or a failure you forgot to handle.
 - **Services, [objects](template/tutorial/06_state.blood), [workflows](template/tutorial/15_workflow.blood) and
   [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`. An actor can keep its data in
   [SQL tables](examples/warehouse/warehouse.blood), [read page by page](docs/sql.md), and the tests explore those too.

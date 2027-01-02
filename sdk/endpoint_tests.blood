@@ -146,7 +146,7 @@ test "a handler that does another thing when it is called again gets no result o
 /// Not of the actor that asks.
 priv const ELSEWHERE: State<str> = State { service: "Bank", name: "money" }
 priv const STEAL: Handler<Nothing, str> = Handler { service: "Thief", name: "steal", kind: .Exclusive }
-priv layer Thief.Handlers: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(STEAL) { _ => ELSEWHERE.get()? ?? "none" }? } }
+priv layer Thief.Handlers: Handlers needs { View } { fn serve(mut call: Serving) fails { Stop } { call.on(STEAL) { _ => ELSEWHERE.get()? ?? "none" }? } }
 
 test "nobody gets at the state of another service by mistake" {
     provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Thief.Handlers } {
@@ -187,7 +187,7 @@ test "an action has a key of its own, and has to be waited for" {
 priv const MEET: Handler<str, Vec<str>> = Handler { service: "Pair", name: "meet", kind: .Exclusive }
 
 /// In the middle of the handler each waits for the other, so both have to be on their way at once.
-priv layer Pair.Handlers: Handlers needs { Journal } {
+priv layer Pair.Handlers: Handlers needs { Object } {
     let halfway: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2))
     fn serve(mut call: Serving) fails { Stop } {
         call.on(MEET) { name =>

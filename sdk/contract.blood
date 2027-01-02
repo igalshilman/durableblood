@@ -13,7 +13,7 @@ namespace durable;
     derive_act,
     attrs: ActAttrs,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "fn {T}.start_as", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Committed, Commits, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait Act {}
 
@@ -24,7 +24,7 @@ pub struct ActAttrs { pub at_most: i64 = 0 }
 @deriver(
     derive_act_forever,
     outputs: ["const {T}_action", "fn {T}.run", "fn {T}.start", "fn {T}.run_as", "fn {T}.start_as", "layer {T}.Acts"],
-    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Actor, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
+    uses: [Trouble, Stop, Action, Actions, Future, Nothing, Journal, action_named, is_asked, given, once_of, gave, nothing_of, Action.run, Action.start, Committed, Commits, Pending, Action.run_as, Action.start_as, Request, asks, is_answered, Http, Http.Replayed, Asking, answers_of, finished, stopped],
 )
 pub trait ActForever {}
 
@@ -37,34 +37,34 @@ pub trait ActForever {}
 @deriver(
     derive_service,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Service {}
 
-/// The same of an object: one at a time for each key, and only these write state. Whoever calls gives the key first:
+/// The same of an object: one at a time for each key. It `needs { durable.Object }`, as only these write state. Whoever calls gives the key first:
 /// `Stock.add.call("book", 1)?`.
 @deriver(
     derive_exclusive,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Exclusive {}
 
-/// The same beside the exclusive ones: it only reads state.
+/// The same beside the exclusive ones. It only reads state, and `needs { durable.View }`.
 @deriver(
     derive_shared,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Shared {}
 
 /// The one handler of a workflow that runs, once for each key: whoever calls it again gets a failure, with the code 409. The
-/// others are `Shared`, and tell it things with a `durable.Promise`. As for an object, the key goes first. There is no
+/// others are `Shared`, and tell it things with a `durable.Promise`. It `needs { durable.Flow }`. As for an object, the key goes first. There is no
 /// `until_done`, as it doesn't run twice.
 @deriver(
     derive_workflow,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait Workflow {}
 
@@ -77,15 +77,15 @@ pub trait Workflow {}
 @deriver(
     derive_actor_handler,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait ActorHandler {}
 
-/// The same beside those, and it only reads: what is committed when it starts.
+/// The same beside those. It only reads what is committed when it starts, and `needs { durable.Committed }`.
 @deriver(
     derive_actor_view,
     outputs: ["const {T}_handler", "fn {T}.call", "fn {T}.until_done", "fn {T}.start", "fn {T}.send", "fn {T}.send_later", "fn {T}.call_as", "fn {T}.start_as", "fn {T}.message", "fn {T}.message_later", "layer {T}.Serves"],
-    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Actor, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
+    uses: [Stop, Handler, Handlers, Future, Nothing, Journal, Reads, Writes, Promises, Committed, Commits, handler_named, is_called_as, taken, returned, nothing_of, Handler.of, Handler.call, Handler.until_done, Handler.start, Handler.send, Pending, Write, Handler.call_as, Handler.start_as, Handler.message],
 )
 pub trait ActorView {}
 
@@ -234,7 +234,8 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, actions)]
     for one in it.needs { if std.meta.def_info(s, one).path != "durable.Http" { needs.push(std.meta.named_ty(mut b, one)) } }
     let to_do_as = std.meta.declared_use(s, "durable.Action.run_as")?
-    let actor: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Actor")?)
+    let committed: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Committed")?)
+    let commits: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Commits")?)
     let named_params: Vec<std.meta.ParamSig> = [read("called", std.meta.push_ty(mut b, .Str))]
     for one in params { named_params.push(one.clone()) }
     let said: std.meta.Expr = if it.takes { std.meta.param(mut b, 1) } else { quote { $nothing {} } }
@@ -242,14 +243,34 @@ priv fn act_plan(s: std.meta.Schema, is_forever: bool) -> std.meta.DerivePlan fa
     let to_start_as = std.meta.declared_use(s, "durable.Action.start_as")?
     let pending_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Pending")?, args: [output] })
     std.meta.items(b, [
-        std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [actor], overflow: .Default, body: quote { $to_start_as::<$input, $output>($action, $first, $said)? } },
-        std.meta.Item.Fn { name: "$name.run_as", params: named_params, return_type: it.returns, needs: [actor], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } },
+        std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [commits], overflow: .Default, body: quote { $to_start_as::<$input, $output>($action, $first, $said)? } },
+        std.meta.Item.Fn { name: "$name.run_as", params: named_params, return_type: it.returns, needs: [committed, commits], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } },
         std.meta.Item.Const { name: "${name}_action", ty: action_ty, value: action },
         std.meta.Item.Fn { name: "$name.run", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { ran } else { quote { $nothing_of($ran) } } },
         std.meta.Item.Fn { name: "$name.start", params, return_type: future_ty, needs: [journal], overflow: .Default, body: quote { $start::<$input, $output>($action, $value)? } },
         std.meta.Item.Layer { name: "$name.Acts", params: [], needs, ops: [std.meta.ImplFn { name: "perform", overflow: .Default, body }], target: .Some(actions) },
     ])
 }
+
+/// What a handler may need, by its place in `KINDS`. A deriver sees the name of a bundle and not what is in it, so it takes none but these.
+priv const MAY: [Vec<str>; 6] = [
+    ["durable.Journal"],
+    ["durable.Journal", "durable.Reads", "durable.Writes", "durable.View", "durable.Object"],
+    ["durable.Journal", "durable.Reads", "durable.Promises", "durable.View"],
+    ["durable.Journal", "durable.Reads", "durable.Writes", "durable.Promises", "durable.View", "durable.Object", "durable.Flow"],
+    ["durable.Committed", "durable.Commits", "durable.Actor"],
+    ["durable.Committed"],
+]
+
+/// What it is told to need, if it needs something else.
+priv const MOST: [str; 6] = [
+    "a `Service` keeps nothing, and `needs { durable.Journal }`",
+    "an `Exclusive` one `needs { durable.Object }`, or less of it",
+    "a `Shared` one only reads what is kept, and `needs { durable.View }`, or `{ durable.View, durable.Promises }` in a workflow",
+    "a `Workflow` `needs { durable.Flow }`, or less of it",
+    "an `ActorHandler` has no journal, and `needs { durable.Actor }`",
+    "an `ActorView` only reads what was committed, and `needs { durable.Committed }`",
+]
 
 /// The place of `.Workflow` in `KINDS`.
 priv const ONCE: u64 = 3
@@ -261,10 +282,12 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let b = std.meta.builder(s)
     let it: Meant = meant(s, mut b, "durable.Stop", false)?
     if it.owner.is_empty() { fail refuse("", "its name has the service: `fn Shop.${it.name}(..)`") }
-    let journal_def = std.meta.declared_use(s, "durable.Journal")?
-    let actor_def = std.meta.declared_use(s, "durable.Actor")?
-    let memory: std.meta.Def = if kind >= NO_JOURNAL { actor_def } else { journal_def }
-    for one in it.needs { if one.id != memory.id { fail refuse("", "a handler decides, and `needs { ${if kind >= NO_JOURNAL { "durable.Actor" } else { "durable.Journal" }} }` alone: what touches ${std.meta.def_info(s, one).path} is an action") } }
+    for one in it.needs {
+        let path: str = std.meta.def_info(s, one).path
+        if MAY[kind].contains(path) { continue }
+        if MAY.any({ of_kind => of_kind.contains(path) }) { fail refuse("", "`$path` isn't for this kind of handler: ${MOST[kind]}") }
+        fail refuse("", "a handler decides, and what touches $path is an action: ${MOST[kind]}")
+    }
     let (name, owner): (str, str) = (it.name.clone(), it.owner.clone())
     let (input, output): (std.meta.Ty, std.meta.Ty) = (it.input, it.output)
     let nothing = std.meta.declared_use(s, "durable.Nothing")?
@@ -278,7 +301,7 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let to_start = std.meta.declared_use(s, "durable.Handler.start")?
     let to_send = std.meta.declared_use(s, "durable.Handler.send")?
     let handlers = std.meta.declared_use(s, "durable.Handlers")?
-    let journal: std.meta.Ty = std.meta.named_ty(mut b, journal_def)
+    let journal: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Journal")?)
     let nothing_of = std.meta.declared_use(s, "durable.nothing_of")?
     let handler_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Handler")?, args: [input, output] })
     let future_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Future")?, args: [output] })
@@ -310,7 +333,9 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let next: std.meta.Expr = std.meta.push_expr(mut b, .Call { callee: handlers, type_args: [], has_member: true, member: "serve", args: [std.meta.inout_arg(call)] })
     let body: std.meta.Expr = std.meta.block_stmts(mut b, [quote { if $called(mut $call, $owner, $name, $kind) { $tell } }, quote { $next? }])
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, handlers)]
-    for one in it.needs { if std.meta.def_info(s, one).path != "durable.Http" { needs.push(std.meta.named_ty(mut b, one)) } }
+    // A bundle can't be named here, only what is in it.
+    let effects: Vec<str> = if kind >= NO_JOURNAL { ["Committed", "Commits"] } else { ["Journal", "Reads", "Writes", "Promises"] }
+    for one in effects { needs.push(std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.$one")?)) }
     let made_of_it: Vec<std.meta.Item> = [
         std.meta.Item.Const { name: "${name}_handler", ty: handler_ty, value: handler },
         std.meta.Item.Fn { name: "$name.call", params: params.clone(), return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { answer } else { quote { $nothing_of($answer) } } },
@@ -326,15 +351,16 @@ priv fn handler_plan(s: std.meta.Schema, kind: u64) -> std.meta.DerivePlan fails
     let said: std.meta.Expr = if it.takes { std.meta.param(mut b, next_param) } else { quote { $nothing {} } }
     let to_do_as = std.meta.declared_use(s, "durable.Handler.call_as")?
     let to_message = std.meta.declared_use(s, "durable.Handler.message")?
-    let actor: std.meta.Ty = std.meta.named_ty(mut b, actor_def)
+    let committed: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Committed")?)
+    let commits: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Commits")?)
     let write_ty: std.meta.Ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "durable.Write")?)
     let named_params: Vec<std.meta.ParamSig> = [read("called", str_ty)]
     for one in insisted { named_params.push(one.clone()) }
     let named_answer: std.meta.Expr = quote { $to_do_as::<$input, $output>($there, $call_id, $said)? }
     let to_start_as = std.meta.declared_use(s, "durable.Handler.start_as")?
     let pending_ty: std.meta.Ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "durable.Pending")?, args: [output] })
-    made_of_it.push(std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [actor], overflow: .Default, body: quote { $to_start_as::<$input, $output>($there, $call_id, $said)? } })
-    made_of_it.push(std.meta.Item.Fn { name: "$name.call_as", params: named_params, return_type: it.returns, needs: [actor], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } })
+    made_of_it.push(std.meta.Item.Fn { name: "$name.start_as", params: named_params.clone(), return_type: pending_ty, needs: [commits], overflow: .Default, body: quote { $to_start_as::<$input, $output>($there, $call_id, $said)? } })
+    made_of_it.push(std.meta.Item.Fn { name: "$name.call_as", params: named_params, return_type: it.returns, needs: [committed, commits], overflow: .Default, body: if it.gives { named_answer } else { quote { $nothing_of($named_answer) } } })
     made_of_it.push(std.meta.Item.Fn { name: "$name.message", params: insisted.clone(), return_type: write_ty, needs: [], overflow: .Default, body: quote { $to_message::<$input, $output>($target, $value, $zero) } })
     made_of_it.push(std.meta.Item.Fn { name: "$name.message_later", params: later_again, return_type: write_ty, needs: [], overflow: .Default, body: quote { $to_message::<$input, $output>($target, $value, $ms) } })
     if kind != ONCE { made_of_it.push(std.meta.Item.Fn { name: "$name.until_done", params: insisted, return_type: it.returns, needs: [journal], overflow: .Default, body: if it.gives { done_answer } else { quote { $nothing_of($done_answer) } } }) }

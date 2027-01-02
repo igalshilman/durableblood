@@ -21,7 +21,7 @@ pub const RETURNED: durable.Awakeable<durable.Nothing> = durable.Awakeable { nam
 
 /// Takes a bike if there is one, and returns whether there was.
 @derive(durable.Exclusive)
-pub fn Bikes.take() -> bool needs { durable.Journal } fails { durable.Stop } {
+pub fn Bikes.take() -> bool needs { durable.Object } fails { durable.Stop } {
     let free: u64 = FREE.get()? ?? 0
     if free == 0 { return false }
     FREE.set(free - 1)?
@@ -29,7 +29,7 @@ pub fn Bikes.take() -> bool needs { durable.Journal } fails { durable.Stop } {
 }
 
 @derive(durable.Exclusive)
-pub fn Bikes.give_back() needs { durable.Journal } fails { durable.Stop } { FREE.set((FREE.get()? ?? 0).saturating_add(1))? }
+pub fn Bikes.give_back() needs { durable.Object } fails { durable.Stop } { FREE.set((FREE.get()? ?? 0).saturating_add(1))? }
 
 /// Opens the lock. The bike uses the id `returned` to report that it's back.
 @derive(durable.Act)

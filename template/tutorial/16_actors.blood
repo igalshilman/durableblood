@@ -14,7 +14,7 @@
 /// - Put a message in the commit, with `X.message(..)`. It is sent if the commit happens, and not otherwise.
 ///
 /// An actor `needs { durable.Actor }` where other handlers need the journal. The compiler doesn't let you mix the two in one handler. Actors
-/// and other handlers can call each other.
+/// and other handlers can call each other. An `ActorView` only reads what was committed, so it `needs { durable.Committed }`.
 ///
 /// In a test, an actor **crashes** wherever it waits, and right after an action worked. You don't have to ask for that.
 ///
@@ -69,7 +69,7 @@ pub fn Jar.empty() -> u64 needs { durable.Actor } fails { durable.Stop } {
 
 /// Returns the ids of the coins. An `ActorView` only reads, and can run while another handler of the jar is busy.
 @derive(durable.ActorView)
-pub fn Jar.coins() -> Vec<str> needs { durable.Actor } fails { durable.Stop } { COINS.ids()? }
+pub fn Jar.coins() -> Vec<str> needs { durable.Committed } fails { durable.Stop } { COINS.ids()? }
 
 @derive(durable.ActForever)
 pub fn take_to_bank(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents cents go to the bank") }

@@ -27,7 +27,7 @@ priv fn sell(how: str) -> Nothing needs { Journal } fails { Stop } {
     Nothing {}
 }
 
-priv layer Desk.Handlers: Handlers needs { Journal } {
+priv layer Desk.Handlers: Handlers needs { Object } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(SELL) { how => sell(how)? }?
         call.on(PACK) { n => PACKED.set((PACKED.get()? ?? 0) + n)?; n }?

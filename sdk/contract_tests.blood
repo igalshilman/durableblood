@@ -35,11 +35,25 @@ priv fn Post.send(load: Load) -> u64 needs { Journal } fails { Stop } {
 priv const GRAMS: State<u64> = State { service: "Depot", name: "grams" }
 
 @derive(Exclusive)
-priv fn Depot.keep(more: u64) -> u64 needs { Journal } fails { Stop } { let all: u64 = (GRAMS.get()? ?? 0) + more; GRAMS.set(all)?; all }
+priv fn Depot.keep(more: u64) -> u64 needs { Object } fails { Stop } { let all: u64 = (GRAMS.get()? ?? 0) + more; GRAMS.set(all)?; all }
 @derive(Exclusive)
-priv fn Depot.clear() needs { Journal } fails { Stop } { GRAMS.clear()? }
+priv fn Depot.clear() needs { Object } fails { Stop } { GRAMS.clear()? }
 @derive(Shared)
-priv fn Depot.kept() -> u64 needs { Journal } fails { Stop } { GRAMS.get()? ?? 0 }
+priv fn Depot.kept() -> u64 needs { View } fails { Stop } { GRAMS.get()? ?? 0 }
+
+/// It only reads, so a test of it needs no journal: see `Scales.Say`.
+priv fn is_crowded() -> bool needs { Reads } fails { Stop } { (GRAMS.get()? ?? 0) >= 1_000 }
+
+priv layer Scales.Say(json: str): Reads {
+    fn kept(_service: str, _name: str) -> Option<str> { .Some(json.clone()) }
+    fn cant_read(why: str) -> Stop { .Failed(Failure { message: why.clone() }) }
+}
+
+test "what only reads is tested with what it reads" {
+    for (json, is_it) in [("999", false), ("1000", true)] { provide { Scales.Say(json) } { assert is_crowded()? == is_it } }
+    let why = provide { Scales.Say("heavy") } { try is_crowded() }
+    assert why is .Err(.Failed(_))
+}
 
 priv bundle Post.Handlers = { Nobody.Serves, Post.send.Serves, Depot.keep.Serves, Depot.clear.Serves, Depot.kept.Serves }
 priv bundle Yard.Acts = { Nobody.Acts, Yard.weigh.Acts, Yard.ring.Acts }
@@ -118,5 +132,15 @@ test "handlers call actions and each other through the functions" {
                 && end.called(Depot.keep_handler.of("ann")) == [5, 1, 2] && end.called(Depot.clear_handler.of("ann")).len() == 1
         }
         stories.expect_always("later is later") { end => end.time() >= 500 }
+    }
+}
+
+/// As an older version of the service kept them.
+priv const GRAMS_IN_WORDS: State<str> = State { service: "Depot", name: "grams" }
+
+test "state that no longer decodes waits for a version that can read it" {
+    provide { Anything, Post.Handlers } {
+        let stories = explore(Depot.kept_handler.of("here"), Nothing {}, Start { state: [GRAMS_IN_WORDS.of("here").holding("heavy")] })
+        assert (stories.counterexample({ _ => true }) ?? "").contains("WRONG: not the type it was declared with: \"heavy\"")
     }
 }

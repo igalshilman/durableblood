@@ -122,24 +122,67 @@ pub shareable service News { fn more(mut a: Attempt) -> bool; }
 pub layer News.Never: News { fn more(mut _a: Attempt) -> bool { false } }
 
 /// Each thread has an attempt of its own.
-pub layer Journal.Replayed: Journal, Actor, Replay needs { News } {
+pub layer Journal.Replayed: Journal, Reads, Writes, Promises, Committed, Commits, Replay needs { News } {
     let all: std.sync.Shared<Mutex<Vec<Place>>> = std.sync.Shared.new_mutex<Vec<Place>>([])
     fn enter(move attempt: Attempt) { put_back(all, attempt) }
     fn leave() -> Attempt { lift(all) }
-    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })? }
+
+    fn issue(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued fails { Stop } { issued(all, command, examples, variants)? }
     fn first(slots: Vec<Slot>) -> u64 fails { Stop } { first_of(all, slots)? }
+    fn take(slot: Slot) -> Option<str> fails { Stop } { result_in(all, slot)? }
+    fn misread(slot: Option<Slot>, why: str) -> Stop { here(all, { mut a => a.misread(slot, why) }) }
+    fn is_awakeable(id: str) -> bool { if here(all, { mut a => a.side is .Story }) { id.starts_with("awakeable ") } else { is_awakeable_id(id) } }
+    fn invocation() -> Invocation { here(all, { mut a => a.invocation.clone() }) }
+    fn random() -> u64 { here(all, { mut a => splitmix(mut a.random) }) }
+
+    fn kept(service: str, name: str) -> Option<str> fails { Stop } { outcome(all, asked(all, .Get { service: service.clone(), key: name.clone() })?)? }
+    fn cant_read(why: str) -> Stop { here(all, { mut a => a.misread(.None, why) }) }
+    fn keep(service: str, name: str, value: Option<str>, variants: () -> Vec<str>) fails { Stop } {
+        let command: Command = if value is .Some(json) { .Set { service: service.clone(), key: name.clone(), value: json.clone() } } else { .Clear { service: service.clone(), key: name.clone() } }
+        let _ = issued(all, command, nothing_to_say, variants)?
+    }
+
+    fn promised(service: str, name: str) -> Slot fails { Stop } { asked(all, .AwaitPromise { service: service.clone(), name: name.clone() })? }
+    fn peeked(service: str, name: str) -> Option<str> fails { Stop } { outcome(all, asked(all, .PeekPromise { service: service.clone(), name: name.clone() })?)? }
+    fn complete(service: str, name: str, result: Result<str, Failure>, variants: () -> Vec<str>) fails { Stop } {
+        let _ = outcome(all, issued(all, .CompletePromise { service: service.clone(), name: name.clone(), result: result.clone() }, nothing_to_say, variants)?.slot)?
+    }
+
+    fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop } { issued(all, command, examples, variants)?.slot }
+    fn ask(command: Command) -> Slot fails { Stop } { asked(all, command)? }
     fn soonest(slots: Vec<Slot>) -> u64 fails { Stop } { first_of(all, slots)? }
-    fn take(slot: Slot) -> Option<str> fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Option<str>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.take(slot) })? }
-    fn begin(command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Slot fails { Stop } { std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })?.slot }
-    fn finish(slot: Slot) -> Option<str> fails { Stop } { let a: Attempt = lift(all); let came = try a.finish(slot); put_back(all, a); came? }
-    fn misread(slot: Option<Slot>, why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(slot, why) }) }
-    fn cant_read(why: str) -> Stop { std.sync.Shared.with_mutex<Vec<Place>, Stop>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.misread(.None, why) }) }
-    fn is_view() -> bool { std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.kind == .View }) }
-    fn is_awakeable(id: str) -> bool { if std.sync.Shared.with_mutex<Vec<Place>, bool>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.side is .Story }) { id.starts_with("awakeable ") } else { is_awakeable_id(id) } }
-    fn invocation() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }
-    fn running() -> Invocation { std.sync.Shared.with_mutex<Vec<Place>, Invocation>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); all[at].attempt.invocation.clone() }) }
-    fn random() -> u64 { std.sync.Shared.with_mutex<Vec<Place>, u64>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); splitmix(mut all[at].attempt.random) }) }
+    fn finish(slot: Slot) -> Option<str> fails { Stop } { outcome(all, slot)? }
+    fn cant_use(why: str) -> Stop { here(all, { mut a => a.misread(.None, why) }) }
+    fn is_view() -> bool { here(all, { mut a => a.kind == .View }) }
+    fn running() -> Invocation { here(all, { mut a => a.invocation.clone() }) }
 }
+
+/// With the attempt of this thread, for what isn't done at each step.
+priv fn here<R>(all: std.sync.Shared<Mutex<Vec<Place>>>, act: (mut Attempt) -> R) -> R {
+    let a: Attempt = lift(all)
+    let said: R = act(mut a)
+    put_back(all, a)
+    said
+}
+
+priv fn issued(all: std.sync.Shared<Mutex<Vec<Place>>>, command: Command, examples: () -> Vec<str>, variants: () -> Vec<str>) -> Issued needs { News } fails { Stop } {
+    std.sync.Shared.with_mutex<Vec<Place>, Result<Issued, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.issue(command, examples, variants) })?
+}
+
+/// The same, for what has nothing of the handler in it.
+priv fn asked(all: std.sync.Shared<Mutex<Vec<Place>>>, command: Command) -> Slot needs { News } fails { Stop } { issued(all, command, nothing_to_say, nothing_to_say)?.slot }
+
+/// Waits for the result in the slot.
+priv fn outcome(all: std.sync.Shared<Mutex<Vec<Place>>>, slot: Slot) -> Option<str> needs { News } fails { Stop } {
+    let _ = first_of(all, [slot])?
+    result_in(all, slot)?
+}
+
+priv fn result_in(all: std.sync.Shared<Mutex<Vec<Place>>>, slot: Slot) -> Option<str> fails { Stop } {
+    std.sync.Shared.with_mutex<Vec<Place>, Result<Option<str>, Stop>>(all, { mut all: Vec<Place> => let at: u64 = mine(mut all); try all[at].attempt.take(slot) })?
+}
+
+fn nothing_to_say() -> Vec<str> { [] }
 
 /// Where a thread has its attempt. There are only a few threads that run handlers, and a place stays when nobody is there.
 priv struct Place { priv thread: u64, priv attempt: Attempt }
@@ -287,12 +330,6 @@ priv fn Attempt.take(mut a: Attempt, slot: Slot) -> Option<str> fails { Stop } {
 
 /// Whether somebody cancelled it, and it doesn't know yet.
 fn Attempt.is_to_be_cancelled(a: Attempt) -> bool { a.is_cancelled || a.settled[a.seen..].any({ came => came == CANCEL }) }
-
-/// For an actor.
-priv fn Attempt.finish(mut a: Attempt, slot: Slot) -> Option<str> needs { News } fails { Stop } {
-    let _ = a.first([slot])?
-    a.take(slot)?
-}
 
 fn Slot.index(slot: Slot) -> u64 { slot.raw.to_u64() }
 

@@ -25,7 +25,7 @@ priv fn Purse.grab(cents: u64) needs { Actor } fails { Stop } {
 }
 
 @derive(ActorView)
-priv fn Purse.payments() -> Vec<str> needs { Actor } fails { Stop } { SEEN.ids()? }
+priv fn Purse.payments() -> Vec<str> needs { Committed } fails { Stop } { SEEN.ids()? }
 
 @derive(Act)
 priv fn Shop.wrap(item: str, _once: str) -> u64 { item.len() }
@@ -118,7 +118,7 @@ priv fn Desk.start() -> bool needs { Actor } fails { Stop } {
 }
 
 @derive(Workflow)
-priv fn Tour.go() needs { Journal } fails { Stop } { durable.sleep(10)? }
+priv fn Tour.go() needs { Flow } fails { Stop } { durable.sleep(10)? }
 
 test "a workflow doesn't tell twice what came of it" {
     provide { Purses, Desk.start.Serves, Tour.go.Serves } {
@@ -221,8 +221,9 @@ test "and calls several others, which are all cancelled with it" {
 
 // --- What is refused
 
-@derive(ActorView)
-priv fn Purse.peek_and_take() needs { Actor } fails { Stop } { Actor.commit([BALANCE.clear()])? }
+/// Written by hand: a derived one doesn't compile.
+priv const PEEK_AND_TAKE: Handler<Nothing, Nothing> = Handler { service: "Purse", name: "peek_and_take", kind: .View }
+priv layer Purse.Peeks: Handlers needs { Actor } { fn serve(mut call: Serving) fails { Stop } { call.on(PEEK_AND_TAKE) { _ => Actor.commit([BALANCE.clear()])?; Nothing {} }? } }
 
 @derive(ActorHandler)
 priv fn Shop.twice() needs { Actor } fails { Stop } {
@@ -241,12 +242,10 @@ priv fn Shop.late() needs { Actor } fails { Stop } {
 priv fn Shop.reads() needs { Actor } fails { Stop } { let _ = BALANCE.get()? }
 
 @derive(Shared)
-priv fn Shop.mixed() needs { Journal } fails { Stop } { sleep(1)? }
+priv fn Shop.mixed() needs { View } fails { Stop } { sleep(1)? }
 
 test "what an actor can't do is a mistake, and says so" {
-    provide { Purses, Purse.peek_and_take.Serves, Shop.twice.Serves, Shop.late.Serves, Shop.reads.Serves } {
-        let view: str = explore(Purse.peek_and_take_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? ""
-        assert view.contains("a view only reads")
+    provide { Purses, Shop.twice.Serves, Shop.late.Serves, Shop.reads.Serves } {
         let twice: str = explore(Shop.twice_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
         assert twice.contains("did that as `wrap` before")
         let late: str = explore(Shop.late_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
@@ -254,6 +253,8 @@ test "what an actor can't do is a mistake, and says so" {
         let reads: str = explore(Shop.reads_handler.of("k"), Nothing {}).counterexample({ _ => true }) ?? ""
         assert reads.contains("Purse")
     }
+    let view: str = provide { Journal.Model, Nobody.Acts, Purse.Peeks } { explore(PEEK_AND_TAKE.of("k"), Nothing {}).counterexample({ _ => true }) ?? "" }
+    assert view.contains("a view only reads")
     let mixed: str = provide { Purses, Shop.mixed.Serves } { explore(Shop.sell_handler.of("k"), "a").counterexample({ _ => true }) ?? "" }
     assert mixed.contains("Shop is an actor")
 }
@@ -368,5 +369,14 @@ test "a commit that Restate wouldn't take fails, and nothing of it is kept" {
             let stories = explore(Shelf.keep_handler.of("one"), bytes, Start { failures: 0, crashes: 0 })
             stories.expect_always("all or nothing") { end => end.outcome == .Returned(is_kept) && end.state(BOOK.at("one").of("one")) is .Some(_) == is_kept }
         }
+    }
+}
+
+priv const BALANCE_IN_WORDS: Cell<str> = Cell { actor: "Purse", name: "balance" }
+
+test "a cell that no longer decodes waits for a version that can read it" {
+    provide { Purses } {
+        let stories = explore(Purse.grab_handler.of("ann"), 1, Start { state: [BALANCE_IN_WORDS.of("ann").holding("much")] })
+        assert (stories.counterexample({ _ => true }) ?? "").contains("WRONG: not the type it was declared with: \"much\"")
     }
 }

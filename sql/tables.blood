@@ -37,12 +37,12 @@ pub fn value<T: std.Json>(x: T) -> Value { Value { json: std.json.encode(x) } }
 pub fn run(text: str, move values: Vec<Value> = []) -> Statement { Statement { text: text.clone(), values } }
 
 /// The database as it was committed last. What is new in the schema is in it, and is kept with the next commit.
-pub fn Tables.open(tables: Tables) -> Db needs { durable.Actor } fails { durable.Stop } {
+pub fn Tables.open(tables: Tables) -> Db needs { durable.Committed } fails { durable.Stop } {
     let now_ms: u64 = durable.Actor.now()?
     Db { tables: tables.clone(), file: tables.file(now_ms)?, now_ms, limits: Limits {} }
 }
 
-priv fn Tables.file(tables: Tables, now_ms: u64) -> File needs { durable.Actor } fails { durable.Stop } {
+priv fn Tables.file(tables: Tables, now_ms: u64) -> File needs { durable.Committed } fails { durable.Stop } {
     let head: Head = head_of(tables).get()? ?? Head {}
     provide { Source.Restate(tables) } {
         let file: File = opened_with_few(head)?
@@ -57,7 +57,7 @@ priv fn opened_with_few(head: Head) -> File needs { Source } fails { durable.Sto
     file
 }
 
-layer Source.Restate(tables: Tables): Source needs { durable.Actor } {
+layer Source.Restate(tables: Tables): Source needs { durable.Committed } {
     fn read(names: Vec<str>) -> Vec<str> fails { durable.Stop } {
         let asked: Vec<durable.Pending<Option<str>>> = []
         for name in names { asked.push(part_of(tables, name).start()?) }
@@ -68,19 +68,19 @@ layer Source.Restate(tables: Tables): Source needs { durable.Actor } {
 }
 
 /// What was opened isn't kept any more.
-priv fn Tables.are_gone(tables: Tables) -> durable.Stop needs { durable.Actor } {
+priv fn Tables.are_gone(tables: Tables) -> durable.Stop needs { durable.Committed } {
     let why: str = "the tables `${tables.name}` changed much while they were read"
     // Restate has a view run again, and then it finds other tables. A handler that wrote them itself does that again each time.
-    if durable.Actor.is_view() { durable.Actor.cant_read(why) } else { failed("$why: the handler opened them twice, so open them again once the other one wrote") }
+    if durable.Committed.is_view() { durable.Committed.cant_use(why) } else { failed("$why: the handler opened them twice, so open them again once the other one wrote") }
 }
 
 /// The rows, each as a `T`: a struct that derives `std.Json` and has a field for each column of the result.
-pub fn Db.query<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> Vec<T> needs { durable.Actor } fails { durable.Stop } {
+pub fn Db.query<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> Vec<T> needs { durable.Committed } fails { durable.Stop } {
     provide { Source.Restate(db.tables) } { read<T>(mut db.file, db.now_ms, text, values)? }
 }
 
 /// The first row, if there is one. All of them are read for it, so if there may be many say `LIMIT 1`.
-pub fn Db.first<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> Option<T> needs { durable.Actor } fails { durable.Stop } {
+pub fn Db.first<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> Option<T> needs { durable.Committed } fails { durable.Stop } {
     for row in move db.query<T>(text, values)? { return .Some(row) }
     .None
 }

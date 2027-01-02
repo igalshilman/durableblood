@@ -27,7 +27,7 @@ pub fn tell_guest(guest: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio
 
 /// Returns whether the guest gets the table.
 @derive(durable.Exclusive)
-pub fn Table.hold(guest: str) -> bool needs { durable.Journal } fails { durable.Stop } {
+pub fn Table.hold(guest: str) -> bool needs { durable.Object } fails { durable.Stop } {
     let now: u64 = durable.now()?
     if HELD.get()? is .Some(held) && held.until > now { return false }
     let hold = Hold { guest: guest.clone(), until: now + FIFTEEN_MINUTES }
@@ -37,11 +37,11 @@ pub fn Table.hold(guest: str) -> bool needs { durable.Journal } fails { durable.
 }
 
 @derive(durable.Exclusive)
-pub fn Table.leave() needs { durable.Journal } fails { durable.Stop } { HELD.clear()? }
+pub fn Table.leave() needs { durable.Object } fails { durable.Stop } { HELD.clear()? }
 
 /// Runs 15 minutes after each `hold`, with the `Hold` it is about.
 @derive(durable.Exclusive)
-pub fn Table.is_over(hold: Hold) needs { durable.Journal } fails { durable.Stop } {
+pub fn Table.is_over(hold: Hold) needs { durable.Object } fails { durable.Stop } {
     // That guest may have left, and another one may have the table now. Then there is nothing to do.
     if HELD.get()? != .Some(hold.clone()) { return }
     HELD.clear()?
