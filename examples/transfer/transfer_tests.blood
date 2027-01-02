@@ -9,8 +9,8 @@ priv layer Fraud: durable.Actions {
 
 priv bundle Test = { durable.Anything, Transfer.Handlers }
 
-priv const ANN: durable.Kept<u64> = MONEY.of("ann")
-priv const BOB: durable.Kept<u64> = MONEY.of("bob")
+priv const ANN: durable.State<u64> = Account.of("ann").money
+priv const BOB: durable.State<u64> = Account.of("bob").money
 
 priv fn order(from: str, to: str, cents: u64) -> Order { Order { from: from.clone(), to: to.clone(), cents } }
 
@@ -68,7 +68,7 @@ test "two at once, in both directions" {
 test "an account that isn't there" {
     provide { Test } {
         let to_nobody = durable.explore(Transfer.run_handler, order("ann", "nobody", 30), rich())
-        to_nobody.expect_always("Ann has her money, and nobody has none") { end => end.state(ANN) == .Some(100) && end.state(MONEY.of("nobody")).is_none() }
+        to_nobody.expect_always("Ann has her money, and nobody has none") { end => end.state(ANN) == .Some(100) && end.state(Account.of("nobody").money).is_none() }
         to_nobody.expect_sometimes("for that reason") { end => end.outcome is .Failed(why) && why.code == 404 }
         let from_nobody = durable.explore(Transfer.run_handler, order("nobody", "bob", 30), rich())
         from_nobody.expect_always("Bob gets nothing") { end => end.state(BOB) == .Some(100) }

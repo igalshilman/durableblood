@@ -485,7 +485,7 @@ priv const CODE_PT: f32 = 14.0
 priv const CODE_TOP: f32 = 144.0
 priv const CODE_STEP: f32 = 22.0
 priv const TYPED: u64 = 1_500
-priv const OPENING: [str; 4] = ["@derive(durable.Service)", "pub fn Invoice.pay(order: Order) -> str", "    needs { durable.Journal }", "    fails { durable.Stop } {"]
+priv const OPENING: [str; 4] = ["@derive(durable.Handler)", "pub fn Invoice.pay(order: Order) -> str", "    needs { durable.Journal }", "    fails { durable.Stop } {"]
 priv const BEFORE: str = "    charge.run(order)?"
 priv const AFTER: [str; 7] = ["    charge.run(order) catch {", "        durable.Stop.Failed(why) => {", "            refund.run(order.id)?", "            fail .Failed(why.clone())", "        },", "        _ => ?,", "    }"]
 

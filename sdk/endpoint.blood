@@ -11,7 +11,7 @@ fn answer_to(request: Door) -> Option<Response> needs { Handlers } {
     if parts == ["health"] { return .Some(Response {}) }
     if parts == ["discover"] {
         let all: Vec<Served> = served()
-        return .Some(Response { content_type: "application/vnd.restate.endpointmanifest.${if has_actors(all) { "v6" } else { "v1" }}+json", body: std.bytes.of_str(manifest(all)) })
+        return .Some(Response { content_type: "application/vnd.restate.endpointmanifest.${if has_actors(all) { "v6" } else if all.any({ one => one.is_private }) { "v3" } else { "v1" }}+json", body: std.bytes.of_str(manifest(all)) })
     }
     if parts.len() == 3 && parts[0] == "invoke" && served().any({ one => one.service == parts[1] && one.name == parts[2] }) { return .None }
     .Some(Response { status: 404, body: std.bytes.of_str("nothing is served at ${request.path}") })
@@ -46,7 +46,8 @@ priv fn manifest(handlers: Vec<Served>) -> str {
             let kind: str = match one.kind { .Service => "", .Exclusive => ",\"ty\":\"EXCLUSIVE\"", .Shared => ",\"ty\":\"SHARED\"", .Workflow => ",\"ty\":\"WORKFLOW\"", .Actor => ",\"ty\":\"EXCLUSIVE\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",$LAZY", .View => ",\"ty\":\"SHARED\",\"protocolFamily\":\"EXPLICIT_RECOVERY\",$LAZY" }
             if one.kind != .Service { is_object = true }
             if one.kind == .Workflow { is_workflow = true }
-            of_it.push("{\"name\":${std.json.encode(one.name)}$kind,\"input\":{\"required\":false,\"contentType\":\"application/json\"},\"output\":{\"contentType\":\"application/json\",\"setContentTypeIfEmpty\":false}}")
+            let private: str = if one.is_private { ",\"ingressPrivate\":true" } else { "" }
+            of_it.push("{\"name\":${std.json.encode(one.name)}$kind$private,\"input\":{\"required\":false,\"contentType\":\"application/json\"},\"output\":{\"contentType\":\"application/json\",\"setContentTypeIfEmpty\":false}}")
         }
         let ty: str = if is_workflow { "WORKFLOW" } else if is_object { "VIRTUAL_OBJECT" } else { "SERVICE" }
         services.push("{\"name\":${std.json.encode(name)},\"ty\":\"$ty\",\"handlers\":[${std.text.join(of_it, ",")}]}")

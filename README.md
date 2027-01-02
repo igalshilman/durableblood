@@ -39,7 +39,7 @@ the second try may fail. Your code has to get that right, and it is hard to test
 - **The compiler catches the rest.** A handler that reads the clock or opens a socket doesn't compile, because it would do something else when Restate runs
   it again. Neither does a handler that should only read and writes state, or a failure you forgot to handle.
 - **Services, [objects](template/tutorial/06_state.blood), [workflows](template/tutorial/15_workflow.blood) and
-  [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`. An actor can keep its data in
+  [actors](template/tutorial/16_actors.blood)**, all from plain functions with one `@derive`. What an object keeps is a struct. An actor can keep its data in
   [SQL tables](examples/warehouse/warehouse.blood), [read page by page](docs/sql.md), and the tests explore those too.
 - **Made for coding agents.** There is one guide to read and one command, `make try`, that says what is wrong.
 
@@ -90,7 +90,7 @@ Dep { name: "durable", source: .Git { url: "https://github.com/igalshilman/durab
 @derive(durable.Act)
 pub fn charge(order: Order, once: str) -> durable.Request<str> { durable.post("https://bank/charges", order, once) }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     charge.run(order) catch {
         durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },

@@ -32,15 +32,15 @@ priv enum Op {
 priv const TRY: Action<u64, u64> = Action { name: "try" }
 priv const TRY_TWICE: Action<u64, u64> = Action { name: "try twice", retry: .AtMost(2) }
 priv const INSIST: Action<u64, u64> = Action { name: "insist", retry: .Forever }
-priv const OTHER: Handler<u64, u64> = Handler { service: "Other", name: "other", kind: .Exclusive }
-priv const ANY: Handler<Vec<Op>, Vec<str>> = Handler { service: "Any", name: "any", kind: .Workflow }
+priv const OTHER: Handle<u64, u64> = Handle { service: "Other", name: "other", kind: .Exclusive }
+priv const ANY: Handle<Vec<Op>, Vec<str>> = Handle { service: "Any", name: "any", kind: .Workflow }
 priv const KEPT: State<u64> = State { service: "Any", name: "kept" }
 priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
 
 priv enum Started { Result(Future<u64>), Timer(Slot) }
 
 /// Does all of it, and gives back what it saw.
-priv fn any(ops: Vec<Op>) -> Vec<str> needs { Flow } fails { Stop } {
+priv fn any(ops: Vec<Op>) -> Vec<str> needs { Workflow } fails { Stop } {
     let seen: Vec<str> = []
     let started: Vec<Started> = []
     let had: Vec<Slot> = []
@@ -113,7 +113,7 @@ priv fn waited_for(one: Started) -> str needs { Journal } fails { Stop } {
     }
 }
 
-priv layer Any.Handlers: Handlers needs { Flow } { fn serve(mut call: Serving) fails { Stop } { call.on(ANY) { ops => any(ops)? }? } }
+priv layer Any.Handlers: Handlers needs { Workflow } { fn serve(mut call: Serving) fails { Stop } { call.on(ANY) { ops => any(ops)? }? } }
 
 /// What was performed and not refused.
 priv shareable service Noted { fn note(what: Performed); fn all() -> Vec<Performed>; }

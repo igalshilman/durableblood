@@ -31,18 +31,18 @@ pub shareable service Committed {
     fn is_view() -> bool;
 }
 
-/// A value that an actor keeps for each key, or many of them: see `at`.
-pub struct Cell<T> { pub actor: str, pub name: str }
+/// A value that an actor keeps for each key, or many of them: see `at`. It is a field of its `Object`.
+pub struct Cell<T> { actor: str, name: str, key: str = "" }
 
 /// Something for `durable.Actor.commit`. It doesn't compile to forget it.
 pub linear struct Write { priv commands: Vec<Command> }
 
 /// One of many values of that name: `PAID.at(order.id)`.
-pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}/${without_slash(id)}" } }
+pub fn Cell.at<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), key: cell.key.clone(), name: "${cell.name}/${without_slash(id)}" } }
 
 /// One of the parts of a value that is kept in many, for those who write a library. `check` leaves out all or none, and doesn't ask about what is
 /// in them. A trace tells only of the part "".
-pub fn Cell.part<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: "${cell.name}$PART$id" } }
+pub fn Cell.part<T>(cell: Cell<T>, id: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), key: cell.key.clone(), name: "${cell.name}$PART$id" } }
 /// A part that is written once, and never again. So what this process read or wrote of it, it doesn't ask Restate for. Have a name of
 /// `Actor.unique` in the id, or a test refuses it: a part that was cleared this process still knows, so its name must never come again.
 pub fn Cell.fixed<T>(cell: Cell<T>, id: str) -> Cell<T> { cell.part("$FIXED$id") }
@@ -59,23 +59,25 @@ priv fn without_slash(id: str) -> str { if id == "" { NO_ID } else { std.text.re
 fn with_slash(name: str) -> str { if name == NO_ID { "" } else { std.text.replace(std.text.replace(name, "%2F", "/"), "%25", "%") } }
 priv const NO_ID: str = "%"
 
+priv fn Cell.owner<T>(cell: Cell<T>) -> str { owner_of(cell.actor, cell.key) }
+
 pub fn Cell.get<T: std.Json>(cell: Cell<T>) -> Option<T> needs { Committed } fails { Stop } {
-    if found(.Get { service: cell.actor.clone(), key: cell.name.clone() })? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
+    if found(.Get { service: cell.owner(), key: cell.name.clone() })? is .Some(text) { .Some(kept_as<T>(text)?) } else { .None }
 }
 
 /// Asks for the value, and waits only when the handler does: for those who read many.
 pub fn Cell.start<T: std.Json>(cell: Cell<T>) -> Pending<Option<T>> needs { Committed } fails { Stop } {
-    Pending<Option<T>> { slot: Committed.ask(.Get { service: cell.actor.clone(), key: cell.name.clone() })? }
+    Pending<Option<T>> { slot: Committed.ask(.Get { service: cell.owner(), key: cell.name.clone() })? }
 }
 
 /// The ids that have a value: `PAID.at(id)` for each. In the order of the alphabet. Restate gives the names of all that the actor keeps for it,
 /// so whoever keeps many thousands and needs a few has a cell with their ids.
 pub fn Cell.ids<T>(cell: Cell<T>) -> Vec<str> needs { Committed } fails { Stop } {
-    kept_as<Vec<str>>(found(.Keys { service: cell.actor.clone(), prefix: "${cell.name}/" })? ?? "[]")?
+    kept_as<Vec<str>>(found(.Keys { service: cell.owner(), prefix: "${cell.name}/" })? ?? "[]")?
 }
 
-pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { commands: [.Set { service: cell.actor.clone(), key: cell.name.clone(), value: std.json.encode(value) }] } }
-pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { commands: [.Clear { service: cell.actor.clone(), key: cell.name.clone() }] } }
+pub fn Cell.set<T: std.Json>(cell: Cell<T>, value: T) -> Write { Write { commands: [.Set { service: cell.owner(), key: cell.name.clone(), value: std.json.encode(value) }] } }
+pub fn Cell.clear<T>(cell: Cell<T>) -> Write { Write { commands: [.Clear { service: cell.owner(), key: cell.name.clone() }] } }
 
 /// Many as one: for those who write a library.
 pub fn Write.all(move writes: Vec<Write>) -> Write {
@@ -123,17 +125,17 @@ pub fn Actor.is_cancelled() -> bool needs { Committed } fails { Stop } { kept_as
 /// Calls the handler, and waits for its result. `called` is any name for the call that is unique in this invocation. When this one runs
 /// again and calls it by the same name, it gets the result of the same call, as long as Restate remembers that: for a day, unless the handler
 /// that is called is set to another `idempotency_retention`.
-pub fn Handler.call_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Out needs { Actor } fails { Stop } {
+pub fn Handle.call_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, called: str, input: In) -> Out needs { Actor } fails { Stop } {
     handler.start_as(called, input)?.wait()?
 }
 
 /// Calls it, and waits only when the handler does: see `Pending.wait`.
-pub fn Handler.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, called: str, input: In) -> Pending<Out> needs { Commits } fails { Stop } {
+pub fn Handle.start_as<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, called: str, input: In) -> Pending<Out> needs { Commits } fails { Stop } {
     Pending<Out> { slot: Commits.begin(.Call { target: target_of(handler), input: std.json.encode(input), once: called.clone() }, nothing_to_say, { => json_variations<In>() })? }
 }
 
 /// Has the handler called when it is committed, or so long after that.
-pub fn Handler.message<In: std.Json, Out>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) -> Write {
+pub fn Handle.message<In: std.Json, Out>(handler: Handle<In, Out>, input: In, delay_ms: u64 = 0) -> Write {
     Write { commands: [.Send { target: target_of(handler), input: std.json.encode(input), delay_ms }] }
 }
 

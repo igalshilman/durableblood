@@ -1,20 +1,20 @@
 /// The endpoint, but for what the conformance tests do with it.
 namespace durable;
 
-priv const ECHO: Handler<str, str> = Handler { service: "Echo", name: "say" }
-priv const NAMESAKE: Handler<str, str> = Handler { service: "Parrot", name: "say" }
-priv const DRAW: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "draw", kind: .Exclusive }
-priv const PEEK: Handler<Nothing, str> = Handler { service: "Dice", name: "peek", kind: .Shared }
-priv const FORGET: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "forget" }
-priv const BET: Handler<Nothing, Vec<u64>> = Handler { service: "Dice", name: "bet", kind: .Exclusive }
-priv const HURRY: Handler<Nothing, Nothing> = Handler { service: "Echo", name: "hurry" }
-priv const PAY: Handler<Nothing, str> = Handler { service: "Echo", name: "pay" }
-priv const BREW: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "brew", kind: .Workflow }
-priv const SMELL: Handler<Nothing, Nothing> = Handler { service: "Tea", name: "smell", kind: .Shared }
-priv const HEAR: Handler<Nothing, u64> = Handler { service: "Echo", name: "hear" }
+priv const ECHO: Handle<str, str> = Handle { service: "Echo", name: "say" }
+priv const NAMESAKE: Handle<str, str> = Handle { service: "Parrot", name: "say" }
+priv const DRAW: Handle<Nothing, Vec<u64>> = Handle { service: "Dice", name: "draw", kind: .Exclusive }
+priv const PEEK: Handle<Nothing, str> = Handle { service: "Dice", name: "peek", kind: .Shared }
+priv const FORGET: Handle<Nothing, Nothing> = Handle { service: "Echo", name: "forget" }
+priv const BET: Handle<Nothing, Vec<u64>> = Handle { service: "Dice", name: "bet", kind: .Exclusive }
+priv const HURRY: Handle<Nothing, Nothing> = Handle { service: "Echo", name: "hurry" }
+priv const PAY: Handle<Nothing, str> = Handle { service: "Echo", name: "pay" }
+priv const BREW: Handle<Nothing, Nothing> = Handle { service: "Tea", name: "brew", kind: .Workflow }
+priv const SMELL: Handle<Nothing, Nothing> = Handle { service: "Tea", name: "smell", kind: .Shared }
+priv const HEAR: Handle<Nothing, u64> = Handle { service: "Echo", name: "hear" }
 priv const PAYMENT: Action<Nothing, str> = Action { name: "payment" }
 
-priv const TENANT: Handler<Nothing, str> = Handler { service: "Echo", name: "tenant" }
+priv const TENANT: Handle<Nothing, str> = Handle { service: "Echo", name: "tenant" }
 
 priv layer Echo.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
@@ -34,8 +34,8 @@ priv layer Echo.Handlers: Handlers needs { Journal } {
     }
 }
 
-priv const NOTE: Handler<Nothing, str> = Handler { service: "Echo", name: "note" }
-priv const TELL: Handler<str, Nothing> = Handler { service: "Echo", name: "tell" }
+priv const NOTE: Handle<Nothing, str> = Handle { service: "Echo", name: "note" }
+priv const TELL: Handle<str, Nothing> = Handle { service: "Echo", name: "tell" }
 priv const HEARD: Awakeable<u64> = Awakeable { name: "heard" }
 
 priv layer Notes.Handlers: Handlers needs { Journal } {
@@ -145,8 +145,8 @@ test "a handler that does another thing when it is called again gets no result o
 /// Restate would try forever: it can't store the completion.
 /// Not of the actor that asks.
 priv const ELSEWHERE: State<str> = State { service: "Bank", name: "money" }
-priv const STEAL: Handler<Nothing, str> = Handler { service: "Thief", name: "steal", kind: .Exclusive }
-priv layer Thief.Handlers: Handlers needs { View } { fn serve(mut call: Serving) fails { Stop } { call.on(STEAL) { _ => ELSEWHERE.get()? ?? "none" }? } }
+priv const STEAL: Handle<Nothing, str> = Handle { service: "Thief", name: "steal", kind: .Exclusive }
+priv layer Thief.Handlers: Handlers needs { Shared } { fn serve(mut call: Serving) fails { Stop } { call.on(STEAL) { _ => ELSEWHERE.get()? ?? "none" }? } }
 
 test "nobody gets at the state of another service by mistake" {
     provide { std.sys.Clock.Test, Echo.Actions, OnRestate, Thief.Handlers } {
@@ -184,10 +184,10 @@ test "an action has a key of its own, and has to be waited for" {
     }
 }
 
-priv const MEET: Handler<str, Vec<str>> = Handler { service: "Pair", name: "meet", kind: .Exclusive }
+priv const MEET: Handle<str, Vec<str>> = Handle { service: "Pair", name: "meet", kind: .Exclusive }
 
 /// In the middle of the handler each waits for the other, so both have to be on their way at once.
-priv layer Pair.Handlers: Handlers needs { Object } {
+priv layer Pair.Handlers: Handlers needs { Exclusive } {
     let halfway: std.sync.Shared<std.sync.Barrier> = std.sync.Shared.new<std.sync.Barrier>(std.sync.Barrier.new(2))
     fn serve(mut call: Serving) fails { Stop } {
         call.on(MEET) { name =>

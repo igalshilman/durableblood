@@ -2,33 +2,37 @@
 namespace lock;
 
 pub const YOURS: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "yours" }
-/// The first has it.
-pub const LINE: durable.State<Vec<str>> = durable.State { service: "Lock", name: "line" }
+
+@derive(durable.Object)
+pub struct Lock {
+    /// The first has it.
+    line: durable.State<Vec<str>>,
+}
 
 /// The input is the id of the awakeable that says that it is yours: both name the holder.
-@derive(durable.Exclusive)
-pub fn Lock.acquire(who: str) needs { durable.Object } fails { durable.Stop } {
+@derive(durable.Handler)
+pub fn Lock.acquire(lock: Lock, who: str) needs { durable.Exclusive } fails { durable.Stop } {
     // In the line it would block who releases the lock.
     if !YOURS.is_id(who) { fail .Failed(durable.Failure { message: "not the id of an awakeable: $who", code: 400 }) }
-    let line: Vec<str> = LINE.get()? ?? []
+    let line: Vec<str> = lock.line.get()? ?? []
     line.push(who.clone())
     if line.len() == 1 { YOURS.resolve(who, durable.Nothing {})? }
-    LINE.set(line)?
+    lock.line.set(line)?
 }
 
 /// Also for who doesn't have it, and stops waiting for it.
-@derive(durable.Exclusive)
-pub fn Lock.release(who: str) needs { durable.Object } fails { durable.Stop } {
-    let line: Vec<str> = LINE.get()? ?? []
+@derive(durable.Handler)
+pub fn Lock.release(lock: Lock, who: str) needs { durable.Exclusive } fails { durable.Stop } {
+    let line: Vec<str> = lock.line.get()? ?? []
     let left: Vec<str> = line.filter { other => other != who }
-    if left.is_empty() { LINE.clear()?; return }
+    if left.is_empty() { lock.line.clear()?; return }
     if left[0] != line[0] { YOURS.resolve(left[0], durable.Nothing {})? }
-    LINE.set(left)?
+    lock.line.set(left)?
 }
 
 // --- A job that only one may do at a time
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Job.run(name: str) needs { durable.Journal } fails { durable.Stop } {
     let mine: durable.Ticket<durable.Nothing> = YOURS.create()?
     let ended = try work(name, mine)

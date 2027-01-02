@@ -19,7 +19,7 @@ pub enum Trouble {
 }
 
 @derive(Eq, Show)
-priv struct Served { priv service: str, priv name: str, priv kind: Kind }
+priv struct Served { priv service: str, priv name: str, priv kind: Kind, priv is_private: bool = false }
 
 /// A call of a handler.
 pub struct Serving {
@@ -30,8 +30,8 @@ pub struct Serving {
     priv served: Vec<Served> = [],
 }
 
-pub fn Serving.on<In: std.Json, Out: std.Json>(mut call: Serving, handler: Handler<In, Out>, serve: (In) -> Out fails E) fails E {
-    if !is_called(mut call, handler.service, handler.name, handler.kind) { return }
+pub fn Serving.on<In: std.Json, Out: std.Json>(mut call: Serving, handler: Handle<In, Out>, serve: (In) -> Out fails E) fails E {
+    if !is_called(mut call, Served { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind }) { return }
     let decoded = try std.json.decode<In>(if call.input.is_empty() { "null" } else { call.input })
     call.output = .Some(match move decoded {
         .Ok(input) => .Ok(std.json.encode(serve(input)?)),

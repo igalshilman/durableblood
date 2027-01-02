@@ -3,18 +3,18 @@
 /// What SQLite needs is read when it needs it, and what it writes is committed like any other cell: see `File`. So what holds for an actor holds for its tables, and a test explores both.
 namespace sql;
 
-/// The tables that an actor keeps for each key.
-pub struct Tables {
-    pub actor: str,
-    pub name: str,
-    /// The statements that make the tables, in order. To change the tables add one at the end. Those that ran on a key never run there
-    /// again, so leave them as they are.
-    pub schema: Vec<str>,
-}
+/// The tables that an actor keeps for each key: `stock: sql.Tables` in its `durable.Object`.
+///
+/// The schema has the statements that make them, in order. To change the tables add one at the end. Those that ran on a key never run there
+/// again, so leave them as they are.
+pub struct Tables { priv name: str, priv head: durable.Cell<Head>, priv pages: durable.Cell<str> }
+
+impl durable.Part for Tables { fn named(owner: str, name: str, key: str) -> Tables { Tables { name: name.clone(), head: durable.Cell<Head>.named(owner, name, key), pages: durable.Cell<str>.named(owner, name, key) } } }
 
 /// The database of one key.
 pub struct Db {
     priv tables: Tables,
+    priv schema: Vec<str>,
     priv file: File,
     /// What `datetime('now')` is: when it was opened.
     priv now_ms: u64,
@@ -37,16 +37,16 @@ pub fn value<T: std.Json>(x: T) -> Value { Value { json: std.json.encode(x) } }
 pub fn run(text: str, move values: Vec<Value> = []) -> Statement { Statement { text: text.clone(), values } }
 
 /// The database as it was committed last. What is new in the schema is in it, and is kept with the next commit.
-pub fn Tables.open(tables: Tables) -> Db needs { durable.Committed } fails { durable.Stop } {
+pub fn Tables.open(tables: Tables, schema: Vec<str>) -> Db needs { durable.Committed } fails { durable.Stop } {
     let now_ms: u64 = durable.Actor.now()?
-    Db { tables: tables.clone(), file: tables.file(now_ms)?, now_ms, limits: Limits {} }
+    Db { tables: tables.clone(), schema: schema.clone(), file: tables.file(schema, now_ms)?, now_ms, limits: Limits {} }
 }
 
-priv fn Tables.file(tables: Tables, now_ms: u64) -> File needs { durable.Committed } fails { durable.Stop } {
+priv fn Tables.file(tables: Tables, schema: Vec<str>, now_ms: u64) -> File needs { durable.Committed } fails { durable.Stop } {
     let head: Head = head_of(tables).get()? ?? Head {}
     provide { Source.Restate(tables) } {
         let file: File = opened_with_few(head)?
-        add_schema(mut file, now_ms, tables.schema)?
+        add_schema(mut file, now_ms, schema)?
         file
     }
 }
@@ -90,7 +90,7 @@ pub fn Db.first<T: std.Json>(mut db: Db, text: str, values: Vec<Value> = []) -> 
 pub fn Db.commit(mut db: Db, statements: Vec<Statement>, move also: Vec<durable.Write> = []) needs { durable.Actor } fails { durable.Stop } {
     let done = try db.try_commit(statements, move also)
     if done is .Err(.Failed(_)) {
-        db.file = db.tables.file(db.now_ms)?
+        db.file = db.tables.file(db.schema, db.now_ms)?
         // What was written ahead of it.
         provide { Source.Restate(db.tables) } { db.tables.clear_ahead(db.file.head)? }
     }
@@ -178,37 +178,37 @@ priv fn in_short(statements: Vec<Statement>) -> str {
 }
 priv const SHORT: u64 = 200
 
-priv fn head_of(tables: Tables) -> durable.Cell<Head> { durable.Cell<Head> { actor: tables.actor.clone(), name: tables.name.clone() }.part("") }
-priv fn part_of(tables: Tables, name: str) -> durable.Cell<str> { durable.Cell<str> { actor: tables.actor.clone(), name: tables.name.clone() }.fixed(name) }
+priv fn head_of(tables: Tables) -> durable.Cell<Head> { tables.head.part("") }
+priv fn part_of(tables: Tables, name: str) -> durable.Cell<str> { tables.pages.fixed(name) }
 
 // --- For tests
 
 /// What the key holds at the start, when these statements made it: for `durable.Start`.
-pub fn Tables.holding(tables: Tables, key: str, statements: Vec<Statement>) -> Vec<durable.Held> fails { durable.Stop } {
+pub fn Tables.holding(tables: Tables, schema: Vec<str>, statements: Vec<Statement>) -> Vec<durable.Held> fails { durable.Stop } {
     let file: File = File.empty()
     provide { Source.Of(std.Map.new()) } {
-        add_schema(mut file, 0, tables.schema)?
+        add_schema(mut file, 0, schema)?
         change(mut file, 0, statements)?
         let commit: Option<Commit> = file.commit("start", "the test")?
-        let held: Vec<durable.Held> = [head_of(tables).of(key).holding(file.head)]
-        if commit is .Some(made) { for (name, value) in made.new { held.push(part_of(tables, name).of(key).holding(value)) } }
+        let held: Vec<durable.Held> = [head_of(tables).holding(file.head)]
+        if commit is .Some(made) { for (name, value) in made.new { held.push(part_of(tables, name).holding(value)) } }
         held
     }
 }
 
-/// What a key holds at the end, or at a moment: `STOCK.left(end, "ann").rows<Item>("SELECT ..")`.
+/// What a key holds at the end, or at a moment: `Warehouse.of("ann").stock.left(SCHEMA, end).rows<Item>("SELECT ..")`.
 pub struct Left { priv file: Option<File>, priv now_ms: u64 }
 
-pub fn Tables.left<Out>(tables: Tables, end: durable.Ending<Out>, key: str) -> Left {
-    let head: Head = end.state(head_of(tables).of(key)) ?? Head {}
+pub fn Tables.left<Out>(tables: Tables, schema: Vec<str>, end: durable.Ending<Out>) -> Left {
+    let head: Head = end.state(head_of(tables)) ?? Head {}
     let all: std.Map<str, str> = std.Map.new()
-    for name in head.names() { if end.state(part_of(tables, name).of(key)) is .Some(value) { all.insert(name.clone(), value) } }
+    for name in head.names() { if end.state(part_of(tables, name)) is .Some(value) { all.insert(name.clone(), value) } }
     let opened: Option<File> = provide { Source.Of(all) } { try File.open(head) }
     let .Some(file) = opened else { return Left { file: .None, now_ms: 0 } }
-    for name in file.names() { if end.state(part_of(tables, name).of(key)) is .Some(value) { all.insert(name.clone(), value) } }
+    for name in file.names() { if end.state(part_of(tables, name)) is .Some(value) { all.insert(name.clone(), value) } }
     provide { Source.Of(all) } {
         let read = try file.have([i for i in 0..head.pages])
-        let made = try add_schema(mut file, 0, tables.schema)
+        let made = try add_schema(mut file, 0, schema)
         Left { file: if read is .Ok(_) && made is .Ok(_) { .Some(file) } else { .None }, now_ms: end.time() }
     }
 }

@@ -29,7 +29,7 @@ pub fn refund_card(id: str, once: str) -> durable.Request<durable.Nothing> needs
     durable.post("${bank()}/refunds", id, once)
 }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Checkout.pay(charge: Charge) -> str needs { durable.Journal } fails { durable.Stop } {
     charge_card.run(charge) catch {
         durable.Stop.Failed(why) => {
@@ -52,7 +52,7 @@ pub fn find_price(item: str, once: str) -> u64 needs { durable.Http } fails { du
     std.num.min(here.wait()?, there.wait()?)
 }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Checkout.price(item: str) -> u64 needs { durable.Journal } fails { durable.Stop } { find_price.run(item)? }
 
 pub bundle Checkout.Handlers = { durable.Nobody.Serves, Checkout.pay.Serves, Checkout.price.Serves }

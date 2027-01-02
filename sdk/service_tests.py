@@ -95,9 +95,9 @@ with tempfile.TemporaryDirectory() as home:
 
     # What the compiler can't see.
     if lint(["."]) != ["no bundle has tell.Acts, so nobody does it"]: sys.exit(f"template/service.py finds {lint(['.'])}")
-    declared = 'pub const {}: durable.State<u64> = durable.State {{ service: "{}", name: "count" }}\n'
-    write("main.blood", declared.format("ONE", "Stock") + declared.format("OTHER", "Shelf") + "pub bundle Actions = { tell.Acts }\n@derive(durable.Act)\npub fn tell(id: str, once: str) -> str {}\n")
+    declared = 'pub const {}: durable.Awakeable<u64> = durable.Awakeable {{ name: "{}" }}\n'
+    write("main.blood", declared.format("ONE", "count") + declared.format("OTHER", "left") + "pub bundle Actions = { tell.Acts }\n@derive(durable.Act)\npub fn tell(id: str, once: str) -> str {}\n")
     if lint(["."]): sys.exit(f"template/service.py finds {lint(['.'])} where nothing is")
-    write("main.blood", declared.format("ONE", "Stock") + declared.format("OTHER", "Stock"))
+    write("main.blood", declared.format("ONE", "count") + declared.format("OTHER", "count"))
     if lint(["."]) != ["ONE and OTHER go by the same name, 'count'"]: sys.exit(f"template/service.py finds {lint(['.'])}")
     os.chdir("/")

@@ -11,7 +11,7 @@ pub const A_DAY: u64 = 24 * 60 * 60 * 1000
 pub const MAILS: u64 = 3
 
 /// Whether the address is confirmed.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Signup.run(address: str) -> bool needs { durable.Journal } fails { durable.Stop } {
     let click: durable.Ticket<durable.Nothing> = CLICKED.create()?
     for n in 0..MAILS {

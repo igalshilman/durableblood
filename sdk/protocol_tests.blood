@@ -4,10 +4,10 @@ namespace durable;
 priv const TAKE_MONEY: Action<u64, bool> = Action { name: "pay" }
 priv const GIVE_BACK: Action<u64, Nothing> = Action { name: "unpay", retry: .Forever }
 priv const WRITE_DOWN: Action<u64, Nothing> = Action { name: "note", retry: .Forever }
-priv const PACK: Handler<u64, u64> = Handler { service: "Shelf", name: "pack", kind: .Exclusive }
+priv const PACK: Handle<u64, u64> = Handle { service: "Shelf", name: "pack", kind: .Exclusive }
 priv const PACKED: State<u64> = State { service: "Shelf", name: "packed" }
 priv const OK: Awakeable<bool> = Awakeable { name: "ok" }
-priv const SELL: Handler<str, Nothing> = Handler { service: "Desk", name: "sell" }
+priv const SELL: Handle<str, Nothing> = Handle { service: "Desk", name: "sell" }
 
 priv fn sell(how: str) -> Nothing needs { Journal } fails { Stop } {
     let paid = try TAKE_MONEY.run(5)
@@ -27,7 +27,7 @@ priv fn sell(how: str) -> Nothing needs { Journal } fails { Stop } {
     Nothing {}
 }
 
-priv layer Desk.Handlers: Handlers needs { Object } {
+priv layer Desk.Handlers: Handlers needs { Exclusive } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(SELL) { how => sell(how)? }?
         call.on(PACK) { n => PACKED.set((PACKED.get()? ?? 0) + n)?; n }?
@@ -131,8 +131,8 @@ test "small values of a type" {
 }
 
 priv const ASK_SOMEBODY: Action<str, Nothing> = Action { name: "ask somebody" }
-priv const WAITER: Handler<bool, Option<bool>> = Handler { service: "Waiter", name: "wait" }
-priv const WHO: Handler<Nothing, bool> = Handler { service: "Who", name: "knows", kind: .Shared }
+priv const WAITER: Handle<bool, Option<bool>> = Handle { service: "Waiter", name: "wait" }
+priv const WHO: Handle<Nothing, bool> = Handle { service: "Who", name: "knows", kind: .Shared }
 
 priv layer Waiter.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
@@ -149,7 +149,7 @@ priv layer Waiter.World: Actions { fn perform(mut call: Performing) fails { Trou
 /// Answers for one object, and nobody else does.
 priv layer Other.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.on_call(WHO.of("y")) { _ => false } } }
 
-priv const RACE: Handler<bool, u64> = Handler { service: "Race", name: "run" }
+priv const RACE: Handle<bool, u64> = Handle { service: "Race", name: "run" }
 priv layer Race.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(RACE) { waits_before =>
@@ -172,7 +172,7 @@ test "the first to come wins, or the first in the list when all came before" {
 }
 
 /// Waits for an approval, but asks somebody something first.
-priv const LATE: Handler<bool, str> = Handler { service: "Late", name: "run" }
+priv const LATE: Handle<bool, str> = Handle { service: "Late", name: "run" }
 priv layer Late.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(LATE) { lists_answer_first =>
@@ -313,7 +313,7 @@ test "whoever follows a protocol does so when it is cancelled, and when two thin
 }
 
 priv const SCORE: Action<Nothing, u64> = Action { name: "score" }
-priv const RATE: Handler<Nothing, str> = Handler { service: "Desk", name: "rate" }
+priv const RATE: Handle<Nothing, str> = Handle { service: "Desk", name: "rate" }
 priv layer Rates: Handlers needs { Journal } { fn serve(mut call: Serving) fails { Stop } { call.on(RATE) { _ => if SCORE.run(Nothing {})? >= 700 { "good" } else { "bad" } }? } }
 
 test "a handler that decides by a number does both" {

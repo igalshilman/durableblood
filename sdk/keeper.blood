@@ -9,10 +9,10 @@ pub bundle Process = { std.sys.Clock.Test, std.sys.Random.Live, Runs }
 pub fn remembers_at_most(memory: u64, disk: u64) needs { Memory } { let _ = Memory.hold(memory, disk, []) }
 
 /// An object that nothing was kept of yet, and whoever calls this handler of it.
-pub fn Keeper.of<In, Out>(handler: Handler<In, Out>) -> Keeper { Keeper { path: "/invoke/${handler.service}/${handler.name}", key: handler.key.clone(), visit: Visit.over() } }
+pub fn Keeper.of<In, Out>(handler: Handle<In, Out>) -> Keeper { Keeper { path: "/invoke/${handler.service}/${handler.name}", key: handler.key.clone(), visit: Visit.over() } }
 
 /// Calls it, and has it crash now and then. What it kept is there for the next call.
-pub fn Keeper.calls<In: std.Json, Out: std.Json>(mut k: Keeper, mut t: std.Tape, handler: Handler<In, Out>, input: In) -> Result<Out, Failure> needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault, std.json.Bad } {
+pub fn Keeper.calls<In: std.Json, Out: std.Json>(mut k: Keeper, mut t: std.Tape, handler: Handle<In, Out>, input: In) -> Result<Out, Failure> needs { Actions, Runtime } fails { restate.Fault, restate.recovery.Fault, std.json.Bad } {
     k.path = "/invoke/${handler.service}/${handler.name}"
     k.output = .None
     k.is_down = true

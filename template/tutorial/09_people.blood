@@ -24,7 +24,7 @@ pub const TWO_DAYS: u64 = 2 * 24 * 60 * 60 * 1000
 pub fn write_to(letter: Letter, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] to ${letter.to}: ${letter.text} ${letter.answer_with}") }
 
 /// Returns whether the days are granted. If the boss doesn't answer within two days, they are.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Holiday.ask(request: Request) -> bool needs { durable.Journal } fails { durable.Stop } {
     let decision: durable.Ticket<bool> = DECISION.create()?
     write_to.run(Letter { to: "the boss", text: "${request.who} wants ${request.days} days off", answer_with: decision.id.clone() })?

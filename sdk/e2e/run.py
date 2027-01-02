@@ -313,6 +313,7 @@ def tutorial(_):
     expect("a table", (call("Table/window/hold", "ann"), call("Table/window/hold", "bob")), ((200, True), (200, False)))
     call("Table/window/leave")
     expect("and it is free again", call("Table/window/hold", "bob"), (200, True))
+    expect("but nobody can say that the time is over", call("Table/window/is_over", {"guest": "bob", "until": 0})[0] in (400, 403, 404), True)
     expect("the kitchen says that it is ready", call("Waiter/order", "soup"), (200, "a hot soup"))
     expect("a loan that nobody applied for", call("Loan/a1/stage"), (200, None))
     call("Loan/a2/decide", True)

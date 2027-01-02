@@ -99,7 +99,7 @@ priv fn json_examples<T: std.Json + std.Draw>() -> Vec<str> { examples<T>(true).
 fn is_large(example: str) -> bool { example.contains("$A_LARGE_ONE") }
 
 /// For a handler that isn't to run in the test: any small value of its type may come back, and each number is 1.
-pub fn Performing.any_call<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, handler: Handler<In, Out>) {
+pub fn Performing.any_call<In: std.Json, Out: std.Json + std.Draw>(mut call: Performing, handler: Handle<In, Out>) {
     if !handler.key.is_empty() && handler.key != call.key { return }
     call.on_any(Action<In, Out> { name: "${handler.service}/${handler.name}" }) { _ => examples<Out>() }
 }

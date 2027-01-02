@@ -33,8 +33,8 @@ priv const NOTE_KEPT: Cell<u64> = Cell { actor: "Actor", name: "kept" }
 priv const NOTES: Cell<u64> = Cell { actor: "Actor", name: "notes" }
 priv const PAGES: Cell<u64> = Cell { actor: "Actor", name: "pages" }
 priv const LAST_PAGE: Cell<str> = Cell { actor: "Actor", name: "last page" }
-priv const ACTING: Handler<Vec<Deed>, Vec<str>> = Handler { service: "Actor", name: "acts", kind: .Actor }
-priv const PEER: Handler<u64, u64> = Handler { service: "Peer", name: "peer", kind: .Exclusive }
+priv const ACTING: Handle<Vec<Deed>, Vec<str>> = Handle { service: "Actor", name: "acts", kind: .Actor }
+priv const PEER: Handle<u64, u64> = Handle { service: "Peer", name: "peer", kind: .Exclusive }
 priv const WORK: Action<u64, u64> = Action { name: "work" }
 priv const WORK_TWICE: Action<u64, u64> = Action { name: "work twice", retry: .AtMost(2) }
 priv const WORK_THRICE: Action<u64, u64> = Action { name: "work thrice", retry: .AtMost(3) }
@@ -417,25 +417,25 @@ test "an action that was started and isn't waited for is a mistake" {
 
 // --- The edges
 
-priv const TIRED: Handler<Nothing, u64> = Handler { service: "Tired", name: "twice", kind: .Actor }
-priv const THRICE: Handler<Vec<Deed>, u64> = Handler { service: "Tired", name: "thrice", kind: .Actor }
-priv const WRITES_FIRST: Handler<Nothing, u64> = Handler { service: "Tired", name: "writes_first", kind: .Actor }
-priv const MIXED: Handler<Nothing, u64> = Handler { service: "Tired", name: "mixed", kind: .Actor }
+priv const TIRED: Handle<Nothing, u64> = Handle { service: "Tired", name: "twice", kind: .Actor }
+priv const THRICE: Handle<Vec<Deed>, u64> = Handle { service: "Tired", name: "thrice", kind: .Actor }
+priv const WRITES_FIRST: Handle<Nothing, u64> = Handle { service: "Tired", name: "writes_first", kind: .Actor }
+priv const MIXED: Handle<Nothing, u64> = Handle { service: "Tired", name: "mixed", kind: .Actor }
 priv const DRAFT: Cell<str> = Cell { actor: "Tired", name: "draft" }
 priv const DRAFT_PAGES: Cell<u64> = Cell { actor: "Tired", name: "draft pages" }
-priv const DRAFTS: Handler<Vec<Deed>, str> = Handler { service: "Tired", name: "drafts", kind: .Actor }
-priv const STUBBORN: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "stubborn", kind: .Actor }
-priv const GAZE: Handler<Nothing, Vec<str>> = Handler { service: "Tired", name: "look", kind: .View }
-priv const PEEKS: Handler<Nothing, bool> = Handler { service: "Tired", name: "peeks", kind: .View }
-priv const CHECKS: Handler<Nothing, bool> = Handler { service: "Tired", name: "checks", kind: .Actor }
-priv const WHOSE: Handler<Nothing, str> = Handler { service: "Tired", name: "whose", kind: .Actor }
+priv const DRAFTS: Handle<Vec<Deed>, str> = Handle { service: "Tired", name: "drafts", kind: .Actor }
+priv const STUBBORN: Handle<Nothing, Nothing> = Handle { service: "Tired", name: "stubborn", kind: .Actor }
+priv const GAZE: Handle<Nothing, Vec<str>> = Handle { service: "Tired", name: "look", kind: .View }
+priv const PEEKS: Handle<Nothing, bool> = Handle { service: "Tired", name: "peeks", kind: .View }
+priv const CHECKS: Handle<Nothing, bool> = Handle { service: "Tired", name: "checks", kind: .Actor }
+priv const WHOSE: Handle<Nothing, str> = Handle { service: "Tired", name: "whose", kind: .Actor }
 priv const TIRES: Cell<u64> = Cell { actor: "Tired", name: "kept" }
-priv const SPEAK: Handler<str, str> = Handler { service: "Plain", name: "say" }
+priv const SPEAK: Handle<str, str> = Handle { service: "Plain", name: "say" }
 
-priv const CALLS_TWO: Handler<Nothing, str> = Handler { service: "Tired", name: "calls two", kind: .Actor }
-priv const DOES_TWO: Handler<Nothing, u64> = Handler { service: "Tired", name: "does_two", kind: .Actor }
-priv const DOES_EITHER: Handler<Nothing, str> = Handler { service: "Tired", name: "does_either", kind: .Actor }
-priv const FORGETS: Handler<Nothing, Nothing> = Handler { service: "Tired", name: "forgets", kind: .Actor }
+priv const CALLS_TWO: Handle<Nothing, str> = Handle { service: "Tired", name: "calls two", kind: .Actor }
+priv const DOES_TWO: Handle<Nothing, u64> = Handle { service: "Tired", name: "does_two", kind: .Actor }
+priv const DOES_EITHER: Handle<Nothing, str> = Handle { service: "Tired", name: "does_either", kind: .Actor }
+priv const FORGETS: Handle<Nothing, Nothing> = Handle { service: "Tired", name: "forgets", kind: .Actor }
 
 priv fn calls_two() -> str needs { Actor } fails { Stop } {
     let (one, two): (Pending<u64>, Pending<u64>) = (PEER.of("k").start_as("one", 1)?, PEER.of("k").start_as("two", 2)?)

@@ -65,15 +65,15 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **To go on although an action failed, don't go on when it was cancelled**, as nothing says so again:
   `let told = try notify.run(id)`, and then `if !(told is .Err(.Failed(why)) && why != durable.CANCELLED) { told? }`.
 - **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
-- **Two calls are two invocations**, also with the same input. For once per order, make it a `Workflow` with
+- **Two calls are two invocations**, also with the same input. For once per order, make it a workflow with
   the order's id as key: the second fails, with the code 409. That holds while Restate remembers the first, a day after it ended unless
   you set another time: what has to stay used for longer goes in the state of an object. Where the second has to get the same answer, make it an
-  `Exclusive` handler of an object, that remembers in its state what it did.
+  exclusive handler of an object, that remembers in its state what it did.
 - **Objects that wait for each other**, or one that waits for itself, wait forever: `.send` instead.
 - **In `first`, list what must win first**: an answer before its deadline. Of those that came before an earlier wait
   was over, it gives the one that is listed first.
 - **A promise that is resolved just before a deadline may arrive just after it**, and whoever resolved it was told that it worked. So look
-  once more when the time is over: `DECISION.peek()?`.
+  once more when the time is over: `loan.decision.peek()?`.
 - **An id from outside** has to be checked with `is_id` before it is kept.
 - **An answer can come while the handler does something else**: `durable.first([link.future.slot(), durable.timer(0)?])? == 0`
   tells whether it is there already.
@@ -85,7 +85,7 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **A killed invocation undoes nothing**, and no test here tells.
 - **New code can't replay the journals of old code**, and no test here tells. Serve each version at its own address and register that:
   Restate finishes a run on the version it started on.
-- **Whoever holds an object makes everybody else wait**: an `Exclusive` handler that runs an action nobody answers has it
+- **Whoever holds an object makes everybody else wait**: an exclusive handler that runs an action nobody answers has it
   forever, as trying again has no end. Give such an action `at_most`, or pass it on with `.send`. No test here tells.
 - **Time passes while anything goes on**, not only in `sleep`: whatever is compared with `now()` may be over after the
   next action. A cancellation doesn't interrupt `now()`.
@@ -103,7 +103,7 @@ it plants. So:
 - **Give the world a parameter**, such as the period in which the card is declined: `priv layer World(bad: u64): durable.Actions`.
   Check each, with a protocol that has the same parameter.
 - **For a course of events**, such as three bids in a row, write a handler in the tests that makes these calls, with
-  `@derive(durable.Service)` and its `.Serves` in the `provide` of the test.
+  `@derive(durable.Handler)` and its `.Serves` in the `provide` of the test.
 - **A law for several tests** is a function: `priv fn expect_fair<Out: std.Json + std.Show>(mut stories: durable.Stories<Out>) needs { std.test.Asserts, std.sys.Stdio }`,
   and `expect_fair(mut stories)` uses it.
 - **Write numbers of the task out again in the tests**, or nobody notices a wrong constant.
@@ -120,11 +120,13 @@ it plants. So:
 | `invalid_inout_argument` | `expect_..` changes what it asks: `let stories = ..` first |
 | `a closure is second-class` | a closure in a closure can't use what the outer one has: make it a function. Or a local hides a function of that name |
 | `unsupported word in this position`, after `match f(x) {` | the `{` is taken for an argument of `f`: `let found = f(x)` first |
-| `duplicate_definition: ..Service_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another, or a namespace of its own. For workflows too: nothing has to be called `run` |
-| `this call needs durable.Writes` | a `Shared` handler, or one of a service, doesn't write state: make it `Exclusive`, with `needs { durable.Object }`. The same for `Reads`, `Promises` and `Commits`: see "What is derived" |
+| `duplicate_definition: ..Handler_for_run` | two handlers with the same last name, `Shop.run` and `Stock.run`: one needs another, or a namespace of its own |
+| `this call needs durable.Writes` | only a handler that `needs { durable.Exclusive }` writes state. The same for `Reads`, `Promises` and `Commits`: see "What is derived" |
+| `` no impl of `durable.Part` for `u64` `` | what an object keeps is a `durable.State<u64>`, a `durable.Cell<u64>` in an actor, a `durable.Promise<bool>` or `sql.Tables` |
+| `this call needs durable.RunsTwice` | a workflow runs once, so there is no `until_done` for it: `call` |
 | `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
 | `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
-| `expected durable.Nothing, found ()` | an answer without a value is `durable.Nothing {}` |
+| `expected durable.Nothing, found ()`, or `found durable.Future<durable.Nothing>` | an answer without a value is `durable.Nothing {}`: `let _ = future.wait()?` for a future of that. `.call(..)?` and `.run(..)?` give nothing |
 | `syntax_error` in a bundle | a layer with arguments, such as `durable.Settings.Of([])`, goes in each `provide` |
 
 `blood guide language` is the reference of the language, and `blood guide std` of its library. Larger services, with their tests, are the
@@ -215,34 +217,32 @@ actions, and when all are taken they run one after another. If yours wait for ea
 
 ## What is derived
 
-| | For | Its signature |
+| | For | Written as |
 | --- | --- | --- |
-| `@derive(durable.Service)` | a handler | `fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop }` |
-| `@derive(durable.Exclusive)` | a handler of an object: one at a time for each key | `fn Stock.add(more: u64) -> u64 needs { durable.Object } ..` |
-| `@derive(durable.Shared)` | a handler beside those, that only reads | `fn Stock.left() -> u64 needs { durable.View } ..` |
-| `@derive(durable.Workflow)` | the one handler of a workflow that runs, once for each key. Its others are `Shared` | `fn Loan.run(cents: u64) -> Stage needs { durable.Flow } ..` |
-| `@derive(durable.ActorHandler)` | an actor: see "Actors" | `fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } ..` |
-| `@derive(durable.ActorView)` | what reads it | `fn Jar.coins() -> Vec<str> needs { durable.Committed } ..` |
+| `@derive(durable.Handler)` | a handler: its name has the service | `fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop }` |
+| `@derive(durable.Object)` | what an object keeps for each key | `struct Stock { count: durable.State<u64> }` |
+| `@derive(durable.Handler)` | a handler of it: it takes the object first | `fn Stock.add(stock: Stock, more: u64) -> u64 needs { durable.Exclusive } ..` |
+| `@derive(durable.PrivateHandler)` | a handler that only other handlers can call, and nobody from outside | the same |
 | `@derive(durable.Act)` | an action, tried until it works or is refused | `fn charge(order: Order, once: str) -> str needs { .. } fails { durable.Trouble }` |
 | `@derive(durable.ActForever)` | an action, tried until it works | the same |
 
-Each takes one value or none, and gives one or none. An action has `once: str` after it, or `_once` when it doesn't use it;
+Each function takes one value or none beside that, and gives one or none. An action has `once: str` after it, or `_once` when it doesn't use it;
 `@durable.Act(at_most: 3) once: str` tries it so many times.
 
-What a handler `needs` is what it may do, and the compiler holds it to that, also in the functions it calls:
+What a handler `needs` says what kind it is. The compiler holds it to that, also in the functions it calls:
 
-| `needs` | What it may do | In |
+| `needs` | The handler | What it may do |
 | --- | --- | --- |
-| `durable.Journal` | actions, calls, awakeables, timers, the time | every handler but those of actors |
-| `durable.View` | that, and read state | `Shared`, `Exclusive`, `Workflow` |
-| `durable.Object` | that, and write state | `Exclusive`, `Workflow` |
-| `durable.Flow` | that, and use promises | `Workflow` |
-| `durable.Promises` | only promises: a `Shared` handler of a workflow `needs { durable.View, durable.Promises }`, or less | `Shared`, `Workflow` |
-| `durable.Actor` | read, commit, call and act | `ActorHandler` |
-| `durable.Committed` | only read what was committed | `ActorHandler`, `ActorView` |
+| `durable.Journal` | of a service, which keeps nothing | actions, calls, awakeables, timers, the time |
+| `durable.Shared` | of an object, and runs beside its others | that, and read state |
+| `durable.Exclusive` | of an object, one at a time for each key | that, and write state |
+| `durable.Workflow` | the one of a workflow that runs, once for each key. Its others are shared | that, and use promises |
+| `durable.Shared, durable.Promises` | a shared one of a workflow | read state, use promises |
+| `durable.Actor` | of an actor, one at a time for each key: see "Actors" | read, commit, call and act |
+| `durable.Committed` | of an actor, and runs beside its others | only read what was committed |
 
 Give a helper the least that it needs, and more handlers can call it. One that `needs { durable.Reads }` or `{ durable.Writes }` only
-touches state.
+touches state. It takes the object as well: `fn left(stock: Stock) -> u64 needs { durable.Reads } fails { durable.Stop }`.
 
 | From a handler | From an action | |
 | --- | --- | --- |
@@ -258,18 +258,30 @@ An object, and a workflow, takes the key first: `Stock.add.call("book", 1)?`, an
 ## In a handler
 
 ```blood
-// What an object keeps, and what somebody outside completes: the names are for Restate.
-pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
+// What an object keeps for each key. Its name and those of the fields are for Restate too.
+@derive(durable.Object)
+pub struct Stock { count: durable.State<u64> }
+
+@derive(durable.Handler)
+pub fn Stock.add(stock: Stock, more: u64) -> u64 needs { durable.Exclusive } fails { durable.Stop } {
+    let count: u64 = (stock.count.get()? ?? 0).saturating_add(more)
+    stock.count.set(count)?
+    count
+}
+
+// A workflow also has promises: what its handlers tell each other, once, and it stays.
+@derive(durable.Object)
+pub struct Loan { stage: durable.State<Stage>, decision: durable.Promise<bool> }
+
+// What somebody outside completes.
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
-// What the handlers of a workflow tell each other: once, and it stays.
-pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", name: "decision" }
 ```
 
 | | |
 | --- | --- |
-| `STATE.get()?`, `.set(v)?`, `.clear()?` | what the object keeps |
+| `stock.count.get()?`, `.set(v)?`, `.clear()?` | what the object keeps. `get` gives `.None` when there is nothing yet |
 | `AWAKEABLE.create()?` | `.id` to give away, `.future` to wait for; `AWAKEABLE.resolve(id, v)?`, `.reject(id, failure)?`, `.is_id(id)` |
-| `PROMISE.future()?` | to wait for; `PROMISE.peek()?` is `.None` when it isn't there yet. `PROMISE.resolve(v)?`, `.reject(failure)?` from a `Shared` handler, before or after: the second time fails, with the code 409 |
+| `loan.decision.future()?` | to wait for; `.peek()?` is `.None` when it isn't there yet. `.resolve(v)?`, `.reject(failure)?` from a shared handler, before or after: the second time fails, with the code 409 |
 | `future.wait()?`, `future.wait_for(ms)?` | the result; `.None` when it takes longer. Both use the future up |
 | `durable.first([a.slot(), b.slot(), durable.timer(ms)?])?` | the index of the first to come. The futures stay, and a timer runs from when it is made |
 | `durable.sleep(ms)?`, `durable.now()?`, `durable.random()`, `durable.key()` | |
@@ -285,19 +297,24 @@ for what lives long or changes often, such as an account or a session, and a han
 to wait for people. [Lesson 16](tutorial/16_actors.blood) has it all. It takes a Restate that knows the protocol of actors.
 
 ```blood
-pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "money" }
+@derive(durable.Object)
+pub struct Wallet {
+    money: durable.Cell<u64>,
+    /// By the id of the payment.
+    paid: durable.Cell<u64>,
+}
 ```
 
 | | |
 | --- | --- |
-| `CELL.get()?`, `CELL.at(id).get()?`, `CELL.ids()?` | what is committed: one value, one of many, and the ids of those |
-| `durable.Actor.commit([CELL.set(v), CELL.clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
+| `wallet.money.get()?`, `wallet.paid.at(id).get()?`, `wallet.paid.ids()?` | what is committed: one value, one of many, and the ids of those |
+| `durable.Actor.commit([wallet.money.set(v), wallet.paid.at(id).clear(), Shop.tell.message(x)])?` | all of it or nothing. `.message_later(x, delay_ms)` as well; for an object the key goes first |
 | `Shop.checkout.call_as("name", x)?`, `charge.run_as("name", x)?` | calls it, or performs it, and waits. The name is unique in the handler, and the same when it runs again: then the answer of a call is, too, and an action gets the same `once`. Restate remembers the answer of a call for a day. In a handler with a journal it is `call` and `run` instead |
 | `let paid = Bank.pay.start_as("name", x)?`, `let sent = post.start_as("name", x)?`, then `paid.wait()?`, `sent.wait()?` | several at the same time: start all of them, then wait for each. They are `durable.Pending<T>`, and a `Vec` of them will do. An action begins when the actor waits for one |
 | `durable.Actor.first([paid.slot(), sent.slot()])?` | the index of the first to come. `wait` has its result, and the others go on |
 | `durable.Actor.key()`, `.header("..")`, `.id()`, `.now()?`, `.is_cancelled()?` | the key, a header of the request, the id of the invocation, which is the same when it runs again, the time, which isn't, and whether somebody cancelled it |
 
-- **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a `CELL.at(id)` with the
+- **Whatever comes before a commit happens again after a crash.** Look first at whether it is done: a cell, `.at(id)`, with the
   id of the request, or with `Actor.id()` for this invocation, written by the same commit.
 - **A message in a commit is sent once for each commit**, a `call_as` once for each name. There is no other way to send.
 - **To undo something, commit a message**: that isn't cancelled, and outlives the actor's crash.
@@ -306,7 +323,7 @@ pub const MONEY: durable.Cell<u64> = durable.Cell { actor: "Wallet", name: "mone
 - **Of actions at the same time, all are performed again after a crash**, and when one of them has to be tried again. They get the same `once`.
 - **Not to wait for ever**, start a call of a handler with a journal that does nothing but `durable.sleep(ms)?`, and take the `first`: see `Family.may_buy` in
   [the wallet](https://github.com/igalshilman/durableblood/blob/main/examples/wallet/wallet.blood). After a crash another one may be the first. So decide by it, commit that, and go by what is committed.
-- A handler of an actor that waits holds its key, as an `Exclusive` one. Views go on.
+- A handler of an actor that waits holds its key, as an exclusive one. Those that only need `durable.Committed` go on.
 
 ### SQL tables
 
@@ -314,26 +331,29 @@ An actor can keep its data in SQL tables: each key has an SQLite database of its
 `workspace.blood`, and run `~/.blood/bin/blood pkg lock`. [The warehouse](https://github.com/igalshilman/durableblood/blob/main/examples/warehouse/warehouse.blood) is a whole example.
 
 ```blood
-pub const STOCK: sql.Tables = sql.Tables { actor: "Warehouse", name: "stock", schema: ["CREATE TABLE items (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)"] }
+@derive(durable.Object)
+pub struct Warehouse { stock: sql.Tables }
+
+pub const SCHEMA: Vec<str> = ["CREATE TABLE items (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)"]
 ```
 
 | | |
 | --- | --- |
-| `let stock: sql.Db = STOCK.open()?` | the database as it was committed last |
-| `stock.query<Item>("SELECT sku, qty FROM items WHERE qty < ?", [sql.value(3)])?`, `.first<Item>(..)?` | the rows, or the first if there is one. `Item` derives `std.Json` and has a field for each column. `true` is stored as 1, so read it as a number |
-| `stock.commit([sql.run("UPDATE items SET qty = ? WHERE sku = ?", [sql.value(2), sql.value("pen")])])?` | runs the statements and commits what they did: all of it or none. From then on `stock` shows it |
-| `stock.commit([..], [CELL.set(v), Shop.tell.message(x)])?` | the same, and what else belongs in that commit |
-| `state: STOCK.holding("north", [sql.run("INSERT ..")])?` | in a test, for `Start`: what is there at the start |
-| `STOCK.left(end, "north").rows<Item>("SELECT ..") == .Some([..])` | in a law: what is there at the end |
+| `let db: sql.Db = warehouse.stock.open(SCHEMA)?` | the database as it was committed last |
+| `db.query<Item>("SELECT sku, qty FROM items WHERE qty < ?", [sql.value(3)])?`, `.first<Item>(..)?` | the rows, or the first if there is one. `Item` derives `std.Json` and has a field for each column. `true` is stored as 1, so read it as a number |
+| `db.commit([sql.run("UPDATE items SET qty = ? WHERE sku = ?", [sql.value(2), sql.value("pen")])])?` | runs the statements and commits what they did: all of it or none. From then on `db` shows it |
+| `db.commit([..], [warehouse.seen.set(v), Shop.tell.message(x)])?` | the same, and what else belongs in that commit |
+| `state: Warehouse.of("north").stock.holding(SCHEMA, [sql.run("INSERT ..")])?` | in a test, for `Start`: what is there at the start |
+| `Warehouse.of("north").stock.left(SCHEMA, end).rows<Item>("SELECT ..") == .Some([..])` | in a law: what is there at the end |
 
 - **Read, decide, change, commit.** Nobody else writes while the handler runs, so you don't need a transaction to read first.
-- **To change the tables, add a statement at the end of `schema`.** It runs once on each database. Never edit one that may have run.
+- **To change the tables, add a statement at the end of `SCHEMA`.** It runs once on each database. Never edit one that may have run.
 - SQL that is wrong, or breaks a constraint, fails the handler for good. In SQL, `datetime('now')` is when the database was opened, and `random()` is refused.
 - It is an SQLite written in Blood, and answers `unsupported SQLite feature` to some of what the other one can do: an index on an expression, `WITH RECURSIVE`, `RIGHT` and `FULL JOIN`, and many subqueries that look at a row outside of them. Write those as a join.
 - SQLite reads the pages that a statement needs, when it needs them, so an index helps here as it does anywhere. A process remembers what it read, in memory (256 MiB, or `RESTATE_SQL_CACHE_MEMORY`) and in a temporary file (1 GiB, or `RESTATE_SQL_CACHE_DISK`). A commit writes what changed.
-- Open the tables once in a handler: if it opens them twice and writes by both, the second commit fails. A commit that failed did nothing, and `stock` goes on from what was committed before.
+- Open the tables once in a handler: if it opens them twice and writes by both, the second commit fails. A commit that failed did nothing, and `db` goes on from what was committed before.
 - A key can have 1 GiB. But what one commit changes is in memory until it is written, several times over, so change a lot in several commits, and leave `VACUUM` to small tables.
-- A view runs what is new in `schema` each time, until a handler commits.
+- A handler that only reads runs what is new in `SCHEMA` each time, until a handler commits.
 
 ### Testing actors
 
@@ -381,13 +401,13 @@ priv layer World: durable.Actions {
 ## What a test explores
 
 `durable.check(HANDLER, input, start) { mut stories => .. }` goes through all stories, and then again with each step left
-out, as if there was nothing whenever a handler looks (`STATE.get`, `CELL.ids`, `PROMISE.peek`), with each value changed, also how long
+out, as if there was nothing whenever a handler looks (`.get`, `.ids`, `.peek`), with each value changed, also how long
 a timer is, and once with answers of people that come at a bad time. If the test has a protocol, `check` also tries that somebody cancels, that a call is dropped, and that two
 things fail, and asks the protocols alone about it. `let stories = durable.explore(HANDLER, input, start)` only does the first, for a narrow question.
 
 | `durable.Start` | |
 | --- | --- |
-| `state: [COUNT.of("book").holding(1)]` | what objects hold: each is a `durable.Held` |
+| `state: [Stock.of("book").count.holding(1)]` | what objects hold: each is a `durable.Held`. `Stock.of(..)` is for tests: a handler only gets at its own object, by the `stock` that it is given |
 | `headers: [("x-tenant", "acme")]` | what the request says beside its input |
 | `beside: [CHECKOUT.with(another)]` | who else calls at the same time: whenever two calls share an object |
 | `whatever: ["send.text"]` | what may be anything: `ACTION.field`, `Service/handler.field`, a state or a cell with all its parts, `timer` for how long the waits are, or `returns` |
@@ -403,7 +423,7 @@ things fail, and asks the protocols alone about it. `let stories = durable.explo
 | --- | --- |
 | `stories.expect_follows(HANDLER, protocol)` | each invocation of it follows the protocol |
 | `stories.expect_always("..") { end => .. }` | at each ending. Also fails for a handler that hangs, never ends, isn't deterministic, or never waits for an action it started |
-| `stories.expect_at_any_moment("..") { now => .. }` | while things go on: "one at a time". Also between two writes, if a `Shared` handler could look. It doesn't mind who waits forever |
+| `stories.expect_at_any_moment("..") { now => .. }` | while things go on: "one at a time". Also between two writes, if a handler beside it could look. It doesn't mind who waits forever |
 | `stories.expect_sometimes("..") { end => .. }` | the test gets where it matters |
 
 | A law asks | |
@@ -415,7 +435,7 @@ things fail, and asks the protocols alone about it. `let stories = durable.explo
 | `end.answers(AWAKEABLE)` | what people said, and the handler heard |
 | `end.resolved(AWAKEABLE)`, `end.rejected(AWAKEABLE)` | what handlers told whoever waits for it |
 | `end.returned(HANDLER)`, `end.outcomes(HANDLER)` | what callers got, and how every invocation ended: only this has those `beside` |
-| `end.state(STATE.of(key))`, `end.promise(PROMISE.of(key))` | what an object holds, and what a promise was resolved with, if it was |
+| `end.state(Stock.of("book").count)`, `end.promise(Loan.of("a1").decision)` | what an object holds, and what a promise was resolved with, if it was |
 | `end.was_cancelled()`, `end.story()` | |
 | `end.time()` | milliseconds since the start, which is 0. Timers that are over move the clock, and an actor that crashes, by a second |
 

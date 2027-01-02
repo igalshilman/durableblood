@@ -4,7 +4,7 @@ namespace app;
 @derive(durable.Value)
 pub struct Order { pub id: str, pub cents: u64 }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     charge.run(order) catch {
         // The charge may have worked all the same, before a crash or a cancellation.

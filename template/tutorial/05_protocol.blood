@@ -21,7 +21,7 @@ pub fn capture(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.ep
 @derive(durable.ActForever)
 pub fn release(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] give the money for $order back") }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Parcel.ship(order: str) needs { durable.Journal } fails { durable.Stop } {
     try_to_ship(order) catch {
         durable.Stop.Failed(why) => {

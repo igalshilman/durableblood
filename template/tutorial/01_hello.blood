@@ -1,13 +1,13 @@
 /// # 1. Hello, world
 ///
-/// A **handler** is a function that Restate calls. `@derive(durable.Service)` turns an ordinary function into one: it gets the
+/// A **handler** is a function that Restate calls. `@derive(durable.Handler)` turns an ordinary function into one: it gets the
 /// address `Greeter/greet`, and its input and output are read and written as JSON.
 ///
 /// To test a handler, **`durable.explore`** runs it against a model of Restate that lives in memory. There is no server and
 /// no network, so a test takes milliseconds. Run this one with `make lesson N=1`.
 namespace tutorial.hello;
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Greeter.greet(name: str) -> str { "Hello, $name!" }
 
 /// The list of handlers that a program or a test serves. Every list starts with `Nobody.Serves`, which answers when none of the

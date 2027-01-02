@@ -51,18 +51,19 @@ struct Bounds { priv lost_answers: u32 = 0, priv failures: u32 = 0, priv cancell
 
 fn Start.bounds(start: Start) -> Bounds { Bounds { lost_answers: start.lost_answers, failures: start.failures, cancellations: start.cancellations, dropped: start.dropped, early: start.early, crashes: start.crashes, large: 1 } }
 
-/// A value of one object, for a test: `COUNT.of("book")`.
-pub struct Kept<T> { priv at: str }
-/// The same for a promise.
-pub struct Promised<T> { priv at: str }
+/// What an object keeps, for a test: `Stock.of("book").count`.
+pub trait Kept<T> { fn place(it: Self) -> str; }
+impl<T> Kept<T> for State<T> { fn place(it: State<T>) -> str { "${it.service}/${it.key} ${it.name}" } }
+impl<T> Kept<T> for Cell<T> { fn place(it: Cell<T>) -> str { "${it.actor}/${it.key} ${it.name}" } }
 pub struct Held { priv at: str, priv value: str }
 pub struct Beside { priv target: Target, priv input: str }
 
-pub fn State.of<T>(state: State<T>, key: str) -> Kept<T> { Kept<T> { at: "${state.service}/$key ${state.name}" } }
-pub fn Cell.of<T>(cell: Cell<T>, key: str) -> Kept<T> { Kept<T> { at: "${cell.actor}/$key ${cell.name}" } }
-pub fn Promise.of<T>(promise: Promise<T>, key: str) -> Promised<T> { Promised<T> { at: "${promise.service}/$key ${promise.name}" } }
-pub fn Kept.holding<T: std.Json>(kept: Kept<T>, value: T) -> Held { Held { at: kept.at.clone(), value: std.json.encode(value) } }
-pub fn Handler.with<In: std.Json, Out>(handler: Handler<In, Out>, input: In) -> Beside { Beside { target: target_of(handler), input: std.json.encode(input) } }
+fn State.of<T>(state: State<T>, key: str) -> State<T> { State<T> { service: state.service.clone(), name: state.name.clone(), key: key.clone() } }
+fn Cell.of<T>(cell: Cell<T>, key: str) -> Cell<T> { Cell<T> { actor: cell.actor.clone(), name: cell.name.clone(), key: key.clone() } }
+fn Promise.of<T>(promise: Promise<T>, key: str) -> Promise<T> { Promise<T> { service: promise.service.clone(), name: promise.name.clone(), key: key.clone() } }
+pub fn State.holding<T: std.Json>(state: State<T>, value: T) -> Held { Held { at: Kept.place(state), value: std.json.encode(value) } }
+pub fn Cell.holding<T: std.Json>(cell: Cell<T>, value: T) -> Held { Held { at: Kept.place(cell), value: std.json.encode(value) } }
+pub fn Handle.with<In: std.Json, Out>(handler: Handle<In, Out>, input: In) -> Beside { Beside { target: target_of(handler), input: std.json.encode(input) } }
 
 @derive(Eq)
 pub enum Outcome<Out> {
@@ -126,13 +127,13 @@ fn never_ends() -> str { "never ends, or takes more than the $LONGEST_STORY step
 /// The id of the call that is explored.
 priv const EXPLORED: str = "inv"
 
-pub fn explore<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start = Start {}) -> Stories<Out> needs { Handlers, Actions, Replay } {
+pub fn explore<In: std.Json, Out: std.Json>(handler: Handle<In, Out>, input: In, start: Start = Start {}) -> Stories<Out> needs { Handlers, Actions, Replay } {
     every_story(handler, input, start, .None)
 }
 
 /// `enough`: so many endings will do, and then the stories are only some of them. `most`: moments to go through.
 /// `has_variants`: also notes what else the handlers could have said, which takes time.
-priv fn every_story<In: std.Json, Out: std.Json>(handler: Handler<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS, has_variants: bool = false) -> Stories<Out> needs { Handlers, Actions, Replay } {
+priv fn every_story<In: std.Json, Out: std.Json>(handler: Handle<In, Out>, input: In, start: Start, doubt: Doubt, enough: u64 = std.u64.MAX, most: u64 = MOST_MOMENTS, has_variants: bool = false) -> Stories<Out> needs { Handlers, Actions, Replay } {
     let first = Story { doubt: doubt.clone(), has_variants }
     for held in start.state { first.state.insert(held.at.clone(), held.value.clone()) }
     first.add(Call { id: EXPLORED.clone(), who: "handler", target: target_of(handler), input: std.json.encode(input), headers: start.headers.clone() })
@@ -211,7 +212,7 @@ fn Story.who_repeats(story: Story) -> Option<str> {
 /// What Restate would refuse to serve.
 priv fn mistake_of(handlers: Vec<Served>) -> Option<str> {
     for one in handlers {
-        if one.kind == .Actor && handlers.any({ other => other.service == one.service && !other.kind.is_of_actor() }) { return .Some("${one.service} is an actor, as ${one.name} is: its other handlers have to be `ActorHandler` or `ActorView`") }
+        if one.kind == .Actor && handlers.any({ other => other.service == one.service && !other.kind.is_of_actor() }) { return .Some("${one.service} is an actor, as ${one.name} is: its other handlers `needs { durable.Actor }` or `{ durable.Committed }`") }
         if one.kind != .Workflow { continue }
         for other in handlers {
             if other.service == one.service && other.name != one.name && other.kind != .Shared { return .Some("${one.service} is a workflow, as ${one.name} is: its other handlers have to be `Shared`, and ${other.name} isn't") }
@@ -363,14 +364,13 @@ fn Story.place(mut story: Story, caller: str, slot: u64, handlers: Vec<Served>) 
     }
     if story.calls[at].entries[slot].result.is_some() { return }
     if is_performed("${target.service}/${target.handler}", target.key) {
-        // Nobody waits for that answer, but whoever is sent an id completes it. For a call see `answer_call`.
-        if story.calls[at].entries[slot].command is .Send { .. } {
-            let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: id.clone() }
-            // When it fails nobody hears of that either.
-            let answered = try Actions.perform(mut call)
-            if answered is .Err(.Retry(why)) { fail Mistake { why: "retries what is sent to $target: only actions are tried again ($why)" } }
-            story.complete(call)?
-        }
+        // Whoever is given an id completes it, and may do so long before it returns. For the answer to a call see `answer_call`.
+        let command: Command = story.calls[at].entries[slot].command
+        if story.calls[at].has_done(command) { return }
+        let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: id.clone() }
+        let answered = try Actions.perform(mut call)
+        if answered is .Err(.Retry(why)) { fail Mistake { why: "retries $target: only actions are tried again ($why)" } }
+        story.complete(call)?
         return
     }
     if !handlers.any({ one => one.service == target.service && one.name == target.handler }) { return }
@@ -725,6 +725,9 @@ fn Story.complete(mut story: Story, asked: Performing) fails { Mistake } {
     }
 }
 
+/// Who was given the ids in this fails: what isn't completed by now never is.
+priv fn Story.take_back(mut story: Story, input: str) { story.completed = story.completed.filter { one => !has_id(input, one.id) } }
+
 /// Whether the id is in the text, and not only the start of another one.
 priv fn has_id(text: str, id: str) -> bool {
     let parts: Vec<str> = std.text.split(text, id)
@@ -755,23 +758,21 @@ fn Story.answer_call(story: Story, at: u64, i: u64, target: Target, input: str, 
         return
     }
     if story.calls[at].entries[i].is_cancelled {
-        next.push(story.with { s => s.settle(at, i, .Err(CANCELLED.clone()), "world: $target is cancelled") })
+        next.push(story.with { s => s.take_back(input); s.settle(at, i, .Err(CANCELLED.clone()), "world: $target is cancelled") })
     }
     if story.spent.failures < bounds.failures {
-        next.push(story.with { s => s.spent.failures += 1; s.settle(at, i, .Err(Failure { message: "${target.service}/${target.handler} failed" }), "world: $target fails") })
+        next.push(story.with { s => s.spent.failures += 1; s.take_back(input); s.settle(at, i, .Err(Failure { message: "${target.service}/${target.handler} failed" }), "world: $target fails") })
     }
     let call = Performing { name: "${target.service}/${target.handler}", key: target.key.clone(), input: input.clone(), once: story.calls[at].callee(i) }
     let answered = try Actions.perform(mut call)
-    let done: Story = story.clone()
-    done.complete(call)?
     match answered {
-        .Err(.ForGood(failure)) => { done.settle(at, i, .Err(failure.clone()), "world: $target fails: ${failure.message}"); next.push(done) },
-        .Err(.Retry(why)) => fail Mistake { why: "retries the call of $target: only actions are tried again ($why)" },
+        .Err(.ForGood(failure)) => next.push(story.with { s => s.settle(at, i, .Err(failure.clone()), "world: $target fails: ${failure.message}") }),
+        .Err(.Retry(why)) => fail Mistake { why: "retries $target: only actions are tried again ($why)" },
         .Ok(_) => match call.output {
             .None => fail Mistake { why: "needs an answer to $target: no `Handlers` here serve it, and the `Actions` of the test have no call.on_call for it" },
             .Some(.Err(failure)) => fail Mistake { why: failure.message.clone() },
             .Some(.Ok(output)) => for answer in every_answer(output, call.others) {
-                next.push(done.with { s => s.settle(at, i, .Ok(.Some(answer.clone())), "world: $target returns $answer") })
+                next.push(story.with { s => s.settle(at, i, .Ok(.Some(answer.clone())), "world: $target returns $answer") })
             },
         },
     }

@@ -1,10 +1,10 @@
 /// A connection of Restate, without a network: what one side has to send, the other one is given.
 namespace durable;
 
-priv const PARCEL: Handler<Nothing, str> = Handler { service: "Post", name: "parcel" }
-priv const PARCEL_OR_NOT: Handler<Nothing, str> = Handler { service: "Post", name: "parcel_or_not" }
-priv const LETTER: Handler<u64, str> = Handler { service: "Post", name: "letter" }
-priv const WEIGH_LETTER: Handler<str, u64> = Handler { service: "Post", name: "weigh" }
+priv const PARCEL: Handle<Nothing, str> = Handle { service: "Post", name: "parcel" }
+priv const PARCEL_OR_NOT: Handle<Nothing, str> = Handle { service: "Post", name: "parcel_or_not" }
+priv const LETTER: Handle<u64, str> = Handle { service: "Post", name: "letter" }
+priv const WEIGH_LETTER: Handle<str, u64> = Handle { service: "Post", name: "weigh" }
 priv const CARRY: Action<Nothing, str> = Action { name: "carry" }
 
 priv layer PostOffice.Handlers: Handlers needs { Journal } {

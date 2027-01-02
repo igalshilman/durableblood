@@ -23,7 +23,7 @@ pub fn send_mail(mail: Mail, once: str) needs { std.sys.Stdio } { std.sys.Stdio.
 
 /// A handler with steps `needs { durable.Journal }`, where Restate saves them. Each step can also end the handler, for example
 /// when an action fails for good. That's `fails { durable.Stop }`, and `?` passes it on.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Welcome.run(address: str) needs { durable.Journal } fails { durable.Stop } {
     send_mail.run(Mail { to: address.clone(), text: "Welcome!" })?
 }

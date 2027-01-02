@@ -1,8 +1,8 @@
 /// Who may ask.
 namespace durable;
 
-priv const SAY: Handler<Nothing, str> = Handler { service: "Echo", name: "say" }
-priv const LOOK_IN: Handler<Nothing, str> = Handler { service: "Tired", name: "look", kind: .View }
+priv const SAY: Handle<Nothing, str> = Handle { service: "Echo", name: "say" }
+priv const LOOK_IN: Handle<Nothing, str> = Handle { service: "Tired", name: "look", kind: .View }
 
 priv layer Guarded.Handlers: Handlers needs { Journal, Actor } {
     fn serve(mut call: Serving) fails { Stop } {

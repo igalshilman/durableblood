@@ -4,12 +4,12 @@ priv const BOOK: Order = Order { id: "1", who: "ann", item: "book", cents: 30 }
 
 test "an order is paid and sent, or neither" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(100)], cancellations: 1 }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(100)], cancellations: 1 }
         durable.check(Shop.buy_handler.of("1"), BOOK, start) { mut stories =>
             stories.expect_always("the money is gone just when it is sent, once") { end =>
-                end.state(MONEY.of("ann")) == .Some(if end.outcome == .Returned(.Sent) { 70 } else { 100 })
+                end.state(Wallet.of("ann").money) == .Some(if end.outcome == .Returned(.Sent) { 70 } else { 100 })
             }
-            stories.expect_always("the order knows") { end => if end.outcome is .Returned(status) { end.state(STATUS.of("1")) == .Some(status) } else { true } }
+            stories.expect_always("the order knows") { end => if end.outcome is .Returned(status) { end.state(Shop.of("1").status) == .Some(status) } else { true } }
             stories.expect_always("one parcel at most, and what was ordered") { end => end.asked(ship_action).len() <= 1 && end.asked(ship_action).all { order => order == BOOK } }
             stories.expect_always("who gets the money back has no parcel") { end => end.outcome != .Returned(.Refused) || end.performed(ship_action).is_empty() || end.asked(call_back_action) == [BOOK] }
             stories.expect_always("and nobody else has it called back") { end => end.outcome == .Returned(.Refused) || end.asked(call_back_action).is_empty() }
@@ -25,25 +25,25 @@ test "an order is paid and sent, or neither" {
 
 test "who is asked again says the same" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(100)], beside: [Shop.buy_handler.of("1").with(BOOK)], failures: 0, crashes: 1 }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(100)], beside: [Shop.buy_handler.of("1").with(BOOK)], failures: 0, crashes: 1 }
         let stories = durable.explore(Shop.buy_handler.of("1"), BOOK, start)
-        stories.expect_always("it is paid once") { end => end.state(MONEY.of("ann")) == .Some(70) }
+        stories.expect_always("it is paid once") { end => end.state(Wallet.of("ann").money) == .Some(70) }
         stories.expect_always("and both hear that it is sent") { end => end.outcomes(Shop.buy_handler).all { outcome => outcome == durable.Outcome<Status>.Returned(.Sent) } }
     }
 }
 
 test "without the money nothing is sent" {
     provide { durable.Anything, Wallet.Handlers } {
-        let stories = durable.explore(Shop.buy_handler.of("1"), BOOK, durable.Start { state: [MONEY.of("ann").holding(29)], failures: 0 })
-        stories.expect_always("it is refused") { end => end.outcome == .Returned(.Refused) && end.asked(ship_action).is_empty() && end.state(MONEY.of("ann")) == .Some(29) }
-        stories.expect_always("the wallet knows that it was asked") { end => end.state(PAID.at("1").of("ann")) == .Some(0) }
+        let stories = durable.explore(Shop.buy_handler.of("1"), BOOK, durable.Start { state: [Wallet.of("ann").money.holding(29)], failures: 0 })
+        stories.expect_always("it is refused") { end => end.outcome == .Returned(.Refused) && end.asked(ship_action).is_empty() && end.state(Wallet.of("ann").money) == .Some(29) }
+        stories.expect_always("the wallet knows that it was asked") { end => end.state(Wallet.of("ann").paid.at("1")) == .Some(0) }
     }
 }
 
 test "what is dear takes the guard" {
     provide { durable.Anything, Wallet.Handlers } {
         let order = Order { cents: 100_00, ..BOOK }
-        let stories = durable.explore(Shop.buy_handler.of("1"), order, durable.Start { state: [MONEY.of("ann").holding(100_00)], failures: 0 })
+        let stories = durable.explore(Shop.buy_handler.of("1"), order, durable.Start { state: [Wallet.of("ann").money.holding(100_00)], failures: 0 })
         stories.expect_always("it is sent when the guard allows it") { end => (end.outcome == .Returned(.Sent)) == end.answers(ALLOWED).contains(true) }
         stories.expect_sometimes("which isn't always") { end => end.answers(ALLOWED) == [false] }
         stories.expect_always("the guard is asked for the right thing") { end => end.asked(ask_guard_action).all { text => text.starts_with("May ann buy book? ") } }
@@ -52,20 +52,20 @@ test "what is dear takes the guard" {
 
 test "a wallet is filled once for each payment, and paid back once" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(5)] }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(5)] }
         durable.check(Wallet.fill_handler.of("ann"), Payment { id: "p", cents: 10 }, start) { mut stories =>
-            stories.expect_always("ten more") { end => end.state(MONEY.of("ann")) == .Some(15) && end.outcome == .Returned(15) && end.state(FILLED.at("p").of("ann")) == .Some(10) }
+            stories.expect_always("ten more") { end => end.state(Wallet.of("ann").money) == .Some(15) && end.outcome == .Returned(15) && end.state(Wallet.of("ann").filled.at("p")) == .Some(10) }
         }
-        let paid = durable.Start { state: [MONEY.of("ann").holding(5), PAID.at("p").of("ann").holding(10)], beside: [Wallet.give_back_handler.of("ann").with("p")] }
+        let paid = durable.Start { state: [Wallet.of("ann").money.holding(5), Wallet.of("ann").paid.at("p").holding(10)], beside: [Wallet.give_back_handler.of("ann").with("p")] }
         durable.check(Wallet.give_back_handler.of("ann"), "p", paid) { mut stories =>
-            stories.expect_always("ten back") { end => end.state(MONEY.of("ann")) == .Some(15) && end.state(PAID.at("p").of("ann")) == .Some(0) }
+            stories.expect_always("ten back") { end => end.state(Wallet.of("ann").money) == .Some(15) && end.state(Wallet.of("ann").paid.at("p")) == .Some(0) }
         }
     }
 }
 
 test "a payment that filled the wallet is no order that was refused" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(100), FILLED.at("1").of("ann").holding(100)], failures: 0, crashes: 0 }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(100), Wallet.of("ann").filled.at("1").holding(100)], failures: 0, crashes: 0 }
         let stories = durable.explore(Shop.buy_handler.of("1"), BOOK, start)
         stories.expect_always("it is sent") { end => end.outcome == .Returned(.Sent) }
     }
@@ -73,7 +73,7 @@ test "a payment that filled the wallet is no order that was refused" {
 
 test "a family hears what it has together" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(5), MONEY.of("bob").holding(7)], failures: 0 }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(5), Wallet.of("bob").money.holding(7)], failures: 0 }
         durable.check(Family.share_handler.of("smith"), ["ann", "bob"], start) { mut stories =>
             stories.expect_always("five and seven") { end => end.outcome == .Returned(12) }
             stories.expect_always("both are told") { end => end.asked(post_action) == ["ann: together you have 12 cents", "bob: together you have 12 cents"] }
@@ -95,7 +95,7 @@ test "who hears nothing from the guard in time may not" {
 
 test "views read" {
     provide { durable.Anything, Wallet.Handlers } {
-        let start = durable.Start { state: [MONEY.of("ann").holding(5), PAID.at("b").of("ann").holding(1), PAID.at("a").of("ann").holding(0)] }
+        let start = durable.Start { state: [Wallet.of("ann").money.holding(5), Wallet.of("ann").paid.at("b").holding(1), Wallet.of("ann").paid.at("a").holding(0)] }
         let money = durable.explore(Wallet.money_handler.of("ann"), durable.Nothing {}, start)
         money.expect_always("the money") { end => end.outcome == .Returned(5) }
         let payments = durable.explore(Wallet.payments_handler.of("ann"), durable.Nothing {}, start)

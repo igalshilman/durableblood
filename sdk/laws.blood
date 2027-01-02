@@ -5,7 +5,7 @@ namespace durable;
 
 /// Stands in for a handler, as `on` does for an action: it isn't run then. With `HANDLER.of(key)`, for
 /// that object only.
-pub fn Performing.on_call<In: std.Json, Out: std.Json>(mut call: Performing, handler: Handler<In, Out>, answer: (In) -> Out fails E) fails E {
+pub fn Performing.on_call<In: std.Json, Out: std.Json>(mut call: Performing, handler: Handle<In, Out>, answer: (In) -> Out fails E) fails E {
     if !handler.key.is_empty() && handler.key != call.key { return }
     let as_action = Action<In, Out> { name: "${handler.service}/${handler.name}" }
     call.on(as_action) { input, _ => answer(input)? }?
@@ -119,13 +119,13 @@ pub fn Ending.rejected<Out, T>(ending: Ending<Out>, awakeable: Awakeable<T>) -> 
 }
 
 /// Whether it is the one that is asked for: any object's, if it doesn't say of which.
-pub fn Handler.is<In, R>(handler: Handler<In, R>, target: Target) -> bool {
+pub fn Handle.is<In, R>(handler: Handle<In, R>, target: Target) -> bool {
     target.service == handler.service && target.handler == handler.name && (handler.key.is_empty() || target.key == handler.key)
 }
 
 /// The inputs a handler called or sent it, in order for each invocation. Whether that worked is another
 /// question. `HANDLER.of(key)` asks about one object.
-pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<In> {
+pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handle<In, R>) -> Vec<In> {
     ending.all_of { entry => match entry.command {
         .Call { target, input, .. } | .Send { target, input, .. } => if handler.is(target) { .Some(input.clone()) } else { .None },
         _ => .None,
@@ -133,20 +133,20 @@ pub fn Ending.called<Out, In: std.Json, R>(ending: Ending<Out>, handler: Handler
 }
 
 /// What came back from the calls of the handler that didn't fail, in order for each invocation.
-pub fn Ending.returned<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<R> {
+pub fn Ending.returned<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handle<In, R>) -> Vec<R> {
     ending.all_of { entry => if entry.command is .Call { target, .. } && handler.is(target) { came_of(entry) } else { .None } }
 }
 
 /// How every invocation of the handler went that ran in the test: those `beside` too.
-pub fn Ending.outcomes<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handler<In, R>) -> Vec<Outcome<R>> {
+pub fn Ending.outcomes<Out, In, R: std.Json>(ending: Ending<Out>, handler: Handle<In, R>) -> Vec<Outcome<R>> {
     let found: Vec<Outcome<R>> = []
     for call in ending.story.calls { if handler.is(call.target) { found.push(outcome_of<R>(ending.story, call.id)) } }
     found
 }
 
-/// What the object holds: `end.state(COUNT.of("book"))`.
-pub fn Ending.state<Out, T: std.Json>(ending: Ending<Out>, kept: Kept<T>) -> Option<T> {
-    let .Some(text) = ending.story.state.get_cloned(kept.at) else { return .None }
+/// What the object holds: `end.state(Stock.of("book").count)`.
+pub fn Ending.state<Out, T: std.Json, K: Kept<T>>(ending: Ending<Out>, kept: K) -> Option<T> {
+    let .Some(text) = ending.story.state.get_cloned(Kept.place(kept)) else { return .None }
     let decoded = try std.json.decode<T>(text)
     match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
 }
@@ -157,9 +157,9 @@ pub fn Ending.names<Out>(ending: Ending<Out>, actor: str, key: str) -> Vec<str> 
     [name[object.len..].clone() for name in ending.story.state.keys_cloned() if name.starts_with(object)]
 }
 
-/// What a promise of a workflow was resolved with: `end.promise(VERIFIED.of("ann"))`.
-pub fn Ending.promise<Out, T: std.Json>(ending: Ending<Out>, promised: Promised<T>) -> Option<T> {
-    let .Some(.Ok(text)) = ending.story.promises.get_cloned(promised.at) else { return .None }
+/// What a promise of a workflow was resolved with: `end.promise(Loan.of("a1").decision)`.
+pub fn Ending.promise<Out, T: std.Json>(ending: Ending<Out>, promise: Promise<T>) -> Option<T> {
+    let .Some(.Ok(text)) = ending.story.promises.get_cloned("${promise.service}/${promise.key} ${promise.name}") else { return .None }
     let decoded = try std.json.decode<T>(text)
     match move decoded { .Ok(value) => .Some(value), .Err(_) => .None }
 }

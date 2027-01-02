@@ -25,7 +25,7 @@ pub fn do_dishes(once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$
 pub fn serve(plate: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] serves $plate") }
 
 /// Returns what was served.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Waiter.order(dish: str) -> str needs { durable.Journal } fails { durable.Stop } {
     let ready: durable.Ticket<str> = READY.create()?
     Kitchen.make.send("main", Job { dish: dish.clone(), tell: ready.id.clone() })?
@@ -34,9 +34,12 @@ pub fn Waiter.order(dish: str) -> str needs { durable.Journal } fails { durable.
     plate
 }
 
-/// An object, so that each kitchen makes one dish at a time.
-@derive(durable.Exclusive)
-pub fn Kitchen.make(job: Job) needs { durable.Object } fails { durable.Stop } {
+/// It stores nothing. It is an object so that each kitchen makes one dish at a time.
+@derive(durable.Object, Copy)
+pub struct Kitchen {}
+
+@derive(durable.Handler)
+pub fn Kitchen.make(_kitchen: Kitchen, job: Job) needs { durable.Exclusive } fails { durable.Stop } {
     let cooked = try cook.run(job.dish)
     match cooked {
         .Ok(plate) => READY.resolve(job.tell, plate)?,

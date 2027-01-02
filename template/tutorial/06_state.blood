@@ -1,43 +1,47 @@
 /// # 6. Remembering
 ///
-/// An **object** stores data under a key. Here the key is a customer, and the data is their points. `Exclusive` handlers of an
-/// object run one at a time for each key, so nobody else can change the points between `get` and `set`. `Shared` handlers can run at
-/// the same time as others, and only read.
+/// An **object** stores data under a key. Here the key is a customer, and the data is their points. What it stores is a struct with
+/// `@derive(durable.Object)`, and each `durable.State` in it is a value of its own. Its handlers are named after the struct and take it
+/// first: `points.total.get()?` is the number of points of whoever the handler was called for.
 ///
-/// What a handler `needs` says what it may do with the data. `durable.Object` is the journal plus reading and writing, for `Exclusive`
-/// handlers. `durable.View` is the journal plus reading, for `Shared` ones. So a `Shared` handler that writes doesn't compile.
+/// What a handler `needs` says what it may do with the data:
+///
+/// - `durable.Exclusive` may read and write. Such handlers run one at a time for each key, so nobody else can change the points between
+///   `get` and `set`.
+/// - `durable.Shared` may only read, and runs at the same time as others. One that writes doesn't compile.
 ///
 /// In a test you **set the state directly** with `durable.Start { state: [..] }`, so you don't need calls to get there. That makes
 /// it cheap to test the limits. A law can then look at the state at the end, and not only at what the handler returned.
 namespace tutorial.state;
 
-pub const POINTS: durable.State<u64> = durable.State { service: "Points", name: "points" }
+@derive(durable.Object)
+pub struct Points { total: durable.State<u64> }
 
 /// Returns the new number of points.
-@derive(durable.Exclusive)
-pub fn Points.add(more: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
+@derive(durable.Handler)
+pub fn Points.add(points: Points, more: u64) -> u64 needs { durable.Exclusive } fails { durable.Stop } {
     // `get` returns `None` when nothing is stored yet.
-    let points: u64 = (POINTS.get()? ?? 0).saturating_add(more)
-    POINTS.set(points)?
-    points
+    let total: u64 = (points.total.get()? ?? 0).saturating_add(more)
+    points.total.set(total)?
+    total
 }
 
 /// Returns whether there were enough points.
-@derive(durable.Exclusive)
-pub fn Points.spend(cost: u64) -> bool needs { durable.Object } fails { durable.Stop } {
-    let points: u64 = POINTS.get()? ?? 0
-    if points < cost { return false }
-    POINTS.set(points - cost)?
+@derive(durable.Handler)
+pub fn Points.spend(points: Points, cost: u64) -> bool needs { durable.Exclusive } fails { durable.Stop } {
+    let total: u64 = points.total.get()? ?? 0
+    if total < cost { return false }
+    points.total.set(total - cost)?
     true
 }
 
-@derive(durable.Shared)
-pub fn Points.balance() -> u64 needs { durable.View } fails { durable.Stop } { POINTS.get()? ?? 0 }
+@derive(durable.Handler)
+pub fn Points.balance(points: Points) -> u64 needs { durable.Shared } fails { durable.Stop } { points.total.get()? ?? 0 }
 
 pub bundle Points.Handlers = { durable.Nobody.Serves, Points.add.Serves, Points.spend.Serves, Points.balance.Serves }
 
-/// The points stored under the key "ann".
-priv const ANNS_POINTS: durable.Kept<u64> = POINTS.of("ann")
+/// The points stored under the key "ann". `Points.of(key)` is the struct that the handlers of that customer get.
+priv const ANNS_POINTS: durable.State<u64> = Points.of("ann").total
 
 /// Starts a test with this many points for Ann.
 priv fn ann_has(points: u64) -> durable.Start { durable.Start { state: [ANNS_POINTS.holding(points)] } }
@@ -81,7 +85,7 @@ test "customers don't share points" {
     }
 }
 
-// Try it: write `points <= cost` instead of `points < cost`. The test that spends 3 of 10 points still passes. The one that spends
+// Try it: write `total <= cost` instead of `total < cost`. The test that spends 3 of 10 points still passes. The one that spends
 // 3 of 3 fails, which is why limits deserve tests of their own.
 //
-// And this: call `POINTS.set(0)?` in `Points.balance`. The compiler says that it needs `durable.Writes`, and `durable.View` doesn't have that.
+// And this: call `points.total.set(0)?` in `Points.balance`. The compiler says that it needs `durable.Writes`, and `durable.Shared` doesn't have that.

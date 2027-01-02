@@ -8,8 +8,8 @@
 """
 import glob, os, re, subprocess, sys
 
-DECLARED = re.compile(r"const (\w+): durable\.(State|Awakeable|Promise|Cell)<.*?> = durable\.\w+ \{(.*?)\}", re.S)
-DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Service|Exclusive|Shared|Workflow|ActorHandler|ActorView)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
+AWAKEABLE = re.compile(r'const (\w+): durable\.Awakeable<.*?> = durable\.Awakeable \{ *name: "(.*?)"')
+DERIVED = re.compile(r"@derive\(durable\.(Act|ActForever|Handler|PrivateHandler)\)\s+(?:@.*\s+)*(?:pub |priv )?fn ([\w.]+)\(([^{]*?(?:needs \{[^}]*\}|\{))")
 
 # --- What there is
 
@@ -44,13 +44,11 @@ def lint(homes):
     found = []
     for home in homes:
         code, name, taken = sources(home), name_of(home), {}
-        for const, kind, fields in DECLARED.findall(code):
-            service, called = (re.search(rf'\b(?:{field}): "(.*?)"', fields) for field in ("service|actor", "name"))
-            known_as = kind, service and service[1], called and called[1]
-            if known_as in taken: found.append(f"{of(home)}{taken[known_as]} and {const} go by the same name, {called and called[1]!r}")
-            taken[known_as] = const
+        for const, called in AWAKEABLE.findall(code):
+            if called in taken: found.append(f"{of(home)}{taken[called]} and {const} go by the same name, {called!r}")
+            taken[called] = const
         for kind, function, _ in DERIVED.findall(code):
-            layer = f"{function}.Acts" if kind in ("Act", "ActForever") else f"{function}.Serves"
+            layer = f"{function}.Serves" if kind.endswith("Handler") else f"{function}.Acts"
             if not re.search(rf"(?<![\w.])(?:{name}\.\w+\.)?{re.escape(layer)}\b", code): found.append(f"{of(home)}no bundle has {layer}, so nobody does it")
     return found
 

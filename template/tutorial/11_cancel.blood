@@ -14,28 +14,31 @@
 /// starts. You have to ask for both, because not every handler has something to undo.
 namespace tutorial.cancel;
 
-/// How many bikes are free. The key is the city.
-pub const FREE: durable.State<u64> = durable.State { service: "Bikes", name: "free" }
+@derive(durable.Object)
+pub struct Bikes {
+    /// How many bikes are free. The key is the city.
+    free: durable.State<u64>,
+}
 
 pub const RETURNED: durable.Awakeable<durable.Nothing> = durable.Awakeable { name: "returned" }
 
 /// Takes a bike if there is one, and returns whether there was.
-@derive(durable.Exclusive)
-pub fn Bikes.take() -> bool needs { durable.Object } fails { durable.Stop } {
-    let free: u64 = FREE.get()? ?? 0
+@derive(durable.Handler)
+pub fn Bikes.take(bikes: Bikes) -> bool needs { durable.Exclusive } fails { durable.Stop } {
+    let free: u64 = bikes.free.get()? ?? 0
     if free == 0 { return false }
-    FREE.set(free - 1)?
+    bikes.free.set(free - 1)?
     true
 }
 
-@derive(durable.Exclusive)
-pub fn Bikes.give_back() needs { durable.Object } fails { durable.Stop } { FREE.set((FREE.get()? ?? 0).saturating_add(1))? }
+@derive(durable.Handler)
+pub fn Bikes.give_back(bikes: Bikes) needs { durable.Exclusive } fails { durable.Stop } { bikes.free.set((bikes.free.get()? ?? 0).saturating_add(1))? }
 
 /// Opens the lock. The bike uses the id `returned` to report that it's back.
 @derive(durable.Act)
 pub fn unlock_bike(returned: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] it is open, until $returned") }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Ride.run(city: str) needs { durable.Journal } fails { durable.Stop } {
     if !Bikes.take.call(city)? { fail .Failed(durable.Failure { message: "no bike", code: 410 }) }
     // `try` keeps the result for later, whether the ride worked, failed or was cancelled. The bike goes back in all three cases, and
@@ -53,7 +56,7 @@ priv fn ride() needs { durable.Journal } fails { durable.Stop } {
 
 pub bundle Ride.Handlers = { durable.Nobody.Serves, Ride.run.Serves, Bikes.take.Serves, Bikes.give_back.Serves }
 
-priv const FREE_IN_ROME: durable.Kept<u64> = FREE.of("rome")
+priv const FREE_IN_ROME: durable.State<u64> = Bikes.of("rome").free
 
 test "the bike is always given back" {
     provide { durable.Anything, Ride.Handlers } {

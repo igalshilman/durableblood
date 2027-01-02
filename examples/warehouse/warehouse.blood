@@ -1,14 +1,14 @@
 /// A warehouse that keeps its stock in SQL tables. Each warehouse is an actor, with a database of its own.
 namespace warehouse;
 
-pub const STOCK: sql.Tables = sql.Tables {
-    actor: "Warehouse", name: "stock",
-    schema: [
-        "CREATE TABLE items (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)",
-        "CREATE TABLE moves (id TEXT PRIMARY KEY, sku TEXT NOT NULL, qty INTEGER NOT NULL)",
-        "CREATE INDEX moves_of_item ON moves (sku)",
-    ],
-}
+@derive(durable.Object)
+pub struct Warehouse { stock: sql.Tables }
+
+pub const SCHEMA: Vec<str> = [
+    "CREATE TABLE items (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)",
+    "CREATE TABLE moves (id TEXT PRIMARY KEY, sku TEXT NOT NULL, qty INTEGER NOT NULL)",
+    "CREATE INDEX moves_of_item ON moves (sku)",
+]
 
 /// So many of it come in, or go out if it is less than zero. `id`: for whoever asks twice.
 @derive(std.Json, Eq, Show, std.Draw)
@@ -23,16 +23,16 @@ pub struct Line { pub sku: str, pub qty: i64, pub moves: u64 }
 const FEW: i64 = 3
 
 /// Books the move, and gives what is there after it.
-@derive(durable.ActorHandler)
-pub fn Warehouse.book(asked: Move) -> i64 needs { durable.Actor } fails { durable.Stop } {
-    let stock: sql.Db = STOCK.open()?
-    let there: i64 = (stock.first<Item>("SELECT sku, qty FROM items WHERE sku = ?", [sql.value(asked.sku)])? ?? Item { sku: "", qty: 0 }).qty
-    if stock.first<Move>("SELECT id, sku, qty FROM moves WHERE id = ?", [sql.value(asked.id)])? is .Some(_) { return there }
+@derive(durable.Handler)
+pub fn Warehouse.book(warehouse: Warehouse, asked: Move) -> i64 needs { durable.Actor } fails { durable.Stop } {
+    let db: sql.Db = warehouse.stock.open(SCHEMA)?
+    let there: i64 = (db.first<Item>("SELECT sku, qty FROM items WHERE sku = ?", [sql.value(asked.sku)])? ?? Item { sku: "", qty: 0 }).qty
+    if db.first<Move>("SELECT id, sku, qty FROM moves WHERE id = ?", [sql.value(asked.id)])? is .Some(_) { return there }
     if there + asked.qty < 0 { fail .Failed(durable.Failure { message: "there are $there of ${asked.sku}", code: 409 }) }
 
     // The move and the message are one commit.
     let messages: Vec<durable.Write> = if asked.qty < 0 && there + asked.qty < FEW { [Buyer.order.message(Item { sku: asked.sku.clone(), qty: 10 })] } else { [] }
-    stock.commit([
+    db.commit([
         sql.run("INSERT INTO moves (id, sku, qty) VALUES (?, ?, ?)", [sql.value(asked.id), sql.value(asked.sku), sql.value(asked.qty)]),
         sql.run("INSERT INTO items (sku, qty) VALUES (?, ?) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty", [sql.value(asked.sku), sql.value(asked.qty)]),
     ], messages)?
@@ -40,13 +40,13 @@ pub fn Warehouse.book(asked: Move) -> i64 needs { durable.Actor } fails { durabl
 }
 
 /// What there is of everything, and how often it was moved.
-@derive(durable.ActorView)
-pub fn Warehouse.report() -> Vec<Line> needs { durable.Committed } fails { durable.Stop } {
-    let db: sql.Db = STOCK.open()?
+@derive(durable.Handler)
+pub fn Warehouse.report(warehouse: Warehouse) -> Vec<Line> needs { durable.Committed } fails { durable.Stop } {
+    let db: sql.Db = warehouse.stock.open(SCHEMA)?
     db.query<Line>("SELECT sku, items.qty AS qty, count(*) AS moves FROM items JOIN moves USING (sku) GROUP BY sku ORDER BY sku")?
 }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Buyer.order(item: Item) needs { durable.Journal } fails { durable.Stop } { buy.run(item)? }
 
 pub bundle Warehouse.Handlers = { durable.Nobody.Serves, Warehouse.book.Serves, Warehouse.report.Serves, Buyer.order.Serves }

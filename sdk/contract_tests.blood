@@ -17,32 +17,33 @@ priv fn Yard.weigh(load: Load, @durable.Act(at_most: 2) once: str) -> u64 needs 
 @derive(ActForever)
 priv fn Yard.ring(_once: str) needs { Yard } { Yard.note("ring") }
 
-@derive(Service)
+@derive(Handler)
 priv fn Post.send(load: Load) -> u64 needs { Journal } fails { Stop } {
     let grams: u64 = Yard.weigh.run(load)?
     let ringing: Future<Nothing> = Yard.ring.start()?
     let _ = ringing.wait()?
     Yard.ring.run()?
-    let _ = Depot.keep.until_done(load.to, grams)?
+    let _ = Depot.store.until_done(load.to, grams)?
     Depot.clear.until_done("bob")?
-    Depot.keep.send(load.to, 1)?
-    Depot.keep.send_later(load.to, 2, 500)?
+    Depot.store.send(load.to, 1)?
+    Depot.store.send_later(load.to, 2, 500)?
     Depot.clear.call(load.to)?
-    let kept: Future<u64> = Depot.kept.start(load.to)?
+    let kept: Future<u64> = Depot.weight.start(load.to)?
     kept.wait()?
 }
 
-priv const GRAMS: State<u64> = State { service: "Depot", name: "grams" }
+@derive(Object)
+priv struct Depot { grams: State<u64> }
 
-@derive(Exclusive)
-priv fn Depot.keep(more: u64) -> u64 needs { Object } fails { Stop } { let all: u64 = (GRAMS.get()? ?? 0) + more; GRAMS.set(all)?; all }
-@derive(Exclusive)
-priv fn Depot.clear() needs { Object } fails { Stop } { GRAMS.clear()? }
-@derive(Shared)
-priv fn Depot.kept() -> u64 needs { View } fails { Stop } { GRAMS.get()? ?? 0 }
+@derive(Handler)
+priv fn Depot.store(depot: Depot, more: u64) -> u64 needs { Exclusive } fails { Stop } { let all: u64 = (depot.grams.get()? ?? 0) + more; depot.grams.set(all)?; all }
+@derive(PrivateHandler)
+priv fn Depot.clear(depot: Depot) needs { Exclusive } fails { Stop } { depot.grams.clear()? }
+@derive(Handler)
+priv fn Depot.weight(depot: Depot) -> u64 needs { Shared } fails { Stop } { depot.grams.get()? ?? 0 }
 
 /// It only reads, so a test of it needs no journal: see `Scales.Say`.
-priv fn is_crowded() -> bool needs { Reads } fails { Stop } { (GRAMS.get()? ?? 0) >= 1_000 }
+priv fn is_crowded(depot: Depot) -> bool needs { Reads } fails { Stop } { (depot.grams.get()? ?? 0) >= 1_000 }
 
 priv layer Scales.Say(json: str): Reads {
     fn kept(_service: str, _name: str) -> Option<str> { .Some(json.clone()) }
@@ -50,12 +51,12 @@ priv layer Scales.Say(json: str): Reads {
 }
 
 test "what only reads is tested with what it reads" {
-    for (json, is_it) in [("999", false), ("1000", true)] { provide { Scales.Say(json) } { assert is_crowded()? == is_it } }
-    let why = provide { Scales.Say("heavy") } { try is_crowded() }
+    for (json, is_it) in [("999", false), ("1000", true)] { provide { Scales.Say(json) } { assert is_crowded(Depot.of(""))? == is_it } }
+    let why = provide { Scales.Say("heavy") } { try is_crowded(Depot.of("")) }
     assert why is .Err(.Failed(_))
 }
 
-priv bundle Post.Handlers = { Nobody.Serves, Post.send.Serves, Depot.keep.Serves, Depot.clear.Serves, Depot.kept.Serves }
+priv bundle Post.Handlers = { Nobody.Serves, Post.send.Serves, Depot.store.Serves, Depot.clear.Serves, Depot.weight.Serves }
 priv bundle Yard.Acts = { Nobody.Acts, Yard.weigh.Acts, Yard.ring.Acts }
 
 priv fn a_load(grams: u64) -> Load { Load { to: "ann", grams } }
@@ -75,9 +76,9 @@ test "a function is an action with its name, and tried as it says" {
 
 test "a function is a handler with its name, and the kind" {
     assert Post.send_handler.service == "Post" && Post.send_handler.name == "send" && Post.send_handler.kind == .Service
-    assert Depot.keep_handler.service == "Depot" && Depot.keep_handler.name == "keep" && Depot.keep_handler.kind == .Exclusive
+    assert Depot.store_handler.service == "Depot" && Depot.store_handler.name == "store" && Depot.store_handler.kind == .Exclusive
     assert Depot.clear_handler.service == "Depot" && Depot.clear_handler.name == "clear" && Depot.clear_handler.kind == .Exclusive
-    assert Depot.kept_handler.service == "Depot" && Depot.kept_handler.name == "kept" && Depot.kept_handler.kind == .Shared
+    assert Depot.weight_handler.service == "Depot" && Depot.weight_handler.name == "weight" && Depot.weight_handler.kind == .Shared
 }
 
 test "each is served by its own layer, and discovered" {
@@ -86,9 +87,85 @@ test "each is served by its own layer, and discovered" {
         Handlers.serve(mut call)?
         assert call.output.is_none()
         assert call.served.len() == 4
-        for (service, name, kind) in [("Post", "send", Kind.Service), ("Depot", "keep", .Exclusive), ("Depot", "clear", .Exclusive), ("Depot", "kept", .Shared)] {
-            assert call.served.any { one => one.service == service && one.name == name && one.kind == kind }
+        for (service, name, kind, is_private) in [("Post", "send", Kind.Service, false), ("Depot", "store", .Exclusive, false), ("Depot", "clear", .Exclusive, true), ("Depot", "weight", .Shared, false)] {
+            assert call.served.any { one => one.service == service && one.name == name && one.kind == kind && one.is_private == is_private }
         }
+    }
+}
+
+test "Restate is told who is private" {
+    provide { Journal.Model, Post.Handlers } {
+        let .Some(said) = answer_to(Door { path: "/discover" }) else { assert false; return }
+        let told: str = std.text.from_utf8_lossy(said.body.view_of())
+        // Restate knows the word since the third version of this.
+        assert said.content_type == "application/vnd.restate.endpointmanifest.v3+json"
+        assert told.contains("{\"name\":\"clear\",\"ty\":\"EXCLUSIVE\",\"ingressPrivate\":true,")
+        assert std.text.split(told, "ingressPrivate").len() == 2
+    }
+}
+
+// --- What an object keeps is for its own handlers
+
+/// It looks into the depot of somebody else, which only works in a test.
+@derive(Handler)
+priv fn Depot.spy(_depot: Depot) -> u64 needs { Shared } fails { Stop } { Depot.of("bob").grams.get()? ?? 0 }
+
+test "a handler gets at what its own object keeps, and no other" {
+    provide { Journal.Model, Nobody.Serves, Depot.spy.Serves, Depot.weight.Serves, Nobody.Acts } {
+        let start = Start { state: [Depot.of("ann").grams.holding(3), Depot.of("bob").grams.holding(5)] }
+        let hers = explore(Depot.weight_handler.of("ann"), Nothing {}, start)
+        hers.expect_always("her own") { end => end.outcome == .Returned(3) && end.state(Depot.of("bob").grams) == .Some(5) }
+        let told: str = explore(Depot.spy_handler.of("ann"), Nothing {}, start).counterexample({ _ => true }) ?? ""
+        assert told.contains("and that is of Depot/bob: only its handlers can")
+    }
+}
+
+// --- A handler that says something before it returns
+
+priv const ABOARD: Awakeable<Nothing> = Awakeable { name: "aboard" }
+
+@derive(Handler)
+priv fn Ferry.leave() -> bool needs { Journal } fails { Stop } {
+    let aboard: Ticket<Nothing> = ABOARD.create()?
+    let trip: Future<Nothing> = Ferry.sail.start(aboard.id)?
+    if first([aboard.future.slot(), trip.slot()])? == 1 { return false }
+    let _ = trip.wait()?
+    true
+}
+
+@derive(Handler)
+priv fn Ferry.sail(aboard: str) needs { Journal } fails { Stop } {
+    ABOARD.resolve(aboard, Nothing {})?
+    sleep(1_000)?
+}
+
+/// It only listens for one of both.
+@derive(Handler)
+priv fn Ferry.trust() needs { Journal } fails { Stop } {
+    let aboard: Ticket<Nothing> = ABOARD.create()?
+    let _trip: Future<Nothing> = Ferry.sail.start(aboard.id)?
+    let _ = aboard.future.wait()?
+}
+
+/// The test answers in its place.
+priv layer Ferry.World: Actions { fn perform(mut call: Performing) fails { Trouble } { call.any_call(Ferry.sail_handler) } }
+
+/// Restate tells of both, and either may get there first.
+priv fn hears_both_ways() needs { Handlers, Actions, Replay, std.test.Asserts, std.sys.Stdio } {
+    let stories = explore(Ferry.leave_handler, Nothing {})
+    stories.expect_sometimes("it hears first that they are aboard") { end => end.outcome == .Returned(true) }
+    stories.expect_sometimes("it hears first that the trip is over") { end => end.outcome == .Returned(false) }
+}
+
+test "who answers for a handler completes an awakeable before it returns, as that would" {
+    provide { Journal.Model, Nobody.Serves, Ferry.leave.Serves, Ferry.World } { hears_both_ways() }
+    provide { Journal.Model, Nobody.Serves, Ferry.leave.Serves, Ferry.sail.Serves, Nobody.Acts } { hears_both_ways() }
+}
+
+test "who fails may have told nobody" {
+    provide { Journal.Model, Nobody.Serves, Ferry.trust.Serves, Ferry.World } {
+        let told: str = explore(Ferry.trust_handler, Nothing {}, Start { early: 1 }).counterexample({ end => end.outcome == .Returned(Nothing {}) || end.was_cancelled() }) ?? ""
+        assert told.contains("Ferry/sail fails") && told.contains("STUCK")
     }
 }
 
@@ -129,7 +206,7 @@ test "handlers call actions and each other through the functions" {
         stories.expect_sometimes("the later one comes after it") { end => end.outcome == .Returned(2) }
         stories.expect_always("all of it") { end =>
             end.performed(Yard.weigh_action) == [a_load(4)] && end.performed(Yard.ring_action).len() == 2
-                && end.called(Depot.keep_handler.of("ann")) == [5, 1, 2] && end.called(Depot.clear_handler.of("ann")).len() == 1
+                && end.called(Depot.store_handler.of("ann")) == [5, 1, 2] && end.called(Depot.clear_handler.of("ann")).len() == 1
         }
         stories.expect_always("later is later") { end => end.time() >= 500 }
     }
@@ -140,7 +217,7 @@ priv const GRAMS_IN_WORDS: State<str> = State { service: "Depot", name: "grams" 
 
 test "state that no longer decodes waits for a version that can read it" {
     provide { Anything, Post.Handlers } {
-        let stories = explore(Depot.kept_handler.of("here"), Nothing {}, Start { state: [GRAMS_IN_WORDS.of("here").holding("heavy")] })
+        let stories = explore(Depot.weight_handler.of("here"), Nothing {}, Start { state: [GRAMS_IN_WORDS.of("here").holding("heavy")] })
         assert (stories.counterexample({ _ => true }) ?? "").contains("WRONG: not the type it was declared with: \"heavy\"")
     }
 }

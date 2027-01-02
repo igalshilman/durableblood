@@ -9,8 +9,8 @@ priv struct Item { priv name: str, priv size: Size, priv is_gift: bool }
 priv struct Parcel { priv to: str, priv items: Vec<Item>, priv cents: u64, priv note: Option<str> }
 
 priv const SEND: Action<Parcel, Nothing> = Action { name: "send" }
-priv const PRINT: Handler<str, Nothing> = Handler { service: "Office", name: "print" }
-priv const STAMP: Handler<u64, u64> = Handler { service: "Desk", name: "stamp", kind: .Exclusive }
+priv const PRINT: Handle<str, Nothing> = Handle { service: "Office", name: "print" }
+priv const STAMP: Handle<u64, u64> = Handle { service: "Desk", name: "stamp", kind: .Exclusive }
 priv const COUNT: State<u64> = State { service: "Desk", name: "count" }
 
 priv fn parcel() -> Parcel {
@@ -65,8 +65,8 @@ test "one part is changed, and the rest is as it was" {
 /// Two that go by the same name.
 priv const FIRST: Action<u64, u64> = Action { name: "add" }
 priv const SECOND: Action<u64, u64> = Action { name: "add" }
-priv const ONE: Handler<u64, u64> = Handler { service: "Twice", name: "one" }
-priv const ONE_AGAIN: Handler<u64, u64> = Handler { service: "Twice", name: "one" }
+priv const ONE: Handle<u64, u64> = Handle { service: "Twice", name: "one" }
+priv const ONE_AGAIN: Handle<u64, u64> = Handle { service: "Twice", name: "one" }
 priv layer Twice.Handlers(is_served_twice: bool): Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(ONE) { n => FIRST.run(n)? }?
@@ -85,8 +85,8 @@ test "a name is for one" {
 }
 
 /// Prints, stamps, counts, sends: every way to say something.
-priv const RUN: Handler<u64, str> = Handler { service: "Office", name: "run" }
-priv layer Office.Handlers: Handlers needs { Object } {
+priv const RUN: Handle<u64, str> = Handle { service: "Office", name: "run" }
+priv layer Office.Handlers: Handlers needs { Exclusive } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(RUN) { n =>
             let _ = STAMP.of("a").call(n)?

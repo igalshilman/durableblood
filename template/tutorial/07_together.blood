@@ -7,42 +7,45 @@
 /// `expect_at_any_moment` checks a rule after every step, where `expect_always` only looks at the end.
 namespace tutorial.together;
 
-/// The guests who have a seat. The key is the show.
-pub const GUESTS: durable.State<Vec<str>> = durable.State { service: "Seats", name: "guests" }
+@derive(durable.Object)
+pub struct Seats {
+    /// The guests who have a seat. The key is the show.
+    guests: durable.State<Vec<str>>,
+}
 
 pub const SEATS: u64 = 2
 
 /// Takes a seat if there is one, and returns whether there was.
-@derive(durable.Exclusive)
-pub fn Seats.take(guest: str) -> bool needs { durable.Object } fails { durable.Stop } {
-    let guests: Vec<str> = GUESTS.get()? ?? []
+@derive(durable.Handler)
+pub fn Seats.take(seats: Seats, guest: str) -> bool needs { durable.Exclusive } fails { durable.Stop } {
+    let guests: Vec<str> = seats.guests.get()? ?? []
     if guests.len() >= SEATS { return false }
     guests.push(guest.clone())
-    GUESTS.set(guests)?
+    seats.guests.set(guests)?
     true
 }
 
 /// Returns whether a seat is free, without taking it.
-@derive(durable.Shared)
-pub fn Seats.are_left() -> bool needs { durable.View } fails { durable.Stop } { (GUESTS.get()? ?? []).len() < SEATS }
+@derive(durable.Handler)
+pub fn Seats.are_left(seats: Seats) -> bool needs { durable.Shared } fails { durable.Stop } { (seats.guests.get()? ?? []).len() < SEATS }
 
 /// Takes a seat without checking. The caller has to know that one is free.
-@derive(durable.Exclusive)
-pub fn Seats.sit(guest: str) needs { durable.Object } fails { durable.Stop } {
-    let guests: Vec<str> = GUESTS.get()? ?? []
+@derive(durable.Handler)
+pub fn Seats.sit(seats: Seats, guest: str) needs { durable.Exclusive } fails { durable.Stop } {
+    let guests: Vec<str> = seats.guests.get()? ?? []
     guests.push(guest.clone())
-    GUESTS.set(guests)?
+    seats.guests.set(guests)?
 }
 
 /// Returns a ticket, or fails when the show is sold out.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Cinema.visit(guest: str) -> str needs { durable.Journal } fails { durable.Stop } {
     if !Seats.take.call("tonight", guest)? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
     "a seat for $guest"
 }
 
 /// The same with a bug: it checks for a seat first and takes it afterwards. In between, somebody else can take the last one.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Cinema.rush(guest: str) -> str needs { durable.Journal } fails { durable.Stop } {
     if !Seats.are_left.call("tonight")? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
     Seats.sit.call("tonight", guest)?
@@ -51,7 +54,7 @@ pub fn Cinema.rush(guest: str) -> str needs { durable.Journal } fails { durable.
 
 pub bundle Cinema.Handlers = { durable.Nobody.Serves, Cinema.visit.Serves, Cinema.rush.Serves, Seats.take.Serves, Seats.are_left.Serves, Seats.sit.Serves }
 
-priv const TONIGHT: durable.Kept<Vec<str>> = GUESTS.of("tonight")
+priv const TONIGHT: durable.State<Vec<str>> = Seats.of("tonight").guests
 
 /// How many callers got a ticket. `end.outcomes(handler)` has the result of every call to it.
 priv fn tickets(end: durable.Ending<str>) -> u64 {

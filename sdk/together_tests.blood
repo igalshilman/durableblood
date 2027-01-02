@@ -1,18 +1,18 @@
 /// Handlers that call each other, and run at the same time.
 namespace durable;
 
-priv const PUT: Handler<u64, u64> = Handler { service: "Box", name: "put", kind: .Exclusive }
+priv const PUT: Handle<u64, u64> = Handle { service: "Box", name: "put", kind: .Exclusive }
 /// Two steps, with something slow in between.
-priv const MOVE: Handler<str, u64> = Handler { service: "Box", name: "move", kind: .Exclusive }
-priv const LOOK: Handler<Nothing, u64> = Handler { service: "Box", name: "look", kind: .Shared }
+priv const MOVE: Handle<str, u64> = Handle { service: "Box", name: "move", kind: .Exclusive }
+priv const LOOK: Handle<Nothing, u64> = Handle { service: "Box", name: "look", kind: .Shared }
 priv const HELD: State<u64> = State { service: "Box", name: "held" }
 priv const WEIGH: Action<u64, u64> = Action { name: "weigh" }
 /// Reads, does something slow, and writes: what two of them do at once gets lost.
-priv const CARELESS: Handler<u64, u64> = Handler { service: "Careless", name: "add" }
-priv const PATIENT: Handler<u64, u64> = Handler { service: "Careless", name: "wait" }
-priv const LATER: Handler<u64, u64> = Handler { service: "Careless", name: "later" }
+priv const CARELESS: Handle<u64, u64> = Handle { service: "Careless", name: "add" }
+priv const PATIENT: Handle<u64, u64> = Handle { service: "Careless", name: "wait" }
+priv const LATER: Handle<u64, u64> = Handle { service: "Careless", name: "later" }
 
-priv layer Box.Handlers: Handlers needs { Object } {
+priv layer Box.Handlers: Handlers needs { Exclusive } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(PUT) { n => put(n)? }?
         call.on(MOVE) { to => move_to(to)? }?
@@ -26,7 +26,7 @@ priv layer Box.Handlers: Handlers needs { Object } {
 
 priv fn put(n: u64) -> u64 needs { Journal, Writes } fails { Stop } { let weighed: u64 = WEIGH.run(n)?; HELD.set(weighed)?; weighed }
 
-priv fn move_to(to: str) -> u64 needs { Object } fails { Stop } {
+priv fn move_to(to: str) -> u64 needs { Exclusive } fails { Stop } {
     let n: u64 = HELD.get()? ?? 0
     HELD.set(0)?
     PUT.of(to).call(n)?
@@ -108,7 +108,7 @@ test "what is cancelled before it starts never does, and only who waits for it h
 priv enum Weighing { Before, After }
 
 /// Calls until it has worked.
-priv const SURELY: Handler<u64, u64> = Handler { service: "Surely", name: "put" }
+priv const SURELY: Handle<u64, u64> = Handle { service: "Surely", name: "put" }
 
 test "what has to be done is asked for again when it was cancelled, and not when it failed" {
     provide { Journal.Model, Box.Handlers, Scales } {
@@ -126,22 +126,22 @@ test "what has to be done is asked for again when it was cancelled, and not when
 priv const LEFT: State<u64> = State { service: "Scale", name: "left" }
 priv const RIGHT: State<u64> = State { service: "Scale", name: "right" }
 /// Moves ten from left to right, and may tell somebody in between.
-priv const SHIFT: Handler<bool, Nothing> = Handler { service: "Scale", name: "shift", kind: .Exclusive }
-priv const SUM: Handler<Nothing, u64> = Handler { service: "Scale", name: "sum", kind: .Shared }
+priv const SHIFT: Handle<bool, Nothing> = Handle { service: "Scale", name: "shift", kind: .Exclusive }
+priv const SUM: Handle<Nothing, u64> = Handle { service: "Scale", name: "sum", kind: .Shared }
 
 /// Whoever is first decides.
 priv const CHOICE: Promise<u64> = Promise { service: "Vote", name: "choice" }
-priv const VOTE: Handler<Nothing, u64> = Handler { service: "Vote", name: "run", kind: .Workflow }
-priv const CHOOSE: Handler<u64, bool> = Handler { service: "Vote", name: "choose", kind: .Shared }
+priv const VOTE: Handle<Nothing, u64> = Handle { service: "Vote", name: "run", kind: .Workflow }
+priv const CHOOSE: Handle<u64, bool> = Handle { service: "Vote", name: "choose", kind: .Shared }
 
 /// Puts something in the list, or has another one do it.
-priv const ADD_NOTE: Handler<u64, Nothing> = Handler { service: "List", name: "note", kind: .Exclusive }
+priv const ADD_NOTE: Handle<u64, Nothing> = Handle { service: "List", name: "note", kind: .Exclusive }
 priv const NOTED: State<Vec<u64>> = State { service: "List", name: "noted" }
-priv const TWICE: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "twice" }
-priv const ONE_AND_ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "one and another" }
-priv const ANOTHER: Handler<Nothing, Nothing> = Handler { service: "Notes", name: "another" }
+priv const TWICE: Handle<Nothing, Nothing> = Handle { service: "Notes", name: "twice" }
+priv const ONE_AND_ANOTHER: Handle<Nothing, Nothing> = Handle { service: "Notes", name: "one and another" }
+priv const ANOTHER: Handle<Nothing, Nothing> = Handle { service: "Notes", name: "another" }
 
-priv layer Seen.Handlers: Handlers needs { Flow } {
+priv layer Seen.Handlers: Handlers needs { Workflow } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(SHIFT) { tells =>
             if tells { SUM.of("a").send(Nothing {})? }
@@ -196,11 +196,11 @@ test "what one sends arrives in that order, and what another sends any time" {
 }
 
 /// What compiles, and Restate refuses.
-priv const WRONG: Handler<str, Nothing> = Handler { service: "Box", name: "wrong", kind: .Shared }
-priv const WRONG_SERVICE: Handler<Nothing, Option<u64>> = Handler { service: "Careless", name: "wrong" }
+priv const WRONG: Handle<str, Nothing> = Handle { service: "Box", name: "wrong", kind: .Shared }
+priv const WRONG_SERVICE: Handle<Nothing, Option<u64>> = Handle { service: "Careless", name: "wrong" }
 priv const THEIRS: State<u64> = State { service: "Careless", name: "held" }
 
-priv layer Wrong.Handlers: Handlers needs { Object } {
+priv layer Wrong.Handlers: Handlers needs { Exclusive } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(WRONG) { how =>
             match how {

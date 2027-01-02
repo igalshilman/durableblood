@@ -19,6 +19,7 @@ def main():
     # What a deriver refuses is at the `@derive`, and what a function may not do is where it does it.
     told = {line: why for why, line in re.findall(r"rejected derive_attr: (.*) \(in sdk/refused/refused\.blood:(\d+):", said)}
     told.update({line: why for why, line in re.findall(r"rejected service_wiring: (.*) at sdk/refused/refused\.blood:(\d+):", said)})
+    told.update({line: why for why, line in re.findall(r"rejected trait_impl: (.*) at expression \d+ \(in sdk/refused/refused\.blood:(\d+):", said)})
     wanted, at = 0, ""
     failed = False
     with open(os.path.join(HERE, "refused", "refused.blood")) as code: lines = code.readlines()

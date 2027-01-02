@@ -25,7 +25,7 @@ pub fn ask_price(company: str, once: str) -> Offer needs { std.sys.Stdio } {
     Offer { company: company.clone(), cents: 100 * company.len() }
 }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Taxi.order() -> Offer needs { durable.Journal } fails { durable.Stop } {
     let near: durable.Future<Offer> = ask_price.start("near")?
     // `first` returns the position in the list, so 0 means that `near` has answered. `slot()` refers to a future without using it up,

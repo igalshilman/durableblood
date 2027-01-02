@@ -29,59 +29,69 @@ pub fn asks_and_gives_a_request(once: str) -> durable.Request<str> needs { durab
 @derive(durable.Act)
 pub fn asks_and_never_fails(once: str) needs { durable.Http } {} //! it `fails { durable.Trouble }`
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn no_service() needs { durable.Journal } {} //! its name has the service: `fn Shop.no_service(..)`
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Shop.touches_the_world() needs { durable.Journal, std.sys.Stdio } { std.sys.Stdio.eprintln("hello") } //! what touches std.sys.Stdio is an action
 
-@derive(durable.Exclusive)
+@derive(durable.Handler)
 pub fn Shop.two_values(from: str, to: str) needs { durable.Journal } {} //! it takes one value: make a struct of them
 
-@derive(durable.Shared)
+@derive(durable.Handler)
 pub fn Shop.fails_otherwise() needs { durable.Journal } fails { durable.Trouble } { fail .Retry(durable.Failure { message: "no" }) } //! it says `fails { durable.Stop }`, and nothing else
 
-@derive(durable.ActorHandler)
-pub fn Shop.has_a_journal() needs { durable.Journal } {} //! `durable.Journal` isn't for this kind of handler: an `ActorHandler` has no journal, and `needs { durable.Actor }`
+@derive(durable.Object)
+pub struct Stock { count: durable.State<u64>, verdict: durable.Promise<bool>, cents: durable.Cell<u64> }
 
-@derive(durable.Exclusive)
-pub fn Shop.has_none() needs { durable.Actor } {} //! `durable.Actor` isn't for this kind of handler: an `Exclusive` one `needs { durable.Object }`
+@derive(durable.Object)
+pub struct Shelf { books: u64 } //! no impl of `durable.Part` for `u64`
 
-priv const COUNT: durable.State<u64> = durable.State { service: "Shop", name: "count" }
-priv const VERDICT: durable.Promise<bool> = durable.Promise { service: "Shop", name: "verdict" }
-priv const CENTS: durable.Cell<u64> = durable.Cell { actor: "Shop", name: "cents" }
+@derive(durable.Object)
+pub enum Shape { Round } //! it is for a struct, whose fields are what the object keeps
 
-@derive(durable.Shared)
-pub fn Shop.reads_and_writes() needs { durable.Object } fails { durable.Stop } { COUNT.set(1)? } //! `durable.Object` isn't for this kind of handler: a `Shared` one only reads what is kept, and `needs { durable.View }`
+@derive(durable.Handler)
+pub fn Shop.keeps() needs { durable.Exclusive } {} //! `durable.Exclusive` is for a handler of an object, which takes that first: `fn Shop.keeps(shop: Shop, ..)`
 
-@derive(durable.Shared)
-pub fn Shop.reads() needs { durable.View } fails { durable.Stop } { COUNT.set(1)? } //! this call needs `durable.Writes`
+@derive(durable.Handler)
+pub fn Shop.changes() needs { durable.Actor } {} //! `durable.Actor` is for a handler of an object
 
-priv fn sets(n: u64) needs { durable.Writes } fails { durable.Stop } { COUNT.set(n)? }
+@derive(durable.Handler)
+pub fn Shop.of_another(stock: Stock, more: u64) needs { durable.Journal } {} //! it takes one value: make a struct of them
 
-@derive(durable.Shared)
-pub fn Shop.has_it_written() needs { durable.View } fails { durable.Stop } { sets(1)? } //! this call needs `durable.Writes`
+@derive(durable.Handler)
+pub fn Stock.of(stock: Stock) -> u64 needs { durable.Shared } fails { durable.Stop } { stock.count.get()? ?? 0 } //! `Stock.of(key)` is what it keeps
 
-@derive(durable.Service)
-pub fn Shop.keeps() needs { durable.Object } fails { durable.Stop } { COUNT.set(1)? } //! `durable.Object` isn't for this kind of handler: a `Service` keeps nothing, and `needs { durable.Journal }`
+@derive(durable.Handler)
+pub fn Stock.has_both(_stock: Stock) needs { durable.Journal, durable.Actor } {} //! an actor has no journal
 
-@derive(durable.Service)
-pub fn Shop.looks() -> u64 needs { durable.Journal } fails { durable.Stop } { COUNT.get()? ?? 0 } //! this call needs `durable.Reads`
+@derive(durable.Handler)
+pub fn Stock.reads(stock: Stock) needs { durable.Shared } fails { durable.Stop } { stock.count.set(1)? } //! this call needs `durable.Writes`
 
-@derive(durable.Exclusive)
-pub fn Shop.waits_for_a_promise() -> bool needs { durable.Flow } fails { durable.Stop } { VERDICT.future()?.wait()? } //! `durable.Flow` isn't for this kind of handler: an `Exclusive` one `needs { durable.Object }`
+priv fn sets(stock: Stock, n: u64) needs { durable.Writes } fails { durable.Stop } { stock.count.set(n)? }
 
-@derive(durable.Exclusive)
-pub fn Shop.keeps_a_promise() needs { durable.Object } fails { durable.Stop } { VERDICT.resolve(true)? } //! this call needs `durable.Promises`
+@derive(durable.Handler)
+pub fn Stock.has_it_written(stock: Stock) needs { durable.Shared } fails { durable.Stop } { sets(stock, 1)? } //! this call needs `durable.Writes`
 
-@derive(durable.Workflow)
-pub fn Shop.touches_the_disk() needs { durable.Flow, std.sys.Fs } { let _ = std.sys.Fs.exists("x") } //! what touches std.sys.Fs is an action
+@derive(durable.Handler)
+pub fn Stock.looks(stock: Stock) -> u64 needs { durable.Journal } fails { durable.Stop } { stock.count.get()? ?? 0 } //! this call needs `durable.Reads`
 
-@derive(durable.ActorView)
-pub fn Shop.changes() needs { durable.Actor } fails { durable.Stop } { durable.Actor.commit([CENTS.set(1)])? } //! `durable.Actor` isn't for this kind of handler: an `ActorView` only reads what was committed
+@derive(durable.Handler)
+pub fn Stock.keeps_a_promise(stock: Stock) needs { durable.Exclusive } fails { durable.Stop } { stock.verdict.resolve(true)? } //! this call needs `durable.Promises`
 
-@derive(durable.ActorView)
-pub fn Shop.commits() needs { durable.Committed } fails { durable.Stop } { durable.Actor.commit([CENTS.set(1)])? } //! this call needs `durable.Commits`
+@derive(durable.Handler)
+pub fn Stock.writes_and_promises(_stock: Stock) needs { durable.Exclusive, durable.Promises } {} //! what writes and has promises is the handler of a workflow that runs, and `needs { durable.Workflow }`
 
-@derive(durable.Service)
+@derive(durable.Handler)
+pub fn Stock.touches_the_disk(_stock: Stock) needs { durable.Workflow, std.sys.Fs } { let _ = std.sys.Fs.exists("x") } //! what touches std.sys.Fs is an action
+
+@derive(durable.Handler)
+pub fn Stock.commits(stock: Stock) needs { durable.Committed } fails { durable.Stop } { durable.Actor.commit([stock.cents.set(1)])? } //! this call needs `durable.Commits`
+
+@derive(durable.Handler)
+pub fn Stock.runs(stock: Stock) -> bool needs { durable.Workflow } fails { durable.Stop } { stock.verdict.future()?.wait()? }
+
+pub fn insists() -> bool needs { durable.Journal } fails { durable.Stop } { Stock.runs.until_done("book")? } //! this call needs `durable.RunsTwice`
+
+@derive(durable.Handler)
 pub struct NotAFunction {} //! it is for a function

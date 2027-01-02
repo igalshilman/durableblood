@@ -1,12 +1,17 @@
 /// An actor with tables, explored, and what its statements may be.
 namespace sql;
 
-priv const NOTES: Tables = Tables { actor: "Diary", name: "notes", schema: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT NOT NULL UNIQUE)"] }
+priv const NOTES: Vec<str> = ["CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT NOT NULL UNIQUE)"]
 
 /// The same a while later.
-priv const RATED: Tables = Tables {
-    actor: "Diary", name: "notes",
-    schema: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT NOT NULL UNIQUE)", "ALTER TABLE notes ADD COLUMN stars INTEGER NOT NULL DEFAULT 3"],
+priv const RATED: Vec<str> = ["CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT NOT NULL UNIQUE)", "ALTER TABLE notes ADD COLUMN stars INTEGER NOT NULL DEFAULT 3"]
+
+@derive(durable.Object)
+priv struct Diary {
+    notes: Tables,
+    tale: Tables,
+    done: durable.Cell<bool>,
+    large: durable.Cell<str>,
 }
 
 @derive(std.Json, Eq, Show)
@@ -20,41 +25,41 @@ priv fn notes_of(mut db: Db) -> Vec<str> needs { durable.Committed } fails { dur
 priv fn adds(words: str) -> Statement { run("INSERT INTO notes (words) VALUES (?)", [value(words)]) }
 
 /// Writes each of them, in a commit of its own.
-@derive(durable.ActorHandler)
-priv fn Diary.write(all: Vec<str>) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.write(diary: Diary, all: Vec<str>) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     for words in all { if db.first<Note>("SELECT id, words FROM notes WHERE words = ?", [value(words)])? is .None { db.commit([adds(words)])? } }
     notes_of(mut db)?
 }
 
-@derive(durable.ActorView)
-priv fn Diary.read() -> Vec<str> needs { durable.Committed } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.read(diary: Diary) -> Vec<str> needs { durable.Committed } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     notes_of(mut db)?
 }
 
-@derive(durable.ActorView)
-priv fn Diary.rated() -> Vec<Rated> needs { durable.Committed } fails { durable.Stop } {
-    let db: Db = RATED.open()?
+@derive(durable.Handler)
+priv fn Diary.rated(diary: Diary) -> Vec<Rated> needs { durable.Committed } fails { durable.Stop } {
+    let db: Db = diary.notes.open(RATED)?
     db.query<Rated>("SELECT id, words, stars FROM notes ORDER BY id")?
 }
 
 /// Writes, and then reads what was committed.
-@derive(durable.ActorHandler)
-priv fn Diary.write_both(words: str) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.write_both(diary: Diary, words: str) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     db.commit([adds(words), adds("$words again")])?
-    let again: Db = NOTES.open()?
+    let again: Db = diary.notes.open(NOTES)?
     notes_of(mut again)?
 }
 
 /// More than it writes at once, here.
-@derive(durable.ActorHandler)
-priv fn Diary.write_much(each: u64) -> u64 needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.write_much(diary: Diary, each: u64) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     db.limits = Limits { pages: 1, at_once: 8_000 }
     let note: str = noise(each, 2_000)
-    if !(DONE.get()? ?? false) { db.commit([adds("$note $i") for i in 0u64..6], [DONE.set(true)])? }
+    if !(diary.done.get()? ?? false) { db.commit([adds("$note $i") for i in 0u64..6], [diary.done.set(true)])? }
     notes_of(mut db)?.len()
 }
 
@@ -66,13 +71,11 @@ priv fn noise(seed: u64, len: u64) -> str {
     std.enc.base64_str(bytes.view_of(), .Standard)
 }
 
-priv const DONE: durable.Cell<bool> = durable.Cell { actor: "Diary", name: "done" }
-
 /// The message is committed with the rows, or neither is.
-@derive(durable.ActorHandler)
-priv fn Diary.write_twice(words: str) -> bool needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
-    let tried = try db.commit([adds(words), adds(words)], [DONE.set(true)])
+@derive(durable.Handler)
+priv fn Diary.write_twice(diary: Diary, words: str) -> bool needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
+    let tried = try db.commit([adds(words), adds(words)], [diary.done.set(true)])
     db.commit([], [])?
     tried is .Ok(_)
 }
@@ -102,13 +105,13 @@ test "a large commit is there as a whole or not at all, and leaves nothing behin
     provide { durable.Anything, Diary.Handlers } {
         let stories = durable.explore(Diary.write_much_handler.of("ann"), 7, durable.Start { failures: 0, crashes: 2 })
         stories.expect_sometimes("it is written in parts, and crashes after one") { end => end.story().split("crashes")[0].contains("\"ahead\":[\"ahead") && end.story().contains("crashes") }
-        stories.expect_always("all of it") { end => end.outcome == .Returned(6) && end.state(DONE.of("ann")) == .Some(true) }
+        stories.expect_always("all of it") { end => end.outcome == .Returned(6) && end.state(Diary.of("ann").done) == .Some(true) }
         stories.expect_at_any_moment("nothing or all") { end =>
-            let there: u64 = (NOTES.left(end, "ann").rows<Note>("SELECT * FROM notes") ?? []).len()
-            there == (if end.state(DONE.of("ann")) is .Some(_) { 6 } else { 0 })
+            let there: u64 = (Diary.of("ann").notes.left(NOTES, end).rows<Note>("SELECT * FROM notes") ?? []).len()
+            there == (if end.state(Diary.of("ann").done) is .Some(_) { 6 } else { 0 })
         }
         stories.expect_always("nothing else") { end =>
-            let head: Head = end.state(head_of(NOTES).of("ann")) ?? Head {}
+            let head: Head = end.state(head_of(Diary.of("ann").notes)) ?? Head {}
             head.ahead.is_empty() && kept(end).len() == head.pages + 1
         }
     }
@@ -117,7 +120,7 @@ test "a large commit is there as a whole or not at all, and leaves nothing behin
 test "what is committed with statements that are refused isn't" {
     provide { durable.Anything, Diary.Handlers } {
         let stories = durable.explore(Diary.write_twice_handler.of("ann"), "hi", durable.Start { failures: 0 })
-        stories.expect_always("neither") { end => end.outcome == .Returned(false) && end.state(DONE.of("ann")) is .None && NOTES.left(end, "ann").rows<Note>("SELECT * FROM notes") == .Some([]) }
+        stories.expect_always("neither") { end => end.outcome == .Returned(false) && end.state(Diary.of("ann").done) is .None && Diary.of("ann").notes.left(NOTES, end).rows<Note>("SELECT * FROM notes") == .Some([]) }
     }
 }
 
@@ -140,7 +143,7 @@ priv fn rows<T: std.Json>(mut file: File, text: str, values: Vec<Value> = []) ->
 
 /// Why it is refused.
 priv fn why_not(statements: Vec<Statement>) -> str {
-    let file: Option<File> = try made(NOTES.schema)
+    let file: Option<File> = try made(NOTES)
     let .Some(file) = file else { return "no tables" }
     provide { Source.Of(std.Map.new()) } {
         let tried = try change(mut file, 0, statements)
@@ -151,13 +154,13 @@ priv fn why_not(statements: Vec<Statement>) -> str {
 }
 
 test "a step that is added to the schema runs once on what is there" {
-    let file: File = made(NOTES.schema)?
+    let file: File = made(NOTES)?
     provide { Source.Of(std.Map.new()) } {
         change(mut file, 0, [adds("old")])?
-        add_schema(mut file, 0, RATED.schema)?
+        add_schema(mut file, 0, RATED)?
         assert rows<Rated>(mut file, "SELECT * FROM notes")? == [Rated { id: 1, words: "old", stars: 3 }]
         let _ = file.commit("a", "")?
-        add_schema(mut file, 0, RATED.schema)?
+        add_schema(mut file, 0, RATED)?
         assert file.commit("b", "")? is .None
     }
 }
@@ -190,7 +193,7 @@ test "what can't be done is refused, and says why" {
 }
 
 test "a query that isn't one is refused, and says why" {
-    let file: File = made(NOTES.schema)?
+    let file: File = made(NOTES)?
     provide { Source.Of(std.Map.new()) } { change(mut file, 0, [adds("a")])? }
     let missed: Vec<str> = []
     for (text, why) in [
@@ -247,7 +250,7 @@ priv layer Source.Noted(all: std.Map<str, str>, gone: str): Source, Asked {
 
 /// Of 5,000 notes.
 priv fn large() -> Shelf fails { durable.Stop } {
-    let file: File = made(NOTES.schema)?
+    let file: File = made(NOTES)?
     let filler: str = std.text.repeat("and more ", 20)
     let all: Vec<Statement> = []
     for i in 0..50 { all.push(run("INSERT INTO notes (words) VALUES ${std.text.join(["('note ${i * 100 + j} $filler')" for j in 0..100], ",")}")) }
@@ -302,10 +305,10 @@ test "why a page can't be read is why the statement fails" {
     }
 }
 
-@derive(durable.ActorHandler)
-priv fn Diary.open_twice() needs { durable.Actor } fails { durable.Stop } {
-    let one: Db = NOTES.open()?
-    let other: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.open_twice(diary: Diary) needs { durable.Actor } fails { durable.Stop } {
+    let one: Db = diary.notes.open(NOTES)?
+    let other: Db = diary.notes.open(NOTES)?
     one.commit([adds("one")])?
     other.commit([adds("other")])?
 }
@@ -328,7 +331,7 @@ priv enum Step {
 @derive(std.Json, Show, std.Draw)
 priv struct Plan { steps: Vec<Step>, commits: u64, pages: u64, bytes: u64, at_once: u64 }
 
-priv const TALE: Tables = Tables { actor: "Diary", name: "tale", schema: ["CREATE TABLE lines (id INTEGER PRIMARY KEY, words TEXT NOT NULL)", "CREATE INDEX by_words ON lines (words)", "CREATE TABLE done (step INTEGER PRIMARY KEY)"] }
+priv const TALE: Vec<str> = ["CREATE TABLE lines (id INTEGER PRIMARY KEY, words TEXT NOT NULL)", "CREATE INDEX by_words ON lines (words)", "CREATE TABLE done (step INTEGER PRIMARY KEY)"]
 
 priv fn Step.statements(step: Step, nth: u64) -> Vec<Statement> {
     let does: Statement = match step {
@@ -344,14 +347,14 @@ priv fn Step.statements(step: Step, nth: u64) -> Vec<Statement> {
 priv struct Count { n: u64 }
 
 /// Does each of the steps once, however often it runs, and gives what is there then.
-@derive(durable.ActorHandler)
-priv fn Diary.tell(plan: Plan) -> Vec<Note> needs { durable.Actor } fails { durable.Stop } {
+@derive(durable.Handler)
+priv fn Diary.tell(diary: Diary, plan: Plan) -> Vec<Note> needs { durable.Actor } fails { durable.Stop } {
     let limits = Limits { commits: plan.commits, pages: plan.pages, least_bytes: plan.bytes, most_bytes: plan.bytes, at_once: plan.at_once }
-    let db = Db { limits, ..TALE.open()? }
+    let db = Db { limits, ..diary.tale.open(TALE)? }
     for i in 0..plan.steps.len() {
         if (db.first<Count>("SELECT count(*) AS n FROM done WHERE step = ?", [value(i)])? ?? Count { n: 0 }).n > 0 { continue }
         db.commit(plan.steps[i].statements(i))?
-        if plan.steps[i] == .Reopen { db = Db { limits, ..TALE.open()? } }
+        if plan.steps[i] == .Reopen { db = Db { limits, ..diary.tale.open(TALE)? } }
     }
     db.query<Note>("SELECT id, words FROM lines ORDER BY words, id")?
 }
@@ -367,15 +370,15 @@ priv fn some_plan(mut t: std.Tape) -> Plan {
 test "whatever is done to the tables, and wherever it crashes, they are what they would be without all this" {
     verify.property(.{ name: "tables are tables", trials: 12 }) { mut t =>
         let plan: Plan = some_plan(mut t)
-        let file: File = made(TALE.schema)?
+        let file: File = made(TALE)?
         for i in 0..plan.steps.len() { provide { Source.Of(std.Map.new()) } { change(mut file, 0, plan.steps[i].statements(i))? } }
         let expected: Vec<Note> = rows<Note>(mut file, "SELECT id, words FROM lines ORDER BY words, id")?
         let stories = provide { durable.Anything, Diary.Handlers } { durable.explore(Diary.tell_handler.of("ann"), plan, durable.Start { failures: 0 }) }
         let wrong: Option<str> = stories.counterexample { end =>
-            let head: Head = end.state(head_of(TALE).of("ann")) ?? Head {}
+            let head: Head = end.state(head_of(Diary.of("ann").tale)) ?? Head {}
             // The pages, the index, the tail, and what the version before the last checkpoint needs.
             let kept: Vec<str> = [name["tale//=".len..].clone() for name in end.names("Diary", "ann") if name.starts_with("tale//=")]
-            let needed: Vec<str> = TALE.left(end, "ann").names()
+            let needed: Vec<str> = Diary.of("ann").tale.left(TALE, end).names()
             end.outcome == .Returned(expected.clone()) && head.ahead.is_empty() && kept.len() == needed.len() && kept.all { name => needed.contains(name) }
         }
         if wrong is .Some(story) { t.show("story", "$plan: $story") }
@@ -386,14 +389,14 @@ test "whatever is done to the tables, and wherever it crashes, they are what the
 test "on the real state machine with hardly any memory the tables are the same, in a process that goes on and in new ones" {
     verify.property(.{ name: "what a process remembers changes nothing", trials: 12 }) { mut t =>
         let plan: Plan = some_plan(mut t)
-        let file: File = made(TALE.schema)?
+        let file: File = made(TALE)?
         let expected: Vec<Vec<Note>> = []
         for i in 0..plan.steps.len() {
             provide { Source.Of(std.Map.new()) } { change(mut file, 0, plan.steps[i].statements(i))? }
             expected.push(rows<Note>(mut file, "SELECT id, words FROM lines ORDER BY words, id")?)
         }
         let (memory, disk, nth): (u64, u64, u64) = (t.uint_span(1, 60_000), t.uint_span(1, 200_000), t.pick(4))
-        let handler: durable.Handler<Plan, Vec<Note>> = Diary.tell_handler.of("ann")
+        let handler: durable.Handle<Plan, Vec<Note>> = Diary.tell_handler.of("ann")
         let (warm, cold): (durable.Keeper, durable.Keeper) = (durable.Keeper.of(handler), durable.Keeper.of(handler))
         let is_same: bool = true
         provide { durable.Nobody.Acts, durable.Scratch.Torn(disk, nth), durable.Process, Diary.Handlers } {
@@ -414,10 +417,10 @@ priv fn Left.names(left: Left) -> Vec<str> { if left.file is .Some(file) { file.
 
 test "a test fills the tables, and looks into them" {
     provide { durable.Anything, Diary.Handlers } {
-        let start = durable.Start { state: NOTES.holding("ann", [adds("old")])?, failures: 0 }
+        let start = durable.Start { state: Diary.of("ann").notes.holding(NOTES, [adds("old")])?, failures: 0 }
         durable.check(Diary.write_handler.of("ann"), ["new"], start) { mut stories =>
             stories.expect_always("the old one is there") { end => end.outcome == .Returned(["old", "new"]) }
-            stories.expect_always("both are kept") { end => NOTES.left(end, "ann").rows<Note>("SELECT id, words FROM notes") == .Some([Note { id: 1, words: "old" }, Note { id: 2, words: "new" }]) }
+            stories.expect_always("both are kept") { end => Diary.of("ann").notes.left(NOTES, end).rows<Note>("SELECT id, words FROM notes") == .Some([Note { id: 1, words: "old" }, Note { id: 2, words: "new" }]) }
         }
     }
 }
@@ -425,22 +428,20 @@ test "a test fills the tables, and looks into them" {
 test "a view whose pages are gone doesn't go on" {
     provide { durable.Anything, Diary.Handlers } {
         // The head, and nothing of what it tells of. Restate has it run again, and then it finds another head.
-        let state: Vec<durable.Held> = NOTES.holding("ann", [adds("old")])?[..1].to_vec()
+        let state: Vec<durable.Held> = Diary.of("ann").notes.holding(NOTES, [adds("old")])?[..1].to_vec()
         let stories = durable.explore(Diary.read_handler.of("ann"), durable.Nothing {}, durable.Start { state, failures: 0 })
         stories.expect_sometimes("it says why") { end => end.outcome is .Wrong(why) && why.contains("changed much") }
     }
 }
 
-priv const LARGE: durable.Cell<str> = durable.Cell { actor: "Diary", name: "large" }
-
 /// Goes on after commits that fail: the cell is too large, or the other one wrote.
-@derive(durable.ActorHandler)
-priv fn Diary.go_on() -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.go_on(diary: Diary) -> Vec<str> needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     if !notes_of(mut db)?.is_empty() { return notes_of(mut db)? }
-    let too_large = try db.commit([adds("lost")], [LARGE.set(std.text.repeat("x", 17_000_000))])
+    let too_large = try db.commit([adds("lost")], [diary.large.set(std.text.repeat("x", 17_000_000))])
     let seen: Vec<str> = notes_of(mut db)?
-    let other: Db = NOTES.open()?
+    let other: Db = diary.notes.open(NOTES)?
     other.commit([adds("the other's")])?
     let too_late = try db.commit([adds("lost")])
     if too_large is .Ok(_) || too_late is .Ok(_) || !seen.is_empty() { return ["$seen"] }
@@ -456,11 +457,11 @@ test "after a commit that fails the tables are what was committed last" {
 }
 
 /// Reads what it opened after it wrote so much that this isn't kept.
-@derive(durable.ActorHandler)
-priv fn Diary.read_behind() -> u64 needs { durable.Actor } fails { durable.Stop } {
-    let db = Db { limits: Limits { pages: 1 }, ..TALE.open()? }
+@derive(durable.Handler)
+priv fn Diary.read_behind(diary: Diary) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let db = Db { limits: Limits { pages: 1 }, ..diary.tale.open(TALE)? }
     db.commit([run("INSERT INTO lines (words) VALUES (?)", [value(noise(i, 6_000))]) for i in 0u64..6])?
-    let behind: Db = TALE.open()?
+    let behind: Db = diary.tale.open(TALE)?
     for i in 0..2 { db.commit([run("UPDATE lines SET words = words || '$i'")])? }
     behind.query<Note>("SELECT id, words FROM lines")?.len()
 }
@@ -484,11 +485,11 @@ test "what is written ahead is in parts, and so is what is gone" {
 }
 
 /// The rows are written in parts, and then the cell is too large.
-@derive(durable.ActorHandler)
-priv fn Diary.fail_much() -> bool needs { durable.Actor } fails { durable.Stop } {
-    let db: Db = NOTES.open()?
+@derive(durable.Handler)
+priv fn Diary.fail_much(diary: Diary) -> bool needs { durable.Actor } fails { durable.Stop } {
+    let db: Db = diary.notes.open(NOTES)?
     db.limits = Limits { pages: 1, at_once: 8_000 }
-    let tried = try db.commit([adds("${noise(7, 2_000)} $i") for i in 0u64..6], [LARGE.set(std.text.repeat("x", 17_000_000))])
+    let tried = try db.commit([adds("${noise(7, 2_000)} $i") for i in 0u64..6], [diary.large.set(std.text.repeat("x", 17_000_000))])
     tried is .Err(.Failed(why)) && why.message.contains("a commit of") && notes_of(mut db)?.is_empty()
 }
 
@@ -496,14 +497,14 @@ test "a large commit that fails leaves nothing behind" {
     provide { durable.Anything, durable.Nobody.Serves, Diary.fail_much.Serves } {
         let stories = durable.explore(Diary.fail_much_handler.of("ann"), durable.Nothing {}, durable.Start { failures: 0, crashes: 0 })
         stories.expect_sometimes("some of it was written") { end => end.story().contains("\"ahead\":[\"ahead") }
-        stories.expect_always("nothing is left, and it knows why") { end => end.outcome == .Returned(true) && kept(end).is_empty() && (end.state(head_of(NOTES).of("ann")) ?? Head {}).ahead.is_empty() }
+        stories.expect_always("nothing is left, and it knows why") { end => end.outcome == .Returned(true) && kept(end).is_empty() && (end.state(head_of(Diary.of("ann").notes)) ?? Head {}).ahead.is_empty() }
     }
 }
 
 /// Writes so much each time that it is a checkpoint again and again.
-@derive(durable.ActorHandler)
-priv fn Diary.pour(times: u64) needs { durable.Actor } fails { durable.Stop } {
-    let db = Db { limits: Limits { commits: 2, pages: 2 }, ..TALE.open()? }
+@derive(durable.Handler)
+priv fn Diary.pour(diary: Diary, times: u64) needs { durable.Actor } fails { durable.Stop } {
+    let db = Db { limits: Limits { commits: 2, pages: 2 }, ..diary.tale.open(TALE)? }
     for i in 0..times {
         if !db.query<Count>("SELECT step AS n FROM done WHERE step = ?", [value(i)])?.is_empty() { continue }
         let all: Vec<Statement> = [run("INSERT INTO lines (words) VALUES (?)", [value(noise(i * 3 + j, 1_500))]) for j in 0u64..3]
@@ -513,9 +514,9 @@ priv fn Diary.pour(times: u64) needs { durable.Actor } fails { durable.Stop } {
 }
 
 /// Reads the same in three ways, one after the other.
-@derive(durable.ActorView)
-priv fn Diary.looks() -> Vec<u64> needs { durable.Committed } fails { durable.Stop } {
-    let db: Db = TALE.open()?
+@derive(durable.Handler)
+priv fn Diary.looks(diary: Diary) -> Vec<u64> needs { durable.Committed } fails { durable.Stop } {
+    let db: Db = diary.tale.open(TALE)?
     let lines: u64 = db.query<Count>("SELECT count(*) AS n FROM lines")?[0].n
     let by_words: u64 = db.query<Note>("SELECT id, words FROM lines ORDER BY words")?.len()
     [lines, by_words, 3 * db.query<Count>("SELECT count(*) AS n FROM done")?[0].n]
@@ -539,7 +540,7 @@ test "a view reads one version, whatever a handler commits meanwhile" {
 }
 
 test "the tail doesn't get longer than it may" {
-    let file: File = made(NOTES.schema)?
+    let file: File = made(NOTES)?
     let shelf = Shelf {}
     let (longest, most, checkpoints): (u64, u64, u64) = (0, 0, 0)
     // So that the size isn't what counts for the short ones.
@@ -565,7 +566,7 @@ test "the tail doesn't get longer than it may" {
 
 test "the pages of a small database are read at once, and those of a large one when they are needed" {
     for (notes, pages_first) in [(8u64, true), (100, false)] {
-        let file: File = made(NOTES.schema)?
+        let file: File = made(NOTES)?
         let shelf = Shelf {}
         provide { Source.Of(std.Map.new()) } {
             change(mut file, 0, [adds("${noise(i, 900)}") for i in 0..notes])?

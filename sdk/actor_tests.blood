@@ -1,48 +1,64 @@
 /// Actors: what a crash shows, and what it doesn't.
 namespace durable;
 
-priv const BALANCE: Cell<u64> = Cell { actor: "Purse", name: "balance" }
-priv const SEEN: Cell<bool> = Cell { actor: "Purse", name: "seen" }
+@derive(Object)
+priv struct Purse {
+    balance: Cell<u64>,
+    seen: Cell<bool>,
+}
+
+@derive(Object)
+priv struct Shop { boxes: Cell<u64> }
+
+@derive(Object)
+priv struct Booth { done: Cell<u64> }
+
+@derive(Object, Copy)
+priv struct Stroll {}
+
+@derive(Object, Copy)
+priv struct Office {}
+
+@derive(Object)
+priv struct Shelf { book: Cell<str> }
 
 @derive(durable.Value)
 priv struct Due { id: str, cents: u64 }
 
 /// Takes an amount out of it, once for each payment.
-@derive(ActorHandler)
-priv fn Purse.pay(due: Due) -> bool needs { Actor } fails { Stop } {
-    if SEEN.at(due.id).get()? is .Some(paid) { return paid }
-    let balance: u64 = BALANCE.get()? ?? 0
+@derive(Handler)
+priv fn Purse.pay(purse: Purse, due: Due) -> bool needs { Actor } fails { Stop } {
+    if purse.seen.at(due.id).get()? is .Some(paid) { return paid }
+    let balance: u64 = purse.balance.get()? ?? 0
     let is_paid: bool = balance >= due.cents
-    Actor.commit([SEEN.at(due.id).set(is_paid), BALANCE.set(if is_paid { balance - due.cents } else { balance })])?
+    Actor.commit([purse.seen.at(due.id).set(is_paid), purse.balance.set(if is_paid { balance - due.cents } else { balance })])?
     is_paid
 }
 
 /// The same, but it forgets to remember it: when it crashes after the commit it takes it twice.
-@derive(ActorHandler)
-priv fn Purse.grab(cents: u64) needs { Actor } fails { Stop } {
-    let balance: u64 = BALANCE.get()? ?? 0
-    Actor.commit([BALANCE.set(balance - std.num.min<u64>(balance, cents))])?
+@derive(Handler)
+priv fn Purse.grab(purse: Purse, cents: u64) needs { Actor } fails { Stop } {
+    let balance: u64 = purse.balance.get()? ?? 0
+    Actor.commit([purse.balance.set(balance - std.num.min<u64>(balance, cents))])?
 }
 
-@derive(ActorView)
-priv fn Purse.payments() -> Vec<str> needs { Committed } fails { Stop } { SEEN.ids()? }
+@derive(Handler)
+priv fn Purse.payments(purse: Purse) -> Vec<str> needs { Committed } fails { Stop } { purse.seen.ids()? }
 
 @derive(Act)
 priv fn Shop.wrap(item: str, _once: str) -> u64 { item.len() }
 
-priv const BOXES: Cell<u64> = Cell { actor: "Shop", name: "boxes" }
-
 /// Pays, packs, and tells. All of it happens once, whenever it crashes.
-@derive(ActorHandler)
-priv fn Shop.sell(item: str) -> u64 needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.sell(shop: Shop, item: str) -> u64 needs { Actor } fails { Stop } {
     if !Purse.pay.call_as("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })? { return 0 }
     let boxes: u64 = Shop.wrap.run_as("pack", item)?
-    Actor.commit([BOXES.set(boxes), Town.tell.message(item)])?
+    Actor.commit([shop.boxes.set(boxes), Town.tell.message(item)])?
     boxes
 }
 
 /// Another reads the message.
-@derive(Service)
+@derive(Handler)
 priv fn Town.tell(_item: str) needs { Journal } fails { Stop } { sleep(1)? }
 
 priv bundle Purses = { Anything, Nobody.Serves, Purse.pay.Serves, Purse.grab.Serves, Purse.payments.Serves, Shop.sell.Serves, Town.tell.Serves }
@@ -50,10 +66,10 @@ priv const RICH: Start = Start { failures: 0 }
 
 test "what is remembered with the commit happens once" {
     provide { Purses } {
-        let start = Start { state: [BALANCE.of("ann").holding(100)], ..RICH }
+        let start = Start { state: [Purse.of("ann").balance.holding(100)], ..RICH }
         durable.check(Purse.pay_handler.of("ann"), Due { id: "p1", cents: 30 }, start) { mut stories =>
-            stories.expect_always("it is paid once") { end => end.outcome == .Returned(true) && end.state(BALANCE.of("ann")) == .Some(70) }
-            stories.expect_always("and remembered") { end => end.state(SEEN.at("p1").of("ann")) == .Some(true) }
+            stories.expect_always("it is paid once") { end => end.outcome == .Returned(true) && end.state(Purse.of("ann").balance) == .Some(70) }
+            stories.expect_always("and remembered") { end => end.state(Purse.of("ann").seen.at("p1")) == .Some(true) }
             stories.expect_sometimes("it crashes") { end => end.story().contains("crashes") }
         }
     }
@@ -61,31 +77,31 @@ test "what is remembered with the commit happens once" {
 
 test "what isn't happens twice when it crashes" {
     provide { Purses } {
-        let start = Start { state: [BALANCE.of("ann").holding(100)], ..RICH }
+        let start = Start { state: [Purse.of("ann").balance.holding(100)], ..RICH }
         let stories = explore(Purse.grab_handler.of("ann"), 30, start)
-        stories.expect_sometimes("once") { end => end.state(BALANCE.of("ann")) == .Some(70) }
-        stories.expect_sometimes("twice") { end => end.state(BALANCE.of("ann")) == .Some(40) }
+        stories.expect_sometimes("once") { end => end.state(Purse.of("ann").balance) == .Some(70) }
+        stories.expect_sometimes("twice") { end => end.state(Purse.of("ann").balance) == .Some(40) }
         let calm = explore(Purse.grab_handler.of("ann"), 30, Start { crashes: 0, ..start })
-        calm.expect_always("once, when nothing crashes") { end => end.state(BALANCE.of("ann")) == .Some(70) }
+        calm.expect_always("once, when nothing crashes") { end => end.state(Purse.of("ann").balance) == .Some(70) }
     }
 }
 
 test "a view reads what is committed, by id" {
     provide { Purses } {
-        let start = Start { state: [SEEN.at("b").of("ann").holding(true), SEEN.at("a").of("ann").holding(false), SEEN.at("c").of("bob").holding(true)], ..RICH }
+        let start = Start { state: [Purse.of("ann").seen.at("b").holding(true), Purse.of("ann").seen.at("a").holding(false), Purse.of("bob").seen.at("c").holding(true)], ..RICH }
         let stories = explore(Purse.payments_handler.of("ann"), Nothing {}, start)
         stories.expect_always("those of the key") { end => end.outcome == .Returned(["a", "b"]) }
     }
 }
 
-priv const SALE: Start = Start { state: [BALANCE.of("ann").holding(100)], failures: 0 }
+priv const SALE: Start = Start { state: [Purse.of("ann").balance.holding(100)], failures: 0 }
 
 test "a call, an action and a message are made again, and happen once" {
     provide { Purses } {
         durable.check(Shop.sell_handler.of("ann"), "book", Start { whatever: ["timer"], ..SALE }) { mut stories =>
-            stories.expect_always("it is sold") { end => end.outcome == .Returned(end.state(BOXES.of("ann")) ?? 99) }
-            stories.expect_always("it is paid once") { end => end.state(BALANCE.of("ann")) == .Some(70) }
-            stories.expect_always("and it is remembered for this sale") { end => end.state(SEEN.at("inv").of("ann")) == .Some(true) }
+            stories.expect_always("it is sold") { end => end.outcome == .Returned(end.state(Shop.of("ann").boxes) ?? 99) }
+            stories.expect_always("it is paid once") { end => end.state(Purse.of("ann").balance) == .Some(70) }
+            stories.expect_always("and it is remembered for this sale") { end => end.state(Purse.of("ann").seen.at("inv")) == .Some(true) }
             stories.expect_always("the call is one") { end => end.outcomes(Purse.pay_handler) == [Outcome<bool>.Returned(true)] }
             stories.expect_always("it is asked for once") { end => end.asked(Shop.wrap_action) == ["book"] }
             stories.expect_always("somebody is told") { end => end.called(Town.tell_handler).contains("book") }
@@ -96,42 +112,40 @@ test "a call, an action and a message are made again, and happen once" {
 }
 
 /// One with a journal calls an actor as anybody.
-@derive(Service)
+@derive(Handler)
 priv fn Street.stroll() -> u64 needs { Journal } fails { Stop } { Shop.sell.call("ann", "pen")? + Shop.sell.call("ann", "pen")? }
 
 test "a handler with a journal calls an actor, twice if it says so" {
     provide { Purses, Street.stroll.Serves } {
         let stories = explore(Street.stroll_handler, Nothing {}, Start { lost_answers: 0, ..SALE })
-        stories.expect_always("each is another sale") { end => end.state(BALANCE.of("ann")) == .Some(40) && end.asked(Shop.wrap_action).len() == 2 }
+        stories.expect_always("each is another sale") { end => end.state(Purse.of("ann").balance) == .Some(40) && end.asked(Shop.wrap_action).len() == 2 }
         stories.expect_sometimes("an actor crashes, and the caller doesn't notice") { end => end.performed(Shop.wrap_action).len() == 3 }
     }
 }
 
-priv const DONE: Cell<u64> = Cell { actor: "Desk", name: "done" }
-
 /// Has a workflow run.
-@derive(ActorHandler)
-priv fn Desk.start() -> bool needs { Actor } fails { Stop } {
-    let came = try Tour.go.call_as("go", "k")
-    Actor.commit([DONE.set(1)])?
+@derive(Handler)
+priv fn Booth.start(booth: Booth) -> bool needs { Actor } fails { Stop } {
+    let came = try Stroll.go.call_as("go", "k")
+    Actor.commit([booth.done.set(1)])?
     came is .Ok(_)
 }
 
-@derive(Workflow)
-priv fn Tour.go() needs { Flow } fails { Stop } { durable.sleep(10)? }
+@derive(Handler)
+priv fn Stroll.go(_stroll: Stroll) needs { Workflow } fails { Stop } { durable.sleep(10)? }
 
 test "a workflow doesn't tell twice what came of it" {
-    provide { Purses, Desk.start.Serves, Tour.go.Serves } {
-        let stories = explore(Desk.start_handler.of("k"), Nothing {}, RICH)
+    provide { Purses, Booth.start.Serves, Stroll.go.Serves } {
+        let stories = explore(Booth.start_handler.of("k"), Nothing {}, RICH)
         stories.expect_sometimes("it runs") { end => end.outcome == .Returned(true) }
         stories.expect_sometimes("who asks again hears that it ran") { end => end.outcome == .Returned(false) }
-        stories.expect_always("it ran once") { end => end.outcomes(Tour.go_handler.of("k")) == [Outcome<Nothing>.Returned(Nothing {})] }
+        stories.expect_always("it ran once") { end => end.outcomes(Stroll.go_handler.of("k")) == [Outcome<Nothing>.Returned(Nothing {})] }
     }
 }
 
 /// Packs two at the same time, and waits for them the other way round.
-@derive(ActorHandler)
-priv fn Shop.wrap_both() -> Vec<u64> needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.wrap_both(_shop: Shop) -> Vec<u64> needs { Actor } fails { Stop } {
     let pen: Pending<u64> = Shop.wrap.start_as("pen", "pen")?
     let book: Pending<u64> = Shop.wrap.start_as("book", "book")?
     let boxes: u64 = book.wait()?
@@ -139,8 +153,8 @@ priv fn Shop.wrap_both() -> Vec<u64> needs { Actor } fails { Stop } {
 }
 
 /// Pays for two at the same time.
-@derive(ActorHandler)
-priv fn Shop.pay_both(who: Vec<str>) -> Vec<bool> needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.pay_both(_shop: Shop, who: Vec<str>) -> Vec<bool> needs { Actor } fails { Stop } {
     let all: Vec<Pending<bool>> = []
     for one in who { all.push(Purse.pay.start_as("pay $one", one, Due { id: Actor.id(), cents: 30 })?) }
     let paid: Vec<bool> = []
@@ -162,15 +176,15 @@ test "an actor does several things at the same time" {
 }
 
 /// Time passes in a handler with a journal, as an actor can't sleep.
-@derive(Service)
+@derive(Handler)
 priv fn Clock.pass(ms: u64) needs { Journal } fails { Stop } { durable.sleep(ms)? }
 
-@derive(Service)
+@derive(Handler)
 priv fn Clerk.price(what: str) -> u64 needs { Journal } fails { Stop } { durable.sleep(what.len() * 100)?; 5 }
 
 /// Asks for the price, but not for long.
-@derive(ActorHandler)
-priv fn Shop.ask(what: str) -> Option<u64> needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.ask(_shop: Shop, what: str) -> Option<u64> needs { Actor } fails { Stop } {
     let price: Pending<u64> = Clerk.price.start_as("price", what)?
     let late: Pending<Nothing> = Clock.pass.start_as("late", 400)?
     if Actor.first([price.slot(), late.slot()])? == 0 { .Some(price.wait()?) } else { .None }
@@ -186,8 +200,8 @@ test "an actor waits for an answer, but not for long" {
 }
 
 /// Has two packed, and takes the first.
-@derive(ActorHandler)
-priv fn Shop.wrap_either() -> u64 needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.wrap_either(_shop: Shop) -> u64 needs { Actor } fails { Stop } {
     let pen: Pending<u64> = Shop.wrap.start_as("pen", "pen")?
     let book: Pending<u64> = Shop.wrap.start_as("book", "book")?
     (if Actor.first([pen.slot(), book.slot()])? == 0 { pen } else { book }).wait()?
@@ -207,46 +221,46 @@ test "it goes on with what is done first" {
 
 test "and calls several others, which are all cancelled with it" {
     provide { Purses, Shop.pay_both.Serves } {
-        let start = Start { state: [BALANCE.of("ann").holding(100), BALANCE.of("bob").holding(10)], failures: 0 }
+        let start = Start { state: [Purse.of("ann").balance.holding(100), Purse.of("bob").balance.holding(10)], failures: 0 }
         durable.check(Shop.pay_both_handler.of("k"), ["ann", "bob"], start) { mut stories =>
             stories.expect_always("one can, the other can't") { end => end.outcome == .Returned([true, false]) }
-            stories.expect_always("both remember it for this one") { end => end.state(SEEN.at("inv").of("ann")) == .Some(true) && end.state(SEEN.at("inv").of("bob")) == .Some(false) }
-            stories.expect_always("and pays once") { end => end.state(BALANCE.of("ann")) == .Some(70) && end.state(BALANCE.of("bob")) == .Some(10) }
+            stories.expect_always("both remember it for this one") { end => end.state(Purse.of("ann").seen.at("inv")) == .Some(true) && end.state(Purse.of("bob").seen.at("inv")) == .Some(false) }
+            stories.expect_always("and pays once") { end => end.state(Purse.of("ann").balance) == .Some(70) && end.state(Purse.of("bob").balance) == .Some(10) }
         }
         let cancelled = explore(Shop.pay_both_handler.of("k"), ["ann", "bob"], Start { cancellations: 1, crashes: 0, ..start })
         cancelled.expect_sometimes("both are") { end => end.outcomes(Purse.pay_handler).all { outcome => outcome == Outcome<bool>.Failed(CANCELLED) } }
-        cancelled.expect_sometimes("one was done already") { end => end.outcome == .Failed(CANCELLED) && end.state(BALANCE.of("ann")) == .Some(70) }
+        cancelled.expect_sometimes("one was done already") { end => end.outcome == .Failed(CANCELLED) && end.state(Purse.of("ann").balance) == .Some(70) }
     }
 }
 
 // --- What is refused
 
 /// Written by hand: a derived one doesn't compile.
-priv const PEEK_AND_TAKE: Handler<Nothing, Nothing> = Handler { service: "Purse", name: "peek_and_take", kind: .View }
-priv layer Purse.Peeks: Handlers needs { Actor } { fn serve(mut call: Serving) fails { Stop } { call.on(PEEK_AND_TAKE) { _ => Actor.commit([BALANCE.clear()])?; Nothing {} }? } }
+priv const PEEK_AND_TAKE: Handle<Nothing, Nothing> = Handle { service: "Purse", name: "peek_and_take", kind: .View }
+priv layer Purse.Peeks: Handlers needs { Actor } { fn serve(mut call: Serving) fails { Stop } { call.on(PEEK_AND_TAKE) { _ => Actor.commit([Purse.of("").balance.clear()])?; Nothing {} }? } }
 
-@derive(ActorHandler)
-priv fn Shop.twice() needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.sells_twice(_shop: Shop) needs { Actor } fails { Stop } {
     let _ = Shop.wrap.run_as("wrap", "one")?
     let _ = Shop.wrap.run_as("wrap", "two")?
 }
 
 /// Calls it by the time, which is another after a crash: then the input isn't the same.
-@derive(ActorHandler)
-priv fn Shop.late() needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.late(_shop: Shop) needs { Actor } fails { Stop } {
     let at: u64 = Actor.now()?
     let _ = Shop.wrap.run_as("wrap", "at $at")?
 }
 
-@derive(ActorHandler)
-priv fn Shop.reads() needs { Actor } fails { Stop } { let _ = BALANCE.get()? }
+@derive(Handler)
+priv fn Shop.reads(_shop: Shop) needs { Actor } fails { Stop } { let _ = Purse.of("").balance.get()? }
 
-@derive(Shared)
-priv fn Shop.mixed() needs { View } fails { Stop } { sleep(1)? }
+@derive(Handler)
+priv fn Shop.mixed(_shop: Shop) needs { Shared } fails { Stop } { sleep(1)? }
 
 test "what an actor can't do is a mistake, and says so" {
-    provide { Purses, Shop.twice.Serves, Shop.late.Serves, Shop.reads.Serves } {
-        let twice: str = explore(Shop.twice_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
+    provide { Purses, Shop.sells_twice.Serves, Shop.late.Serves, Shop.reads.Serves } {
+        let twice: str = explore(Shop.sells_twice_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
         assert twice.contains("did that as `wrap` before")
         let late: str = explore(Shop.late_handler.of("k"), Nothing {}, RICH).counterexample({ _ => true }) ?? ""
         assert late.contains("before it crashed")
@@ -263,15 +277,15 @@ test "it is told that it was cancelled in every attempt" {
     provide { Purses } {
         let stories = explore(Shop.sell_handler.of("ann"), "book", Start { cancellations: 1, ..SALE })
         stories.expect_sometimes("cancelled") { end => end.outcome == .Failed(CANCELLED) }
-        stories.expect_always("the purse is right, whoever stops") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.state(SEEN.at("inv").of("ann")) == .Some(true)) }
-        stories.expect_always("it is never paid and then not sold") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.outcome is .Returned(_)) }
+        stories.expect_always("the purse is right, whoever stops") { end => (end.state(Purse.of("ann").balance) == .Some(70)) == (end.state(Purse.of("ann").seen.at("inv")) == .Some(true)) }
+        stories.expect_always("it is never paid and then not sold") { end => (end.state(Purse.of("ann").balance) == .Some(70)) == (end.outcome is .Returned(_)) }
         stories.expect_sometimes("it crashes after it was cancelled, and is told again") { end => end.outcome == .Failed(CANCELLED) && end.story().contains("the invocation is cancelled\n  world: handler crashes") }
     }
 }
 
 /// Calls nobody, and asks before it can't go back.
-@derive(ActorHandler)
-priv fn Shop.wraps_two(item: str) -> bool needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.wraps_two(_shop: Shop, item: str) -> bool needs { Actor } fails { Stop } {
     let _one: u64 = Shop.wrap.run_as("one", item)?
     if Actor.is_cancelled()? { return false }
     let _two: u64 = Shop.wrap.run_as("two", item)?
@@ -289,30 +303,30 @@ test "one that calls nobody asks whether it is cancelled, and that doesn't chang
 }
 
 test "an id may have a slash in it, and isn't taken for another" {
-    let odd: Cell<bool> = SEEN.at("a/b")
-    assert !is_part(SEEN.at("").at("=b").name) && with_slash(without_slash("")) == ""
-    assert odd.name != SEEN.at("a").at("b").name && SEEN.at("a%2Fb").name != odd.name
-    assert ids_of([odd.name.clone(), SEEN.at("a").at("b").name.clone(), SEEN.at("50%").name.clone(), "else/x"], "${SEEN.name}/") == "[\"50%\",\"a/b\"]"
+    let odd: Cell<bool> = Purse.of("").seen.at("a/b")
+    assert !is_part(Purse.of("").seen.at("").at("=b").name) && with_slash(without_slash("")) == ""
+    assert odd.name != Purse.of("").seen.at("a").at("b").name && Purse.of("").seen.at("a%2Fb").name != odd.name
+    assert ids_of([odd.name.clone(), Purse.of("").seen.at("a").at("b").name.clone(), Purse.of("").seen.at("50%").name.clone(), "else/x"], "${Purse.of("").seen.name}/") == "[\"50%\",\"a/b\"]"
 }
 
 /// Reads, waits, and writes what it read and more.
-@derive(ActorHandler)
-priv fn Purse.earn(item: str) needs { Actor } fails { Stop } {
-    let balance: u64 = BALANCE.get()? ?? 0
-    Actor.commit([BALANCE.set(balance + Shop.wrap.run_as("work", item)?)])?
+@derive(Handler)
+priv fn Purse.earn(purse: Purse, item: str) needs { Actor } fails { Stop } {
+    let balance: u64 = purse.balance.get()? ?? 0
+    Actor.commit([purse.balance.set(balance + Shop.wrap.run_as("work", item)?)])?
 }
 
 test "one at a time for each key" {
     provide { Purses, Purse.earn.Serves } {
-        let start = Start { state: [BALANCE.of("ann").holding(1)], beside: [Purse.earn_handler.of("ann").with("b")], failures: 0, crashes: 0 }
+        let start = Start { state: [Purse.of("ann").balance.holding(1)], beside: [Purse.earn_handler.of("ann").with("b")], failures: 0, crashes: 0 }
         let stories = explore(Purse.earn_handler.of("ann"), "a", start)
-        stories.expect_always("nothing gets lost") { end => [3u64, 1_000_002, 2_000_001].any { cents => end.state(BALANCE.of("ann")) == .Some(cents) } }
+        stories.expect_always("nothing gets lost") { end => [3u64, 1_000_002, 2_000_001].any { cents => end.state(Purse.of("ann").balance) == .Some(cents) } }
     }
 }
 
 /// Asks the world first, and then the purse.
-@derive(ActorHandler)
-priv fn Shop.wrap_and_sell(item: str) -> bool needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shop.wrap_and_sell(_shop: Shop, item: str) -> bool needs { Actor } fails { Stop } {
     let _boxes: u64 = Shop.wrap.run_as("pack", item)?
     Purse.pay.call_as("pay", Actor.key(), Due { id: Actor.id(), cents: 30 })?
 }
@@ -321,12 +335,12 @@ test "what is cancelled during an action fails in the call after it" {
     provide { Purses, Shop.wrap_and_sell.Serves } {
         let stories = explore(Shop.wrap_and_sell_handler.of("ann"), "book", Start { cancellations: 1, ..SALE })
         stories.expect_sometimes("the call") { end => end.outcome == .Failed(CANCELLED) && end.story().contains("the invocation is cancelled\n  world: Shop.wrap gives 1") }
-        stories.expect_always("paid, or it failed") { end => (end.state(BALANCE.of("ann")) == .Some(70)) == (end.outcome == .Returned(true)) }
+        stories.expect_always("paid, or it failed") { end => (end.state(Purse.of("ann").balance) == .Some(70)) == (end.outcome == .Returned(true)) }
     }
 }
 
-@derive(ActorHandler)
-priv fn Shop.remind(item: str) needs { Actor } fails { Stop } { Actor.commit([Town.tell.message_later(item, 5_000)])? }
+@derive(Handler)
+priv fn Shop.remind(_shop: Shop, item: str) needs { Actor } fails { Stop } { Actor.commit([Town.tell.message_later(item, 5_000)])? }
 
 test "a message can take its time" {
     provide { Purses, Shop.remind.Serves } {
@@ -335,11 +349,11 @@ test "a message can take its time" {
     }
 }
 
-@derive(Service)
+@derive(Handler)
 priv fn Porch.asks() -> str needs { Journal } { durable.header("x-who") ?? "nobody" }
 
-@derive(ActorHandler)
-priv fn Office.greets() -> str needs { Actor } fails { Stop } { "${Actor.header("X-Who") ?? "nobody"}, and ${Porch.asks.call_as("ask")?}" }
+@derive(Handler)
+priv fn Office.greets(_office: Office) -> str needs { Actor } fails { Stop } { "${Actor.header("X-Who") ?? "nobody"}, and ${Porch.asks.call_as("ask")?}" }
 
 test "a header is for whom the request is, and not for whom that calls" {
     provide { Anything, Nobody.Serves, Porch.asks.Serves, Office.greets.Serves } {
@@ -353,13 +367,11 @@ test "a header is for whom the request is, and not for whom that calls" {
     }
 }
 
-priv const BOOK: Cell<str> = Cell { actor: "Shelf", name: "book" }
-
 /// Keeps a book of so many bytes twice, or nothing of it.
-@derive(ActorHandler)
-priv fn Shelf.keep(bytes: u64) -> bool needs { Actor } fails { Stop } {
+@derive(Handler)
+priv fn Shelf.keep(shelf: Shelf, bytes: u64) -> bool needs { Actor } fails { Stop } {
     let book: str = std.text.repeat("a", bytes)
-    let kept = try Actor.commit([BOOK.at("one").set(book), BOOK.at("two").set(book)])
+    let kept = try Actor.commit([shelf.book.at("one").set(book), shelf.book.at("two").set(book)])
     match kept { .Ok(_) => true, .Err(.Failed(_)) => false, .Err(why) => fail why }
 }
 
@@ -367,7 +379,7 @@ test "a commit that Restate wouldn't take fails, and nothing of it is kept" {
     provide { Anything, Nobody.Serves, Shelf.keep.Serves } {
         for (bytes, is_kept) in [(100u64, true), (MOST_BYTES / 2, false)] {
             let stories = explore(Shelf.keep_handler.of("one"), bytes, Start { failures: 0, crashes: 0 })
-            stories.expect_always("all or nothing") { end => end.outcome == .Returned(is_kept) && end.state(BOOK.at("one").of("one")) is .Some(_) == is_kept }
+            stories.expect_always("all or nothing") { end => end.outcome == .Returned(is_kept) && end.state(Shelf.of("one").book.at("one")) is .Some(_) == is_kept }
         }
     }
 }

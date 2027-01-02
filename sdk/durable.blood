@@ -29,7 +29,7 @@ fn Kind.is_exclusive(kind: Kind) -> bool { kind is .Exclusive | .Actor }
 fn Kind.is_of_actor(kind: Kind) -> bool { kind is .Actor | .View }
 
 /// A handler, for others to call and for `Handlers` to serve.
-pub struct Handler<In, Out> {
+pub struct Handle<In, Out> {
     pub service: str,
     pub name: str,
     pub kind: Kind = .Service,
@@ -37,15 +37,15 @@ pub struct Handler<In, Out> {
     pub key: str = "",
 }
 
-/// A value that every object of the service keeps for itself.
-pub struct State<T> { pub service: str, pub name: str }
+/// A value that every object of the service keeps for itself: a field of its `Object`.
+pub struct State<T> { service: str, name: str, key: str = "" }
 
 /// A result that comes from outside of Restate, such as the decision of a person.
 pub struct Awakeable<T> { pub name: str }
 
 /// A result that a workflow has by its name: its other handlers complete it, once, and whoever of them asks gets it, also
 /// long after.
-pub struct Promise<T> { pub service: str, pub name: str }
+pub struct Promise<T> { service: str, name: str, key: str = "" }
 
 /// A result to come. It doesn't copy: who waited for it can't wait again.
 pub struct Future<T> { priv slot: Slot }
@@ -66,19 +66,19 @@ pub fn Action.start<In: std.Json + std.Draw, Out: std.Json + std.Draw>(action: A
 }
 
 /// The handler of the object with the key: `ADD.of("book").call(1)?`. One of an object is only called so.
-pub fn Handler.of<In, Out>(handler: Handler<In, Out>, key: str) -> Handler<In, Out> {
-    Handler<In, Out> { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind, key: key.clone() }
+pub fn Handle.of<In, Out>(handler: Handle<In, Out>, key: str) -> Handle<In, Out> {
+    Handle<In, Out> { service: handler.service.clone(), name: handler.name.clone(), kind: handler.kind, key: key.clone() }
 }
 
 /// Calls the handler and waits for its result, also when this is cancelled: the other is too, and
 /// tells what became of it.
-pub fn Handler.call<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+pub fn Handle.call<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
     handler.start(input)?.wait()?
 }
 
 /// Calls it, and once more when that was cancelled: for what has to happen, such as undoing something. Everything
 /// else it fails with is passed on. A handler that was cancelled halfway has to have undone its part.
-pub fn Handler.until_done<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
+pub fn Handle.until_done<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, input: In) -> Out needs { Journal } fails { Stop } {
     loop {
         let came = try handler.call(input)
         match move came {
@@ -89,31 +89,37 @@ pub fn Handler.until_done<In: std.Json + std.Draw, Out: std.Json>(handler: Handl
     }
 }
 
-pub fn Handler.start<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
+pub fn Handle.start<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, input: In) -> Future<Out> needs { Journal } fails { Stop } {
     Future<Out> { slot: say(.Call { target: target_of(handler), input: std.json.encode(input), once: "" }, { => json_variations<In>() })? }
 }
 
 /// Has the handler called, now or later, and doesn't wait.
-pub fn Handler.send<In: std.Json + std.Draw, Out: std.Json>(handler: Handler<In, Out>, input: In, delay_ms: u64 = 0) needs { Journal } fails { Stop } {
+pub fn Handle.send<In: std.Json + std.Draw, Out: std.Json>(handler: Handle<In, Out>, input: In, delay_ms: u64 = 0) needs { Journal } fails { Stop } {
     let _ = say(.Send { target: target_of(handler), input: std.json.encode(input), delay_ms }, { => json_variations<In>() })?
 }
 
-priv fn target_of<In, Out>(handler: Handler<In, Out>) -> Target {
+priv fn target_of<In, Out>(handler: Handle<In, Out>) -> Target {
     Target { service: handler.service.clone(), handler: handler.name.clone(), key: handler.key.clone(), kind: handler.kind }
 }
 
 // --- State
 
+/// Whose it is. In a handler it has no key, and is of the object that the handler was called for. With a key it is of a test: a handler that
+/// uses such a one is told that it can't.
+fn owner_of(service: str, key: str) -> str { if key.is_empty() { service } else { "$service/$key" } }
+priv fn State.owner<T>(state: State<T>) -> str { owner_of(state.service, state.key) }
+priv fn Promise.owner<T>(promise: Promise<T>) -> str { owner_of(promise.service, promise.key) }
+
 pub fn State.get<T: std.Json>(state: State<T>) -> Option<T> needs { Reads } fails { Stop } {
-    let .Some(text) = Reads.kept(state.service, state.name)? else { return .None }
+    let .Some(text) = Reads.kept(state.owner(), state.name)? else { return .None }
     match decoded<T>(text) { .Ok(value) => .Some(value), .Err(why) => fail Reads.cant_read(why) }
 }
 
 pub fn State.set<T: std.Json + std.Draw>(state: State<T>, value: T) needs { Writes } fails { Stop } {
-    Writes.keep(state.service, state.name, .Some(std.json.encode(value)), { => json_variations<T>() })?
+    Writes.keep(state.owner(), state.name, .Some(std.json.encode(value)), { => json_variations<T>() })?
 }
 
-pub fn State.clear<T>(state: State<T>) needs { Writes } fails { Stop } { Writes.keep(state.service, state.name, .None, nothing_to_say)? }
+pub fn State.clear<T>(state: State<T>) needs { Writes } fails { Stop } { Writes.keep(state.owner(), state.name, .None, nothing_to_say)? }
 
 // --- Awakeables
 
@@ -144,21 +150,21 @@ priv fn complete(id: str, move result: Result<str, Failure>, variants: () -> Vec
 
 /// Its result, once somebody completes it, or did.
 pub fn Promise.future<T: std.Json>(promise: Promise<T>) -> Future<T> needs { Promises } fails { Stop } {
-    Future<T> { slot: Promises.promised(promise.service, promise.name)? }
+    Future<T> { slot: Promises.promised(promise.owner(), promise.name)? }
 }
 
 /// What it was completed with, if it was. One that was rejected fails.
 pub fn Promise.peek<T: std.Json>(promise: Promise<T>) -> Option<T> needs { Journal, Promises } fails { Stop } {
-    if Promises.peeked(promise.service, promise.name)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
+    if Promises.peeked(promise.owner(), promise.name)? is .Some(text) { .Some(from_json<T>(text)?) } else { .None }
 }
 
 /// Fails when it is completed already, whatever with: with the code 409.
 pub fn Promise.resolve<T: std.Json + std.Draw>(promise: Promise<T>, value: T) needs { Promises } fails { Stop } {
-    Promises.complete(promise.service, promise.name, .Ok(std.json.encode(value)), { => json_variations<T>() })?
+    Promises.complete(promise.owner(), promise.name, .Ok(std.json.encode(value)), { => json_variations<T>() })?
 }
 
 pub fn Promise.reject<T>(promise: Promise<T>, failure: Failure) needs { Promises } fails { Stop } {
-    Promises.complete(promise.service, promise.name, .Err(failure.clone()), nothing_to_say)?
+    Promises.complete(promise.owner(), promise.name, .Err(failure.clone()), nothing_to_say)?
 }
 
 // --- Waiting

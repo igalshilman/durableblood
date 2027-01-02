@@ -35,7 +35,7 @@ priv fn approval() -> durable.Protocol<Order.Approval> {
         .may_fail([.Asked, .Given])
 }
 
-priv const BOOKS: durable.Kept<u64> = COUNT.of("book")
+priv const BOOKS: durable.State<u64> = Stock.of("book").count
 
 priv fn book(id: str, cents: u64) -> Order { Order { id: id.clone(), item: "book", cents } }
 

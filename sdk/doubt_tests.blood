@@ -12,7 +12,7 @@ priv fn Guest.clean(_once: str) {}
 priv enum Care { None, LooksOnce, Listens, CleansWithADeadline, Packs }
 
 /// Whoever leaves in the first 10 ms does. What counts after that depends on the care.
-@derive(Service)
+@derive(Handler)
 priv fn Guest.stay(care: Care) -> str needs { Journal } fails { Stop } {
     let leaving: Ticket<Nothing> = LEAVING.create()?
     Guest.greet.run(leaving.id)?
@@ -45,7 +45,7 @@ test "an answer that nobody looks at again is told, with a story" {
 }
 
 /// Whoever is in a hurry stays without a word of leaving.
-@derive(Service)
+@derive(Handler)
 priv fn Guest.drops_in() -> str needs { Journal } fails { Stop } { if header("x-hurry").is_some() { "stayed" } else { Guest.stay.call(.None)? } }
 
 test "and only if it can be in a request with such headers" {
@@ -86,7 +86,7 @@ test "a check looks for them, whatever else can go wrong" {
 
 priv const BELL: Awakeable<u64> = Awakeable { name: "bell" }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 fn Ringer.ring(id: str) needs { Journal } fails { Stop } {
     BELL.resolve(id, 7)?
     if id.contains("bells") { BELL.reject(id, Failure { message: "it broke" })? }
@@ -106,7 +106,7 @@ test "what a handler answers is told, whoever waits for it" {
 }
 
 /// Somebody else rings, and the test says who that is.
-@derive(durable.Service)
+@derive(durable.Handler)
 fn Ringer.wait() -> u64 needs { Journal } fails { Stop } {
     let bell: Ticket<u64> = BELL.create()?
     Ringer.ring.send(bell.id)?
@@ -128,32 +128,42 @@ test "whoever is sent an id, and isn't run here, completes it" {
     let silent: str = provide { Rings("never"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } { explore(Ringer.wait_handler, Nothing {}, SMOOTH).counterexample({ end => end.outcome is .Returned(_) }) ?? "" }
     assert silent.contains("waits")
     let retries: str = provide { Rings("retries"), Journal.Model, Nobody.Serves, Ringer.wait.Serves } { explore(Ringer.wait_handler, Nothing {}, SMOOTH).counterexample({ _ => true }) ?? "" }
-    assert retries.contains("retries what is sent to Ringer/ring: only actions are tried again (no rope)")
+    assert retries.contains("retries Ringer/ring: only actions are tried again (no rope)")
 }
 
 // --- A handler that doesn't look
 
-priv const WORD: Promise<bool> = Promise { service: "Vote", name: "word" }
-priv const ROLL: State<u64> = State { service: "Vote", name: "roll" }
-
-/// Says yes only if somebody did before the time was over, and somebody can vote.
-@derive(Workflow)
-priv fn Vote.hold() -> bool needs { Flow } fails { Stop } {
-    sleep(10)?
-    (WORD.peek()? ?? false) && (ROLL.get()? ?? 0) > 0
+@derive(Object)
+priv struct Vote {
+    word: Promise<bool>,
+    roll: State<u64>,
 }
 
-@derive(Shared)
-priv fn Vote.say(word: bool) needs { Promises } fails { Stop } { WORD.resolve(word)? }
+@derive(Object)
+priv struct Choir { names: Cell<u64> }
 
-priv const NAMES: Cell<u64> = Cell { actor: "Choir", name: "names" }
+@derive(Object)
+priv struct Wheel { turns: State<u64> }
 
-@derive(ActorHandler)
-priv fn Choir.count() -> u64 needs { Actor } fails { Stop } { if Actor.is_cancelled()? { 0 } else { NAMES.ids()?.len() } }
+@derive(Object)
+priv struct Guest { room: State<u64> }
+
+/// Says yes only if somebody did before the time was over, and somebody can vote.
+@derive(Handler)
+priv fn Vote.hold(vote: Vote) -> bool needs { Workflow } fails { Stop } {
+    sleep(10)?
+    (vote.word.peek()? ?? false) && (vote.roll.get()? ?? 0) > 0
+}
+
+@derive(Handler)
+priv fn Vote.say(vote: Vote, word: bool) needs { Promises } fails { Stop } { vote.word.resolve(word)? }
+
+@derive(Handler)
+priv fn Choir.count(choir: Choir) -> u64 needs { Actor } fails { Stop } { if Actor.is_cancelled()? { 0 } else { choir.names.ids()?.len() } }
 
 test "what a handler looks at without need is told" {
     provide { Anything, Nobody.Serves, Vote.hold.Serves, Vote.say.Serves } {
-        let start = Start { state: [ROLL.of("v").holding(3)], beside: [Vote.say_handler.of("v").with(true)], whatever: ["Vote/say", "Vote/hold", "timer", "word"] }
+        let start = Start { state: [Vote.of("v").roll.holding(3)], beside: [Vote.say_handler.of("v").with(true)], whatever: ["Vote/say", "Vote/hold", "timer", "word"] }
         let careless: Vec<str> = missed(Vote.hold_handler.of("v"), Nothing {}, start, { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } })
         assert careless.contains("no law would notice: Vote/hold leaves out: look at the promise word") && careless.contains("no law would notice: Vote/hold leaves out: read roll")
         let careful: Vec<str> = missed(Vote.hold_handler.of("v"), Nothing {}, start, { mut stories => stories.expect_sometimes("yes") { end => end.outcome == .Returned(true) } })
@@ -166,7 +176,7 @@ test "what a handler looks at without need is told" {
 
 test "the same of an actor" {
     provide { Anything, Nobody.Serves, Choir.count.Serves } {
-        let start = Start { state: [NAMES.at("ann").of("c").holding(1)], cancellations: 1 }
+        let start = Start { state: [Choir.of("c").names.at("ann").holding(1)], cancellations: 1 }
         let careless: Vec<str> = missed(Choir.count_handler.of("c"), Nothing {}, start, { mut stories => stories.expect_always("it ends") { end => end.outcome is .Returned(_) } })
         assert careless.contains("no law would notice: Choir/count leaves out: read the ids of names")
         assert careless.contains("no law would notice: Choir/count leaves out: ask whether it is cancelled")
@@ -187,23 +197,21 @@ test "an actor that crashes takes a second" {
 
 // --- A mistake with stories without an end
 
-priv const TURNS: State<u64> = State { service: "Wheel", name: "turns" }
-
 @derive(durable.ActForever)
 fn Wheel.spin(care: Care, _once: str) -> Care { care }
 
-@derive(durable.Exclusive)
-fn Wheel.turn(care: Care) needs { Object } fails { Stop } {
-    let turns: u64 = TURNS.get()? ?? 0
+@derive(durable.Handler)
+fn Wheel.turn(wheel: Wheel, care: Care) needs { Exclusive } fails { Stop } {
+    let turns: u64 = wheel.turns.get()? ?? 0
     if turns >= 2 { return }
-    TURNS.set(turns + 1)?
+    wheel.turns.set(turns + 1)?
     Wheel.turn.send(durable.key(), Wheel.spin.run(care)?)?
 }
 
 test "of a mistake that has no end somebody hears, and soon" {
     provide { Anything, Nobody.Serves, Wheel.turn.Serves } {
         let start = Start { whatever: ["Wheel/turn"] }
-        let told: Vec<str> = missed(Wheel.turn_handler.of("a"), .Listens, start, { mut stories => stories.expect_always("twice at most") { end => (end.state(TURNS.of("a")) ?? 0) <= 2 } })
+        let told: Vec<str> = missed(Wheel.turn_handler.of("a"), .Listens, start, { mut stories => stories.expect_always("twice at most") { end => (end.state(Wheel.of("a").turns) ?? 0) <= 2 } })
         assert told.any { line => line.starts_with("no law would notice: Wheel/turn leaves out: set turns (or nobody can tell: there are too many stories") }
     }
 }
@@ -217,10 +225,10 @@ priv struct Note { priv to: str, priv size: Format, priv about: Option<Format> }
 
 @derive(Act)
 priv fn Desk.post(note: Note, _once: str) -> u64 { note.to.len() }
-@derive(Service)
+@derive(Handler)
 priv fn Desk.file(size: Format) needs { Journal } fails { Stop } { durable.sleep(if size == .Middle { 20 } else { 10 })? }
 /// Says the same size four times, and waits for a day.
-@derive(Service)
+@derive(Handler)
 priv fn Desk.letter(to: str) -> Format needs { Journal } fails { Stop } {
     durable.sleep(A_DAY)?
     let _ = Desk.post.run(Note { to: to.clone(), size: .Middle, about: .Some(.Large) })?
@@ -292,7 +300,6 @@ test "what is kept in parts is left out, and told, as one" {
     assert !is_part(whole.at("/").at("a//b").name)
 }
 
-priv const ROOM: State<u64> = State { service: "Guest", name: "room" }
 priv const ONCE_THERE: Awakeable<bool> = Awakeable { name: "once there" }
 
 @derive(Act)
@@ -301,9 +308,9 @@ priv fn knock(door: u64, _once: str) {}
 priv fn ring(door: u64, _once: str) {}
 
 /// Who has a room goes to three doors, and never hears who answers meanwhile.
-@derive(Exclusive)
-priv fn Guest.walks() needs { Object } fails { Stop } {
-    if ROOM.get()? is .None { return }
+@derive(Handler)
+priv fn Guest.walks(guest: Guest) needs { Exclusive } fails { Stop } {
+    if guest.room.get()? is .None { return }
     let answer: Ticket<bool> = ONCE_THERE.create()?
     call_out.run(answer.id)?
     for door in 1u64..4 { knock.run(door)? }
@@ -312,9 +319,9 @@ priv fn Guest.walks() needs { Object } fails { Stop } {
 priv fn call_out(id: str, _once: str) {}
 
 /// Fails before it does anything.
-@derive(Service)
+@derive(Handler)
 priv fn Guest.refuses() fails { Stop } { fail .Failed(Failure { message: "no" }) }
-@derive(Service)
+@derive(Handler)
 priv fn Guest.asks_in_vain() needs { Journal } { let _said = try Guest.refuses.call() }
 
 priv bundle Walks = { Nobody.Serves, Guest.walks.Serves, Guest.refuses.Serves, Guest.asks_in_vain.Serves }
@@ -323,14 +330,14 @@ priv const SMOOTHLY: Start = Start { failures: 0, lost_answers: 0 }
 test "who has something at the start may miss an answer only then" {
     provide { Anything, Walks } {
         assert unheard_answers(Guest.walks_handler.of("ann"), Nothing {}, SMOOTHLY).is_empty()
-        let told: Vec<str> = unheard_answers(Guest.walks_handler.of("ann"), Nothing {}, Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY })
+        let told: Vec<str> = unheard_answers(Guest.walks_handler.of("ann"), Nothing {}, Start { state: [Guest.of("ann").room.holding(7)], ..SMOOTHLY })
         assert !told.is_empty() && told[0].contains("once there")
     }
 }
 
 test "each of the values that are said in one place is doubted, and not only the first" {
     provide { Anything, Walks } {
-        let start = Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY }
+        let start = Start { state: [Guest.of("ann").room.holding(7)], ..SMOOTHLY }
         let wrong: Vec<str> = missed(Guest.walks_handler.of("ann"), Nothing {}, start, { mut stories =>
             stories.expect_always("the first two doors") { end => end.asked(knock_action).len() == 3 && end.asked(knock_action)[..2].to_vec() == [1, 2] }
         })
@@ -340,7 +347,7 @@ test "each of the values that are said in one place is doubted, and not only the
 
 test "what ran is told, and who performs none of it" {
     provide { Anything, Walks } {
-        let start = Start { state: [ROOM.of("ann").holding(7)], ..SMOOTHLY }
+        let start = Start { state: [Guest.of("ann").room.holding(7)], ..SMOOTHLY }
         let walked: Stories<Nothing> = explore(Guest.walks_handler.of("ann"), Nothing {}, start)
         assert walked.functions() == ["Guest.walks", "call_out", "knock"]
         // One that only fails may be green and do nothing right.

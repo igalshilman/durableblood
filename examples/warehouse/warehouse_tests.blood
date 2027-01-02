@@ -3,15 +3,15 @@ namespace warehouse;
 priv fn moved(id: str, sku: str, qty: i64) -> sql.Statement { sql.run("INSERT INTO moves (id, sku, qty) VALUES (?, ?, ?)", [sql.value(id), sql.value(sku), sql.value(qty)]) }
 priv fn has(sku: str, qty: i64) -> sql.Statement { sql.run("INSERT INTO items (sku, qty) VALUES (?, ?)", [sql.value(sku), sql.value(qty)]) }
 
-priv fn items(end: durable.Ending<i64>) -> Option<Vec<Item>> { STOCK.left(end, "north").rows<Item>("SELECT sku, qty FROM items") }
+priv fn items(end: durable.Ending<i64>) -> Option<Vec<Item>> { Warehouse.of("north").stock.left(SCHEMA, end).rows<Item>("SELECT sku, qty FROM items") }
 priv fn moves(end: durable.Ending<i64>) -> Option<Vec<str>> {
-    let all: Option<Vec<Move>> = STOCK.left(end, "north").rows<Move>("SELECT id, sku, qty FROM moves ORDER BY id")
+    let all: Option<Vec<Move>> = Warehouse.of("north").stock.left(SCHEMA, end).rows<Move>("SELECT id, sku, qty FROM moves ORDER BY id")
     if all is .Some(all) { .Some([one.id.clone() for one in all]) } else { .None }
 }
 
 test "a move is booked once, whatever crashes, and more is ordered when few are left" {
     provide { durable.Anything, Warehouse.Handlers } {
-        let start = durable.Start { state: STOCK.holding("north", [moved("1", "pen", 5), has("pen", 5)])?, failures: 0 }
+        let start = durable.Start { state: Warehouse.of("north").stock.holding(SCHEMA, [moved("1", "pen", 5), has("pen", 5)])?, failures: 0 }
         durable.check(Warehouse.book_handler.of("north"), Move { id: "2", sku: "pen", qty: -4 }, start) { mut stories =>
             stories.expect_always("one is left") { end => end.outcome == .Returned(1) && items(end) == .Some([Item { sku: "pen", qty: 1 }]) }
             stories.expect_always("the move is known") { end => moves(end) == .Some(["1", "2"]) }
@@ -22,7 +22,7 @@ test "a move is booked once, whatever crashes, and more is ordered when few are 
 
 test "who asks twice moves once, and nothing goes that isn't there" {
     provide { durable.Anything, Warehouse.Handlers } {
-        let start = durable.Start { state: STOCK.holding("north", [moved("1", "pen", 5), has("pen", 5)])?, failures: 0 }
+        let start = durable.Start { state: Warehouse.of("north").stock.holding(SCHEMA, [moved("1", "pen", 5), has("pen", 5)])?, failures: 0 }
         let again = durable.explore(Warehouse.book_handler.of("north"), Move { id: "1", sku: "pen", qty: 5 }, start)
         again.expect_always("it stays") { end => end.outcome == .Returned(5) && items(end) == .Some([Item { sku: "pen", qty: 5 }]) }
         let much = durable.explore(Warehouse.book_handler.of("north"), Move { id: "2", sku: "pen", qty: -6 }, start)
@@ -34,7 +34,7 @@ test "what comes in is there, and counts as it is" {
     provide { durable.Anything, Warehouse.Handlers } {
         let new = durable.explore(Warehouse.book_handler.of("north"), Move { id: "1", sku: "ink", qty: 2 })
         new.expect_always("two") { end => end.outcome == .Returned(2) && items(end) == .Some([Item { sku: "ink", qty: 2 }]) && end.called(Buyer.order_handler).is_empty() }
-        let start = durable.Start { state: STOCK.holding("north", [moved("1", "pen", 5), moved("2", "pen", -1), moved("3", "ink", 2), has("pen", 4), has("ink", 2)])? }
+        let start = durable.Start { state: Warehouse.of("north").stock.holding(SCHEMA, [moved("1", "pen", 5), moved("2", "pen", -1), moved("3", "ink", 2), has("pen", 4), has("ink", 2)])? }
         let report = durable.explore(Warehouse.report_handler.of("north"), durable.Nothing {}, start)
         report.expect_always("each item, with its moves") { end => end.outcome == .Returned([Line { sku: "ink", qty: 2, moves: 1 }, Line { sku: "pen", qty: 4, moves: 2 }]) }
     }

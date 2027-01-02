@@ -56,7 +56,7 @@ pub const DECISION: durable.Awakeable<Decision> = durable.Awakeable { name: "dec
 
 /// A cancelled escrow ends as failed, and the buyer has the money back. Two calls for an order are two escrows:
 /// whoever calls gives Restate the id of the order as the idempotency key.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Escrow.run(order: Order) -> Ended needs { durable.Journal } fails { durable.Stop } {
     let .Captured(payment) = capture.run(order)? else { return Ended { status: DECLINED } }
     let held = Transfer { order: order.clone(), payment }

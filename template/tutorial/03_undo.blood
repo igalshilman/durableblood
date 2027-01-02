@@ -30,7 +30,7 @@ pub fn cancel_flight(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Std
 @derive(durable.ActForever)
 pub fn cancel_hotel(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] no hotel for $trip") }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Travel.book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
     try_to_book(trip) catch {
         durable.Stop.Failed(why) => {

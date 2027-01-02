@@ -4,12 +4,12 @@
 /// only once for each key. A second call with the same key fails with code 409. Here the key is the application, so nobody can get the same
 /// loan twice, and you don't have to store that it was already handled.
 ///
-/// The other handlers of a workflow are `Shared`, so you can call them while it runs. They read its state, or tell it something through a
-/// **promise**. A promise is like an awakeable, with a name instead of an id, so there's no id to send to anyone. It can be completed
-/// before the workflow waits for it, and only once: a second `resolve` fails.
+/// You can call the other handlers of a workflow while it runs. They read its state, or tell it something through a **promise**. A promise
+/// is like an awakeable, with a name instead of an id, so there's no id to send to anyone. It can be completed before the workflow waits
+/// for it, and only once: a second `resolve` fails.
 ///
-/// The workflow `needs { durable.Flow }`, which is what an object has plus promises. `Loan.decide` below does nothing but complete a
-/// promise, so `durable.Promises` is enough for it.
+/// The handler that runs once `needs { durable.Workflow }`, which is what an exclusive one has plus promises. `Loan.decide` below does
+/// nothing but complete a promise, so `durable.Promises` is enough for it.
 ///
 /// In lesson 9 the model made up the answers of the boss. Here the answer comes from our own handler `Loan.decide`, so the test has to call
 /// that, with `beside`. Otherwise nobody would decide.
@@ -18,10 +18,12 @@ namespace tutorial.workflow;
 @derive(durable.Value, Copy)
 pub enum Stage { Waits, PaidOut, Refused }
 
-pub const STAGE: durable.State<Stage> = durable.State { service: "Loan", name: "stage" }
-
-/// Whether the bank approves the loan.
-pub const DECISION: durable.Promise<bool> = durable.Promise { service: "Loan", name: "decision" }
+@derive(durable.Object)
+pub struct Loan {
+    stage: durable.State<Stage>,
+    /// Whether the bank approves the loan.
+    decision: durable.Promise<bool>,
+}
 
 pub const A_WEEK: u64 = 7 * 24 * 60 * 60 * 1000
 
@@ -29,29 +31,29 @@ pub const A_WEEK: u64 = 7 * 24 * 60 * 60 * 1000
 pub fn pay_out(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents cents are on their way") }
 
 /// Applies for a loan of this many cents. Without a decision within a week, it is refused.
-@derive(durable.Workflow)
-pub fn Loan.run(cents: u64) -> Stage needs { durable.Flow } fails { durable.Stop } {
-    STAGE.set(.Waits)?
-    let is_approved: bool = DECISION.future()?.wait_for(A_WEEK)? ?? false
+@derive(durable.Handler)
+pub fn Loan.run(loan: Loan, cents: u64) -> Stage needs { durable.Workflow } fails { durable.Stop } {
+    loan.stage.set(.Waits)?
+    let is_approved: bool = loan.decision.future()?.wait_for(A_WEEK)? ?? false
     if is_approved { pay_out.run(cents)? }
     let stage: Stage = if is_approved { .PaidOut } else { .Refused }
-    STAGE.set(stage)?
+    loan.stage.set(stage)?
     stage
 }
 
 /// For the bank, to approve or refuse the loan.
-@derive(durable.Shared)
-pub fn Loan.decide(is_approved: bool) needs { durable.Promises } fails { durable.Stop } { DECISION.resolve(is_approved)? }
+@derive(durable.Handler)
+pub fn Loan.decide(loan: Loan, is_approved: bool) needs { durable.Promises } fails { durable.Stop } { loan.decision.resolve(is_approved)? }
 
 /// How far the application is, or `None` if nobody has applied under this key.
-@derive(durable.Shared)
-pub fn Loan.stage() -> Option<Stage> needs { durable.View } fails { durable.Stop } { STAGE.get()? }
+@derive(durable.Handler)
+pub fn Loan.stage(loan: Loan) -> Option<Stage> needs { durable.Shared } fails { durable.Stop } { loan.stage.get()? }
 
 pub bundle Loan.Handlers = { durable.Nobody.Serves, Loan.run.Serves, Loan.decide.Serves, Loan.stage.Serves }
 
 /// Whether the workflow did what the bank decided. `end.promise(..)` is the value that the promise was completed with.
 priv fn follows_decision(end: durable.Ending<Stage>) -> bool {
-    let is_approved: bool = end.promise(DECISION.of("a1")) == .Some(true)
+    let is_approved: bool = end.promise(Loan.of("a1").decision) == .Some(true)
     match end.outcome {
         .Returned(.PaidOut) => is_approved && end.asked(pay_out_action) == [100_000],
         // An approval that comes after the week doesn't count any more.
@@ -69,13 +71,13 @@ test "a loan is paid out if the bank approves it within a week" {
             durable.check(Loan.run_handler.of("a1"), 100_000, start) { mut stories =>
                 stories.expect_always("the loan follows the decision") { end => follows_decision(end) }
                 stories.expect_always("the stage at the end is the one that was returned") { end =>
-                    end.outcome is .Returned(stage) && end.state(STAGE.of("a1")) == .Some(stage)
+                    end.outcome is .Returned(stage) && end.state(Loan.of("a1").stage) == .Some(stage)
                 }
                 stories.expect_at_any_moment("while the workflow runs, the stage is `Waits` or not set yet") { now =>
-                    if now.outcome is .Running { now.state(STAGE.of("a1")) is .None | .Some(.Waits) } else { true }
+                    if now.outcome is .Running { now.state(Loan.of("a1").stage) is .None | .Some(.Waits) } else { true }
                 }
                 stories.expect_always("the call to `decide` works, and its decision is stored") { end =>
-                    end.outcomes(Loan.decide_handler) == [.Returned(durable.Nothing {})] && end.promise(DECISION.of("a1")) == .Some(is_approved)
+                    end.outcomes(Loan.decide_handler) == [.Returned(durable.Nothing {})] && end.promise(Loan.of("a1").decision) == .Some(is_approved)
                 }
 
                 stories.expect_sometimes("the week passes without a decision") { end =>
@@ -119,5 +121,5 @@ test "the stage can be read while the workflow runs" {
 }
 
 // Try it: wait without a limit, with `.wait()?` instead of `.wait_for(A_WEEK)? ?? false`. The first test fails, because the week never
-// passes without a decision. So does the last one, where nobody decides and the workflow never ends. Then put that back, and make `run` a
-// `durable.Exclusive`, as for an object. Every test fails now: only workflows have promises.
+// passes without a decision. So does the last one, where nobody decides and the workflow never ends. Then put that back, and have `run`
+// `needs { durable.Exclusive }`, as in an object. It doesn't compile: only workflows have promises.

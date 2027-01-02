@@ -47,17 +47,17 @@ pub shareable service Promises {
     fn complete(service: str, name: str, result: Result<str, Failure>, variants: () -> Vec<str>) fails { Stop };
 }
 
-/// What a handler of each kind may do, as one word for its `needs`. With less of it, a function can be called from more of them.
+/// What a handler may do beside that, in one word for its `needs`, which also says what kind it is: see `Handler`. A function that needs
+/// less can be called from more of them.
 ///
-/// For a `Shared` handler: all that one of a service does, and it reads what the object keeps. In a workflow it
-/// `needs { durable.View, durable.Promises }`.
-pub bundle View = { Journal, Reads }
+/// Beside the one that writes: it reads what the object keeps. In a workflow it `needs { durable.Shared, durable.Promises }`.
+pub bundle Shared = { Journal, Reads }
 
-/// For an `Exclusive` handler: it writes that too.
-pub bundle Object = { Journal, Reads, Writes }
+/// One at a time for each key: it writes that too.
+pub bundle Exclusive = { Journal, Reads, Writes }
 
-/// For a `Workflow`: it has promises too.
-pub bundle Flow = { Journal, Reads, Writes, Promises }
+/// Once for each key, and never again: it has promises too.
+pub bundle Workflow = { Journal, Reads, Writes, Promises }
 
 /// What the handler gets, once, from the next wait after somebody cancelled the invocation; or from
 /// the call it waits for, which is cancelled too: see `is_steady`.

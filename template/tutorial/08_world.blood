@@ -18,7 +18,7 @@ pub fn fetch_page(start: u64, _once: str) -> Page needs { std.sys.Stdio } { std.
 pub fn send_total(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents in all") }
 
 /// Sends the total, and returns it, in cents.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Sales.report() -> u64 needs { durable.Journal } fails { durable.Stop } {
     let total: u64 = 0
     let start: Option<u64> = .Some(0)

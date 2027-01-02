@@ -7,7 +7,9 @@ pub struct Order { pub id: str, pub item: str, pub cents: u64 }
 @derive(durable.Value)
 pub struct Question { pub order: Order, pub approval: str }
 
-pub const COUNT: durable.State<u64> = durable.State { service: "Stock", name: "count" }
+@derive(durable.Object)
+pub struct Stock { count: durable.State<u64> }
+
 pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approval" }
 
 /// From here on, a person has to approve.
@@ -17,7 +19,7 @@ priv const A_DAY: u64 = 24 * 60 * 60 * 1000
 // --- What the handlers decide
 
 /// Takes an order, and gives back the id of the payment.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     if order.cents >= LARGE && !is_approved(order)? { fail .Failed(durable.Failure { message: "not approved", code: 403 }) }
     if !Stock.reserve.call(order.item)? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
@@ -33,7 +35,7 @@ pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { dura
 }
 
 /// An item is called back: whoever paid for one of these orders gets the money back. The refunds go on at the same time.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Shop.recall(orders: Vec<str>) needs { durable.Journal } fails { durable.Stop } {
     let refunds: Vec<durable.Future<durable.Nothing>> = []
     for id in orders { refunds.push(refund.start(id)?) }
@@ -48,22 +50,22 @@ priv fn is_approved(order: Order) -> bool needs { durable.Journal } fails { dura
 }
 
 /// Whether there was one left. The key is the item.
-@derive(durable.Exclusive)
-pub fn Stock.reserve() -> bool needs { durable.Object } fails { durable.Stop } {
-    let count: u64 = COUNT.get()? ?? 0
+@derive(durable.Handler)
+pub fn Stock.reserve(stock: Stock) -> bool needs { durable.Exclusive } fails { durable.Stop } {
+    let count: u64 = stock.count.get()? ?? 0
     if count == 0 { return false }
-    COUNT.set(count - 1)?
+    stock.count.set(count - 1)?
     true
 }
 
-@derive(durable.Exclusive)
-pub fn Stock.add(more: u64) -> u64 needs { durable.Object } fails { durable.Stop } {
-    let count: u64 = (COUNT.get()? ?? 0).saturating_add(more)
-    COUNT.set(count)?
+@derive(durable.Handler)
+pub fn Stock.add(stock: Stock, more: u64) -> u64 needs { durable.Exclusive } fails { durable.Stop } {
+    let count: u64 = (stock.count.get()? ?? 0).saturating_add(more)
+    stock.count.set(count)?
     count
 }
 
-@derive(durable.Shared)
-pub fn Stock.left() -> u64 needs { durable.View } fails { durable.Stop } { COUNT.get()? ?? 0 }
+@derive(durable.Handler)
+pub fn Stock.left(stock: Stock) -> u64 needs { durable.Shared } fails { durable.Stop } { stock.count.get()? ?? 0 }
 
 pub bundle Shop.Handlers = { durable.Nobody.Serves, Shop.checkout.Serves, Shop.recall.Serves, Stock.reserve.Serves, Stock.add.Serves, Stock.left.Serves }

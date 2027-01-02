@@ -17,8 +17,11 @@ namespace tutorial.later;
 @derive(durable.Value)
 pub struct Hold { pub guest: str, pub until: u64 }
 
-/// The key is the table.
-pub const HELD: durable.State<Hold> = durable.State { service: "Table", name: "held" }
+@derive(durable.Object)
+pub struct Table {
+    /// The key is the table.
+    held: durable.State<Hold>,
+}
 
 pub const FIFTEEN_MINUTES: u64 = 15 * 60 * 1000
 
@@ -26,31 +29,32 @@ pub const FIFTEEN_MINUTES: u64 = 15 * 60 * 1000
 pub fn tell_guest(guest: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $guest, your table is free for others now") }
 
 /// Returns whether the guest gets the table.
-@derive(durable.Exclusive)
-pub fn Table.hold(guest: str) -> bool needs { durable.Object } fails { durable.Stop } {
+@derive(durable.Handler)
+pub fn Table.hold(table: Table, guest: str) -> bool needs { durable.Exclusive } fails { durable.Stop } {
     let now: u64 = durable.now()?
-    if HELD.get()? is .Some(held) && held.until > now { return false }
+    if table.held.get()? is .Some(held) && held.until > now { return false }
     let hold = Hold { guest: guest.clone(), until: now + FIFTEEN_MINUTES }
-    HELD.set(hold)?
+    table.held.set(hold)?
     Table.is_over.send_later(durable.key(), hold, FIFTEEN_MINUTES)?
     true
 }
 
-@derive(durable.Exclusive)
-pub fn Table.leave() needs { durable.Object } fails { durable.Stop } { HELD.clear()? }
+@derive(durable.Handler)
+pub fn Table.leave(table: Table) needs { durable.Exclusive } fails { durable.Stop } { table.held.clear()? }
 
-/// Runs 15 minutes after each `hold`, with the `Hold` it is about.
-@derive(durable.Exclusive)
-pub fn Table.is_over(hold: Hold) needs { durable.Object } fails { durable.Stop } {
+/// Runs 15 minutes after each `hold`, with the `Hold` it is about. It is private: other handlers can call it, and Restate refuses everybody
+/// else. Otherwise anyone could end somebody's time early.
+@derive(durable.PrivateHandler)
+pub fn Table.is_over(table: Table, hold: Hold) needs { durable.Exclusive } fails { durable.Stop } {
     // That guest may have left, and another one may have the table now. Then there is nothing to do.
-    if HELD.get()? != .Some(hold.clone()) { return }
-    HELD.clear()?
+    if table.held.get()? != .Some(hold.clone()) { return }
+    table.held.clear()?
     tell_guest.run(hold.guest)?
 }
 
 pub bundle Table.Handlers = { durable.Nobody.Serves, Table.hold.Serves, Table.leave.Serves, Table.is_over.Serves }
 
-priv const WINDOW_TABLE: durable.Kept<Hold> = HELD.of("window")
+priv const WINDOW_TABLE: durable.State<Hold> = Table.of("window").held
 
 test "a table is held for 15 minutes" {
     provide { durable.Anything, Table.Handlers } {
@@ -82,7 +86,7 @@ test "a table that is taken can't be held" {
 }
 
 /// Only for the next test: Ann holds the table, leaves after 10 minutes, and Bob takes it.
-@derive(durable.Service)
+@derive(durable.Handler)
 priv fn Evening.run() -> durable.Nothing needs { durable.Journal } fails { durable.Stop } {
     let _ = Table.hold.call("window", "ann")?
     durable.sleep(10 * 60 * 1000)?
@@ -112,7 +116,7 @@ test "the message about Ann doesn't take the table from Bob" {
 }
 
 /// Only for the next test: Ann holds the table, and Bob asks for it when her time is over. Returns whether he gets it.
-@derive(durable.Service)
+@derive(durable.Handler)
 priv fn Evening.is_late() -> bool needs { durable.Journal } fails { durable.Stop } {
     let _ = Table.hold.call("window", "ann")?
     durable.sleep(FIFTEEN_MINUTES)?

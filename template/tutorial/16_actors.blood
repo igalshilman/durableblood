@@ -14,7 +14,7 @@
 /// - Put a message in the commit, with `X.message(..)`. It is sent if the commit happens, and not otherwise.
 ///
 /// An actor `needs { durable.Actor }` where other handlers need the journal. The compiler doesn't let you mix the two in one handler. Actors
-/// and other handlers can call each other. An `ActorView` only reads what was committed, so it `needs { durable.Committed }`.
+/// and other handlers can call each other. A handler that only reads what was committed `needs { durable.Committed }`.
 ///
 /// In a test, an actor **crashes** wherever it waits, and right after an action worked. You don't have to ask for that.
 ///
@@ -25,27 +25,28 @@ namespace tutorial.actors;
 @derive(durable.Value)
 pub struct Coin { pub id: str, pub cents: u64 }
 
-/// A `Cell` is a value that an actor stores. This one is how much is in the jar.
-pub const CENTS: durable.Cell<u64> = durable.Cell { actor: "Jar", name: "cents" }
-
-/// The coins that were put in. `COINS.at(id)` is the cell of one coin.
-pub const COINS: durable.Cell<bool> = durable.Cell { actor: "Jar", name: "coins" }
-
-/// How much `Jar.empty` took out, for each call that emptied the jar.
-pub const EMPTIED: durable.Cell<u64> = durable.Cell { actor: "Jar", name: "emptied" }
+@derive(durable.Object)
+pub struct Jar {
+    /// A `Cell` is a value that an actor stores. This one is how much is in the jar.
+    cents: durable.Cell<u64>,
+    /// The coins that were put in. `jar.coins.at(id)` is the cell of one coin.
+    coins: durable.Cell<bool>,
+    /// How much `Jar.empty` took out, for each call that emptied the jar.
+    emptied: durable.Cell<u64>,
+}
 
 /// The parents are told when there's this much in the jar.
 pub const GOAL: u64 = 100
 
 /// Puts a coin in the jar, and returns how much is in it. The same coin counts only once, however often this runs.
-@derive(durable.ActorHandler)
-pub fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop } {
-    let before: u64 = CENTS.get()? ?? 0
+@derive(durable.Handler)
+pub fn Jar.put(jar: Jar, coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop } {
+    let before: u64 = jar.cents.get()? ?? 0
     // Was this coin already counted, before a crash?
-    if COINS.at(coin.id).get()?.is_some() { return before }
+    if jar.coins.at(coin.id).get()?.is_some() { return before }
 
     let cents: u64 = before + coin.cents
-    let writes: Vec<durable.Write> = [COINS.at(coin.id).set(true), CENTS.set(cents)]
+    let writes: Vec<durable.Write> = [jar.coins.at(coin.id).set(true), jar.cents.set(cents)]
     if before < GOAL && cents >= GOAL { writes.push(Parents.hear.message("the jar of ${durable.Actor.key()} is full")) }
     // The coin, the sum and the message are all saved, or none of them.
     durable.Actor.commit(move writes)?
@@ -53,29 +54,29 @@ pub fn Jar.put(coin: Coin) -> u64 needs { durable.Actor } fails { durable.Stop }
 }
 
 /// Takes all the money to the bank, and returns how much it was.
-@derive(durable.ActorHandler)
-pub fn Jar.empty() -> u64 needs { durable.Actor } fails { durable.Stop } {
+@derive(durable.Handler)
+pub fn Jar.empty(jar: Jar) -> u64 needs { durable.Actor } fails { durable.Stop } {
     // `Actor.id()` is the id of this call, and stays the same when it runs again. If a note is there, the money is at the bank already.
-    let note: durable.Cell<u64> = EMPTIED.at(durable.Actor.id())
+    let note: durable.Cell<u64> = jar.emptied.at(durable.Actor.id())
     if note.get()? is .Some(cents) { return cents }
 
-    let cents: u64 = CENTS.get()? ?? 0
+    let cents: u64 = jar.cents.get()? ?? 0
     if cents == 0 { return 0 }
     // After a crash between these two lines the bank is asked again, with the same key.
     take_to_bank.run_as("bank", cents)?
-    durable.Actor.commit([CENTS.clear(), note.set(cents)])?
+    durable.Actor.commit([jar.cents.clear(), note.set(cents)])?
     cents
 }
 
-/// Returns the ids of the coins. An `ActorView` only reads, and can run while another handler of the jar is busy.
-@derive(durable.ActorView)
-pub fn Jar.coins() -> Vec<str> needs { durable.Committed } fails { durable.Stop } { COINS.ids()? }
+/// Returns the ids of the coins. It only reads, so it can run while another handler of the jar is busy.
+@derive(durable.Handler)
+pub fn Jar.coins(jar: Jar) -> Vec<str> needs { durable.Committed } fails { durable.Stop } { jar.coins.ids()? }
 
 @derive(durable.ActForever)
 pub fn take_to_bank(cents: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] $cents cents go to the bank") }
 
 /// An ordinary handler with a journal. The jar sends it a message.
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Parents.hear(news: str) needs { durable.Journal } fails { durable.Stop } { call_parents.run(news)? }
 
 @derive(durable.Act)
@@ -84,7 +85,7 @@ pub fn call_parents(news: str, _once: str) needs { std.sys.Stdio } { std.sys.Std
 pub bundle Jar.Handlers = { durable.Nobody.Serves, Jar.put.Serves, Jar.empty.Serves, Jar.coins.Serves, Parents.hear.Serves }
 pub bundle Jar.Actions = { durable.Nobody.Acts, take_to_bank.Acts, call_parents.Acts }
 
-priv const ANNS_CENTS: durable.Kept<u64> = CENTS.of("ann")
+priv const ANNS_CENTS: durable.Cell<u64> = Jar.of("ann").cents
 
 test "a coin counts once, and fills the jar" {
     provide { durable.Anything, Jar.Handlers } {
@@ -93,7 +94,7 @@ test "a coin counts once, and fills the jar" {
 
         durable.check(Jar.put_handler.of("ann"), Coin { id: "c9", cents: 20 }, start) { mut stories =>
             stories.expect_always("80 and 20 cents are 100") { end => end.outcome == .Returned(100) && end.state(ANNS_CENTS) == .Some(100) }
-            stories.expect_always("the jar has a note about the coin") { end => end.state(COINS.at("c9").of("ann")) == .Some(true) }
+            stories.expect_always("the jar has a note about the coin") { end => end.state(Jar.of("ann").coins.at("c9")) == .Some(true) }
             stories.expect_always("the parents are told once") { end =>
                 end.called(Parents.hear_handler) == [news.clone()] && end.asked(call_parents_action) == [news.clone()]
             }
@@ -131,7 +132,7 @@ test "the money goes to the bank once" {
 
 test "the coins in the jar can be listed" {
     provide { durable.Anything, Jar.Handlers } {
-        let start = durable.Start { state: [COINS.at("c2").of("ann").holding(true), COINS.at("c1").of("ann").holding(true)] }
+        let start = durable.Start { state: [Jar.of("ann").coins.at("c2").holding(true), Jar.of("ann").coins.at("c1").holding(true)] }
         let stories = durable.explore(Jar.coins_handler.of("ann"), durable.Nothing {}, start)
         stories.expect_always("the ids come in order") { end => end.outcome == .Returned(["c1", "c2"]) }
     }

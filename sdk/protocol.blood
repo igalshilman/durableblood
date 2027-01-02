@@ -24,7 +24,7 @@ struct Event {
 @derive(Copy, Eq)
 priv enum What { Asked, Gave, Failed, Returned, Ended }
 
-priv fn Handler.event<In, Out>(handler: Handler<In, Out>, what: What) -> Event { Event { what, name: "${handler.service}/${handler.name}", key: handler.key.clone() } }
+priv fn Handle.event<In, Out>(handler: Handle<In, Out>, what: What) -> Event { Event { what, name: "${handler.service}/${handler.name}", key: handler.key.clone() } }
 
 /// The handler decided on it: from here on it may be done, whatever comes back.
 pub fn Action.asked<In, Out>(action: Action<In, Out>) -> When<In> { When<In> { event: Event { what: .Asked, name: action.name.clone() } } }
@@ -34,12 +34,12 @@ pub fn Action.gave<In, Out>(action: Action<In, Out>) -> When<Out> { When<Out> { 
 pub fn Action.failed<In, Out>(action: Action<In, Out>) -> When<Nothing> { When<Nothing> { event: Event { what: .Failed, name: action.name.clone() } } }
 
 /// It is called, or sent something.
-pub fn Handler.asked<In, Out>(handler: Handler<In, Out>) -> When<In> { When<In> { event: handler.event(.Asked) } }
-pub fn Handler.gave<In, Out>(handler: Handler<In, Out>) -> When<Out> { When<Out> { event: handler.event(.Gave) } }
-pub fn Handler.failed<In, Out>(handler: Handler<In, Out>) -> When<Nothing> { When<Nothing> { event: handler.event(.Failed) } }
+pub fn Handle.asked<In, Out>(handler: Handle<In, Out>) -> When<In> { When<In> { event: handler.event(.Asked) } }
+pub fn Handle.gave<In, Out>(handler: Handle<In, Out>) -> When<Out> { When<Out> { event: handler.event(.Gave) } }
+pub fn Handle.failed<In, Out>(handler: Handle<In, Out>) -> When<Nothing> { When<Nothing> { event: handler.event(.Failed) } }
 
 /// The handler that follows the protocol returns this. `Protocol.may_return` is for any value.
-pub fn Handler.returned<In, Out>(_handler: Handler<In, Out>) -> When<Out> { When<Out> { event: Event { what: .Returned } } }
+pub fn Handle.returned<In, Out>(_handler: Handle<In, Out>) -> When<Out> { When<Out> { event: Event { what: .Returned } } }
 
 /// A timer of so many milliseconds that the handler set is over: `sleep`, `timer` and `wait_for`.
 pub fn durable.passed(ms: u64) -> When<Nothing> { When<Nothing> { event: timer_over(ms) } }
@@ -116,7 +116,7 @@ priv fn Protocol.state<S: std.Eq>(protocol: Protocol<S>, state: S) -> u64 { prot
 
 /// Checks that every invocation of the handler follows the table, however things go, and that every
 /// rule of it is used. Shows the shortest story that doesn't.
-pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) needs { std.test.Asserts, std.sys.Stdio } {
+pub fn Stories.expect_follows<Out: std.Show, In, R, S: std.Show>(mut stories: Stories<Out>, handler: Handle<In, R>, protocol: Protocol<S>) needs { std.test.Asserts, std.sys.Stdio } {
     stories.tell_functions()
     stories.has_protocol = true
     if stories.is_in_part() { return }
@@ -140,7 +140,7 @@ enum Deviation { None, Broken(str), Unused(Vec<str>) }
 
 /// Looks at endings only: what happened to an invocation before, and in which order, follows from its
 /// journal, and every journal there is ends up in one of them.
-fn Stories.deviation<Out: std.Show, In, R, S: std.Show>(stories: Stories<Out>, handler: Handler<In, R>, protocol: Protocol<S>) -> Deviation {
+fn Stories.deviation<Out: std.Show, In, R, S: std.Show>(stories: Stories<Out>, handler: Handle<In, R>, protocol: Protocol<S>) -> Deviation {
     if stories.counterexample({ _ => true }) is .Some(story) { return .Broken(story.clone()) }
     let is_used: Vec<bool> = [false for _ in 0..protocol.rules.len()]
     let simplest: Option<((u32, u64), Vec<str>)> = .None

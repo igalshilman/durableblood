@@ -30,13 +30,13 @@ priv fn job_with_lock() -> durable.Protocol<Lock.State> {
         .may_fail([.Away])
 }
 
-priv fn is_free<T>(end: durable.Ending<T>) -> bool { end.state(LINE.of("printer")).is_none() }
+priv fn is_free<T>(end: durable.Ending<T>) -> bool { end.state(Lock.of("printer").line).is_none() }
 
 test "whoever has the lock gives it back" {
     provide { Test } {
         durable.check(Job.run_handler, "a", durable.Start { beside: [Job.run_handler.with("b")], dropped: 1, lost_answers: 0, failures: 0 }) { mut stories =>
             stories.expect_follows(Job.run_handler, job_with_lock())
-            stories.expect_at_any_moment("one at a time, and first in the line") { now => at_work(now) <= if (now.state(LINE.of("printer")) ?? []).is_empty() { 0 } else { 1 } }
+            stories.expect_at_any_moment("one at a time, and first in the line") { now => at_work(now) <= if (now.state(Lock.of("printer").line) ?? []).is_empty() { 0 } else { 1 } }
             stories.expect_sometimes("each does its own job") { end => end.asked(begin_action) == ["a", "b"] && end.asked(finish_action) == ["a", "b"] }
             stories.expect_always("nobody has it in the end") { end => is_free(end) }
         }
@@ -78,7 +78,7 @@ test "one at a time, and everyone gets a turn" {
 }
 
 /// Three are in the line, and one of those that wait gives up. Tells who is next.
-@derive(durable.Service)
+@derive(durable.Handler)
 priv fn Play.give_up(who: u64) -> u64 needs { durable.Journal } fails { durable.Stop } {
     let line: Vec<durable.Ticket<durable.Nothing>> = [YOURS.create()?, YOURS.create()?, YOURS.create()?]
     for one in line { Lock.acquire.call("printer", one.id)? }

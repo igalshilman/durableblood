@@ -30,7 +30,7 @@ test "nothing does harm without a yes" {
             let stories: durable.Stories<str> = all_stories("clean up")
             stories.expect_always("a person was asked, and said yes") { end => !end.performed(use_tool_action).contains(DELETE) || says == .Some(true) && !end.performed(ask_person_action).is_empty() }
             stories.expect_always("a cancelled chat ends there") { end => !end.was_cancelled() || end.outcome == .Failed(durable.CANCELLED) }
-            stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome == .Returned("done")) == end.state(HISTORY.of("chat")).is_some() }
+            stories.expect_always("the chat is kept just when there is an answer") { end => (end.outcome == .Returned("done")) == end.state(Chat.of("chat").history).is_some() }
             stories.expect_sometimes("it is deleted") { end => says != .Some(true) || end.performed(use_tool_action).contains(DELETE) }
             stories.expect_sometimes("it is done in the same way when a tool fails") { end => end.outcome == .Returned("done") && !end.failed(use_tool_action).is_empty() }
         }
@@ -81,7 +81,7 @@ test "whatever the model says, a person decides" {
         let start = durable.Start { cancellations: 1, failures: 0, lost_answers: 0, too_late: ["approval"] }
         durable.check(Chat.say_handler.of("chat"), "clean up", start) { mut stories =>
             stories.expect_follows(Chat.say_handler, turns())
-            stories.expect_always("the chat is kept just when there is an answer") { end => if end.state(HISTORY.of("chat")) is .Some(chat) { is_whole(end, chat) } else { end.outcome is .Failed(_) } }
+            stories.expect_always("the chat is kept just when there is an answer") { end => if end.state(Chat.of("chat").history) is .Some(chat) { is_whole(end, chat) } else { end.outcome is .Failed(_) } }
             stories.expect_always("what is asked and done is what the model wanted") { end => is_wanted(end) }
             stories.expect_sometimes("the model never comes to an end") { end => end.performed(ask_model_action).len() >= MOST_TURNS && end.outcome is .Failed(_) }
         }

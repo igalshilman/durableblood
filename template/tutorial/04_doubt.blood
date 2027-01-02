@@ -20,7 +20,7 @@ pub fn take_payment(payment: Payment, once: str) -> u64 needs { std.sys.Stdio } 
 @derive(durable.ActForever)
 pub fn send_receipt(number: u64, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[$once] receipt $number") }
 
-@derive(durable.Service)
+@derive(durable.Handler)
 pub fn Till.pay(payment: Payment) -> u64 needs { durable.Journal } fails { durable.Stop } {
     let number: u64 = take_payment.run(payment)?
     send_receipt.run(number)?
