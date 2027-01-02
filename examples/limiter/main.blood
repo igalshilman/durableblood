@@ -1,0 +1,12 @@
+namespace limiter;
+
+pub fn main() needs { std.sys.Host } {
+    provide { durable.Settings.Of(durable.environment()), Limiter.Actions, durable.Live, Limiter.Handlers } { durable.serve() }
+}
+
+@derive(durable.Act)
+pub fn fetch(page: u64, once: str) -> durable.Request<str> needs { durable.Settings } {
+    durable.request(http.ClientRequest.get("${durable.Settings.get("API") ?? "http://localhost:9090"}/pages/$page"), once)
+}
+
+pub bundle Limiter.Actions = { durable.Nobody.Acts, fetch.Acts }

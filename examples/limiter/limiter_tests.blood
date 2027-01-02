@@ -1,0 +1,65 @@
+namespace limiter;
+
+priv bundle Test = { durable.Anything, Limiter.Handlers }
+
+/// How many requests a bucket lets through in this time.
+priv fn most_in(ms: u64) -> u64 { 2 + ms / 1000 }
+
+test "two at once, then one a second, and no slower" {
+    provide { Test } {
+        let others: Vec<durable.Beside> = [Reader.read_handler.with(page) for page in [2u64, 3, 4]]
+        let stories: durable.Stories<str> = durable.explore(Reader.read_handler, 1, durable.Start { beside: others, failures: 0, lost_answers: 0 })
+        stories.expect_at_any_moment("never more than the API takes") { now => now.asked(fetch_action).len() <= most_in(now.time()) }
+        stories.expect_always("everybody has a page") { end => [1u64, 2, 3, 4].all { page => end.asked(fetch_action).contains(page) } }
+        stories.expect_sometimes("after two seconds, when nobody is late") { end => end.time() == 2000 }
+    }
+}
+
+test "who would wait too long is told so, and takes nobody's turn" {
+    provide { Test } {
+        for (patience, answer) in [(2000u64, Option.Some(2000u64)), (1999, .None)] {
+            durable.check(Limiter.take_handler.of("api"), patience, durable.Start { state: [Limiter.of("api").full_at.holding(3000)] }) { mut stories =>
+                stories.expect_always("how long it takes") { end => end.outcome == .Returned(answer) }
+                stories.expect_always("a token is gone when it is taken") { end => end.state(Limiter.of("api").full_at) == .Some(if answer.is_some() { 4000 } else { 3000 }) }
+            }
+        }
+    }
+}
+
+test "a reader waits for a minute, and no longer" {
+    provide { Test } {
+        // Its patience is tried out below, where it runs out.
+        durable.check(Reader.read_handler, 7, durable.Start { state: [Limiter.of("api").full_at.holding(61_000)], whatever: ["Limiter/take"] }) { mut stories =>
+            stories.expect_always("the page that was asked for, after a minute") { end => end.asked(fetch_action) == [7] && end.time() == 60_000 }
+            stories.expect_always("it has taken a token") { end => end.state(Limiter.of("api").full_at) == .Some(62_000) }
+            stories.expect_always("what is on the page") { end => if end.outcome is .Returned(text) { end.gave(fetch_action) == [text.clone()] } else { end.failed(fetch_action) == [7] } }
+        }
+        let stories: durable.Stories<str> = durable.explore(Reader.read_handler, 7, durable.Start { state: [Limiter.of("api").full_at.holding(61_001)] })
+        stories.expect_always("nothing, and the code of HTTP for it") { end => end.asked(fetch_action).is_empty() && end.outcome is .Failed(why) && why.code == 429 && end.time() == 0 }
+    }
+}
+
+/// Somebody takes a token, and a day later three more are taken at once. Returns how long the last one takes.
+@derive(durable.Handler)
+priv fn Day.run() -> u64 needs { durable.Journal } fails { durable.Stop } {
+    let _ = Limiter.take.call("api", 0)?
+    durable.sleep(24 * 60 * 60 * 1000)?
+    let waits: Vec<u64> = []
+    for _ in 0..3 { waits.push(Limiter.take.call("api", PATIENCE)? ?? 0) }
+    if waits[0] + waits[1] > 0 { fail .Failed(durable.Failure { message: "one of the first two has to wait" }) }
+    waits[2]
+}
+
+test "after a while all tokens are back, and no more than that" {
+    provide { Test, Day.run.Serves } {
+        let stories: durable.Stories<u64> = durable.explore(Day.run_handler, durable.Nothing {}, durable.Start { failures: 0, lost_answers: 0 })
+        stories.expect_always("two go at once, and the third waits a second") { end => end.outcome == .Returned(1000) }
+    }
+}
+
+test "the API gets the right request" {
+    provide { durable.Settings.Of([("API", "http://api")]) } {
+        let asked = fetch(7, "key-1").asks
+        assert asked.url == "http://api/pages/7" && asked.headers.get("idempotency-key") == .Some("key-1")
+    }
+}

@@ -1,0 +1,92 @@
+/// A dinner that is ordered: it is paid, cooked and brought, or the guest has the money back. A workflow, and its key is the order.
+///
+/// The kitchen may say yes at the moment when the guest calls it off, or when half an hour without an answer is over. Only one of them can
+/// have the last word, or somebody cooks for nobody. So all three complete the same promise, which works once: the first counts,
+/// and whoever comes later is told so, with the code 409.
+namespace food;
+
+@derive(durable.Value)
+pub struct Dinner { pub dish: str, pub address: str, pub cents: u64 }
+
+@derive(durable.Value)
+pub struct Dish { pub order: str, pub name: str }
+
+@derive(durable.Value)
+pub struct Trip { pub order: str, pub address: str }
+
+/// What becomes of an order, by whoever was first to say so.
+@derive(durable.Value, Copy)
+pub enum Word { Cooking, SoldOut, CalledOff, NoAnswer }
+
+@derive(durable.Value, Copy)
+pub enum Stage { Waiting, Cooking, OnItsWay, Delivered, PaidBack }
+
+@derive(durable.Object)
+pub struct Order {
+    stage: durable.State<Stage>,
+    word: durable.Promise<Word>,
+    is_cooked: durable.Promise<durable.Nothing>,
+    is_there: durable.Promise<durable.Nothing>,
+}
+
+pub const HALF_AN_HOUR: u64 = 30 * 60 * 1000
+
+/// Returns how it ended, which is `Delivered` or `PaidBack`.
+@derive(durable.Handler)
+pub fn Order.run(order: Order, dinner: Dinner) -> Stage needs { durable.Workflow } fails { durable.Stop } {
+    let ended = try serve(order, dinner)
+    if ended == .Ok(.Delivered) { return .Delivered }
+    // The kitchen may not have said anything yet, and must not say yes any more.
+    if ended is .Err(_) { let _ = say(order, .CalledOff)? }
+    // Also when the charge failed: it may have worked all the same, before a crash or a cancellation.
+    refund.run(durable.key())?
+    order.stage.set(.PaidBack)?
+    ended?
+}
+
+priv fn serve(order: Order, dinner: Dinner) -> Stage needs { durable.Workflow } fails { durable.Stop } {
+    order.stage.set(.Waiting)?
+    charge.run(Bill { id: durable.key(), cents: dinner.cents })?
+    ask_kitchen.run(Dish { order: durable.key(), name: dinner.dish.clone() })?
+    if last_word(order)? != .Cooking { return .PaidBack }
+    order.stage.set(.Cooking)?
+    let _ = order.is_cooked.future()?.wait()?
+    send_courier.run(Trip { order: durable.key(), address: dinner.address.clone() })?
+    order.stage.set(.OnItsWay)?
+    let _ = order.is_there.future()?.wait()?
+    order.stage.set(.Delivered)?
+    .Delivered
+}
+
+priv fn last_word(order: Order) -> Word needs { durable.Workflow } fails { durable.Stop } {
+    if order.word.future()?.wait_for(HALF_AN_HOUR)? is .Some(word) { return word }
+    // The kitchen may say yes right now. Then this comes too late, and the kitchen was told that it can cook.
+    let _ = say(order, .NoAnswer)?
+    order.word.peek()? ?? .NoAnswer
+}
+
+/// Whether nobody else was first.
+priv fn say(order: Order, word: Word) -> bool needs { durable.Workflow } fails { durable.Stop } {
+    order.word.resolve(word) catch { durable.Stop.Failed(_) => return false, _ => ? }
+    true
+}
+
+// --- For the kitchen, the courier and the guest
+
+@derive(durable.Handler)
+pub fn Order.answer(order: Order, has_it: bool) needs { durable.Promises } fails { durable.Stop } { order.word.resolve(if has_it { .Cooking } else { .SoldOut })? }
+
+/// Works until the kitchen has said yes.
+@derive(durable.Handler)
+pub fn Order.call_off(order: Order) needs { durable.Promises } fails { durable.Stop } { order.word.resolve(.CalledOff)? }
+
+@derive(durable.Handler)
+pub fn Order.cooked(order: Order) needs { durable.Promises } fails { durable.Stop } { order.is_cooked.resolve(durable.Nothing {})? }
+
+@derive(durable.Handler)
+pub fn Order.arrived(order: Order) needs { durable.Promises } fails { durable.Stop } { order.is_there.resolve(durable.Nothing {})? }
+
+@derive(durable.Handler)
+pub fn Order.stage(order: Order) -> Option<Stage> needs { durable.Shared } fails { durable.Stop } { order.stage.get()? }
+
+pub bundle Food.Handlers = { durable.Nobody.Serves, Order.run.Serves, Order.answer.Serves, Order.call_off.Serves, Order.cooked.Serves, Order.arrived.Serves, Order.stage.Serves }

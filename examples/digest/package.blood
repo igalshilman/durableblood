@@ -1,0 +1,7 @@
+Package {
+    name: "digest"
+    entry: "digest.main"
+    deps: [
+        Dep { name: "durable", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

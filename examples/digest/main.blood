@@ -1,0 +1,10 @@
+namespace digest;
+
+pub fn main() needs { std.sys.Host } {
+    provide { Digest.Actions, durable.Live, Digest.Handlers } { durable.serve() }
+}
+
+@derive(durable.ActForever)
+pub fn send_mail(mail: Mail, once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("to ${mail.to}: ${std.text.join(mail.news, ", ")}, once: $once") }
+
+pub bundle Digest.Actions = { durable.Nobody.Acts, send_mail.Acts }

@@ -34,7 +34,7 @@ def start(name, *command, **env):
 def start_example(name, key=None, port=None, **more):
     """All of them take requests of the server alone, but for the template, which nobody gave a key."""
     guarded = {} if name == "app" else {KEYS: key or id_in_log("server", r"(publickeyv1_\w+)")}
-    return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", **guarded, **more)
+    return start(name, os.path.join(examples, name), PORT=str(port or PORTS[name]), BANK=f"http://127.0.0.1:{PORTS['bank']}", API=f"http://127.0.0.1:{PORTS['bank']}", **guarded, **more)
 
 CROWD = 400
 # For all of them, here and in the programs that are started. A Mac gives 256.
@@ -45,7 +45,7 @@ class Bank(http.server.BaseHTTPRequestHandler):
     """Does what it is asked once for each key. It is down when somebody asks for the first time, the answer to
     whoever has order `lost` gets lost once it is done, and an order for something slow takes a second, as does its refund.
     The refunds for `crowd` have an answer when all of them are there: more than there can be threads."""
-    asked, done, known, lock = collections.Counter(), {}, set(), threading.Lock()
+    asked, done, known, pages, lock = collections.Counter(), {}, set(), [], threading.Lock()
     crowd = threading.Barrier(CROWD, timeout=20)
 
     def do_POST(self):
@@ -64,6 +64,11 @@ class Bank(http.server.BaseHTTPRequestHandler):
             try: self.crowd.wait()
             except threading.BrokenBarrierError: pass
         self.answer(200, f"payment-{what['id']}" if self.path == "/charges" else None)
+
+    def do_GET(self):
+        """An API with pages, that notes when it is asked."""
+        with self.lock: self.pages.append(time.time())
+        self.answer(200, f"this is {self.path}")
 
     def answer(self, status, says):
         body = json.dumps(says).encode()
@@ -233,6 +238,37 @@ def signup(_):
     resolve(id_in_log("signup", r"Is this you\? (\S+),"), None)
     expect("who clicks is welcome", outcome(invocation), (200, True))
     expect("with one mail each", (log_of("signup").count("Is this"), log_of("signup").count("Welcome")), (1, 1))
+
+def food(process):
+    def order(id): return send(f"Order/{id}/run", {"dish": "soup", "address": "Elm St 1", "cents": 1500})
+    ordered = order("f1")
+    id_in_log("food", r"(Answer order f1)")
+    dies(process)
+    start_example("food")
+    expect("the kitchen says yes after a crash", eventually("it is up", lambda: [call("Order/f1/answer", True)])[0][0], 200)
+    expect("so it is too late to call it off", call("Order/f1/call_off")[0], 409)
+    call("Order/f1/cooked")
+    id_in_log("food", r"(bring order f1 to Elm St 1)")
+    call("Order/f1/arrived")
+    expect("the dinner is there, and paid", (outcome(ordered), call("Order/f1/stage"), charged("f1"), refunded("f1")), ((200, "Delivered"), (200, "Delivered"), [1500], []))
+    expect("an order is taken once", call("Order/f1/run", {"dish": "soup", "address": "Elm St 1", "cents": 1500})[0], 409)
+    ordered = order("f2")
+    id_in_log("food", r"(Answer order f2)")
+    call("Order/f2/call_off")
+    expect("who calls it off has the money back", (outcome(ordered), refunded("f2"), call("Order/f2/answer", True)[0]), ((200, "PaidBack"), ["f2"], 409))
+
+def digest(_):
+    at_once(*[("Digest/ann/add", str(n)) for n in range(10)])
+    id_in_log("digest", r"(to ann: .*)")
+    sent = re.findall(r"to ann: (.*), once", log_of("digest"))
+    expect("ten pieces of news are in one mail", [sorted(mail.split(", ")) for mail in sent], [[str(n) for n in range(10)]])
+
+def limiter(_):
+    pages = at_once(*[("Reader/read", n) for n in range(4)])
+    expect("everybody has a page", pages, [(200, f"this is /pages/{n}") for n in range(4)])
+    came = sorted(Bank.pages)
+    # Restate's clock and that of the service are the same here.
+    expect("two at once, and then one a second", (came[2] - came[0] > 0.8, came[3] - came[0] > 1.8), (True, True))
 
 def lock(_):
     names = [f"job{n}" for n in range(6)]
@@ -531,7 +567,7 @@ def main():
           RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT="1s", RESTATE_DEFAULT_INACTIVITY_TIMEOUT="1s",
           # 1.8 speaks V7 at most without it.
           RESTATE_EXPERIMENTAL_ENABLE_PROTOCOL_V8=str(version != "7").lower())
-    checks = [wallet, warehouse] if version == "actors" else [app, tutorial, shop, transfer, signup, lock, agent, escrow]
+    checks = [wallet, warehouse] if version == "actors" else [app, tutorial, shop, transfer, signup, food, digest, limiter, lock, agent, escrow]
     processes = [start_example(check.__name__) for check in checks]
     for name in [check.__name__ for check in checks]:
         eventually(f"the server takes {name}", lambda: request(ADMIN, "/deployments", {"uri": f"http://127.0.0.1:{PORTS[name]}"})[0] == 201, 60)

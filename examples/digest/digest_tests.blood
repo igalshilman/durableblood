@@ -1,0 +1,78 @@
+namespace digest;
+
+priv bundle Test = { durable.Anything, Digest.Handlers }
+
+priv const ANNS: durable.State<Draft> = Digest.of("ann@example.com").draft
+
+test "news goes out after ten minutes, in one mail" {
+    provide { Test } {
+        durable.check(Digest.add_handler.of("ann@example.com"), "it rains") { mut stories =>
+            stories.expect_always("to whom it is for, and nothing is left") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", news: ["it rains"] }] && end.state(ANNS).is_none() }
+            stories.expect_always("after ten minutes") { end => end.time() == TEN_MINUTES }
+        }
+    }
+}
+
+priv fn numbers(last: u64) -> Vec<str> { ["$n" for n in 1..last + 1] }
+
+test "the tenth doesn't have to wait" {
+    provide { Test } {
+        let start = durable.Start { state: [ANNS.holding(Draft { news: numbers(TEN - 1), until: 5 })] }
+        durable.check(Digest.add_handler.of("ann@example.com"), "10", start) { mut stories =>
+            stories.expect_always("all ten go at once, in order") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", news: numbers(TEN) }] && end.time() == 0 }
+            stories.expect_always("nothing is left") { end => end.state(ANNS).is_none() }
+        }
+    }
+}
+
+/// The tenth comes now, and another one five minutes later. The timer of the first nine still runs, and the new one has ten minutes of its own.
+@derive(durable.Handler)
+priv fn Day.busy() needs { durable.Journal } fails { durable.Stop } {
+    Digest.is_due.send_later("ann@example.com", TEN_MINUTES, TEN_MINUTES)?
+    Digest.add.call("ann@example.com", "10")?
+    durable.sleep(TEN_MINUTES / 2)?
+    Digest.add.call("ann@example.com", "late")?
+}
+
+priv fn is_early(now: durable.Ending<durable.Nothing>) -> bool { now.called(Post.deliver_handler).len() == 2 && now.time() < TEN_MINUTES * 3 / 2 }
+
+test "the time of a mail that is gone doesn't cut the next one short" {
+    provide { Test, Day.busy.Serves } {
+        let nine = Draft { news: numbers(TEN - 1), until: TEN_MINUTES }
+        let stories: durable.Stories<durable.Nothing> = durable.explore(Day.busy_handler, durable.Nothing {}, durable.Start { state: [ANNS.holding(nine)], failures: 0, lost_answers: 0 })
+        stories.expect_at_any_moment("it has its ten minutes") { now => !is_early(now) }
+        stories.expect_always("each is in one mail, and only there") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", news: numbers(TEN) }, Mail { to: "ann@example.com", news: ["late"] }] && end.state(ANNS).is_none() }
+    }
+}
+
+/// Two come, twenty minutes apart.
+@derive(durable.Handler)
+priv fn Day.seldom() needs { durable.Journal } fails { durable.Stop } {
+    Digest.add.call("ann@example.com", "one")?
+    durable.sleep(2 * TEN_MINUTES)?
+    Digest.add.call("ann@example.com", "two")?
+}
+
+test "when somebody cancels the timer, the next news takes the old along" {
+    provide { Test, Day.seldom.Serves } {
+        let stories: durable.Stories<durable.Nothing> = durable.explore(Day.seldom_handler, durable.Nothing {}, durable.Start { failures: 0, lost_answers: 0, dropped: 1 })
+        // The timer of the second may be the one that is cancelled: then that one waits for more.
+        stories.expect_always("the first isn't left behind") { end => if end.state(ANNS) is .Some(draft) { draft.news == ["two"] } else { true } }
+        stories.expect_sometimes("both in one mail") { end => end.asked(send_mail_action) == [Mail { to: "ann@example.com", news: ["one", "two"] }] && end.time() == 2 * TEN_MINUTES }
+    }
+}
+
+priv fn times(text: str, end: durable.Ending<durable.Nothing>) -> u64 {
+    let count: u64 = 0
+    for mail in end.asked(send_mail_action) { for one in mail.news { if one == text { count += 1 } } }
+    count
+}
+
+test "several at the same time share a mail, and none is lost" {
+    provide { Test } {
+        let others: Vec<durable.Beside> = [Digest.add_handler.of("ann@example.com").with("b"), Digest.add_handler.of("ann@example.com").with("c")]
+        let stories: durable.Stories<durable.Nothing> = durable.explore(Digest.add_handler.of("ann@example.com"), "a", durable.Start { beside: others, failures: 0, lost_answers: 0 })
+        stories.expect_always("each is in one mail") { end => ["a", "b", "c"].all { one => times(one, end) == 1 } }
+        stories.expect_sometimes("all in the same") { end => end.asked(send_mail_action).len() == 1 }
+    }
+}

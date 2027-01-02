@@ -1,0 +1,48 @@
+/// News for somebody, collected into one mail: it goes out when there are ten, or ten minutes after the first.
+///
+/// Each address is an object of its own, so two pieces of news never get in each other's way.
+namespace digest;
+
+@derive(durable.Value)
+pub struct Mail { pub to: str, pub news: Vec<str> }
+
+/// What is collected until the mail goes out.
+@derive(durable.Value)
+pub struct Draft { pub news: Vec<str>, pub until: u64 }
+
+@derive(durable.Object)
+pub struct Digest {
+    /// The key is the address.
+    draft: durable.State<Draft>,
+}
+
+pub const TEN: u64 = 10
+pub const TEN_MINUTES: u64 = 10 * 60 * 1000
+
+@derive(durable.Handler)
+pub fn Digest.add(digest: Digest, text: str) needs { durable.Exclusive } fails { durable.Stop } {
+    let now: u64 = durable.now()?
+    let draft: Draft = digest.draft.get()? ?? Draft { news: [], until: now + TEN_MINUTES }
+    if draft.news.is_empty() { Digest.is_due.send_later(durable.key(), draft.until, TEN_MINUTES)? }
+    draft.news.push(text.clone())
+    // It is over time only when somebody has cancelled `is_due`.
+    if draft.news.len() >= TEN || now > draft.until { send_out(digest, draft)? } else { digest.draft.set(draft)? }
+}
+
+/// Runs ten minutes after the first news of each mail. That one may have gone out full, and another may be collected now, which has
+/// more time. So it looks at which one it is for, and not at the clock: this machine's may be behind that of Restate.
+@derive(durable.PrivateHandler)
+pub fn Digest.is_due(digest: Digest, until: u64) needs { durable.Exclusive } fails { durable.Stop } {
+    if digest.draft.get()? is .Some(draft) && draft.until == until { send_out(digest, draft)? }
+}
+
+/// Another handler sends the mail. This one would keep more news waiting for as long as the mail server is down.
+priv fn send_out(digest: Digest, draft: Draft) needs { durable.Exclusive } fails { durable.Stop } {
+    Post.deliver.send(Mail { to: durable.key(), news: draft.news.clone() })?
+    digest.draft.clear()?
+}
+
+@derive(durable.PrivateHandler)
+pub fn Post.deliver(mail: Mail) needs { durable.Journal } fails { durable.Stop } { send_mail.run(mail)? }
+
+pub bundle Digest.Handlers = { durable.Nobody.Serves, Digest.add.Serves, Digest.is_due.Serves, Post.deliver.Serves }

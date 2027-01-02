@@ -1,0 +1,40 @@
+/// An API that takes two requests at once and then one a second, and everybody who uses it: a token bucket.
+namespace limiter;
+
+@derive(durable.Object)
+pub struct Limiter {
+    /// When all tokens are back. The key is the API.
+    full_at: durable.State<u64>,
+}
+
+pub const A_TOKEN: u64 = 1000
+pub const TOKENS: u64 = 2
+
+/// Takes a token, and returns in how many milliseconds it is there. Who would have to wait longer than `patience` takes none.
+///
+/// Nobody waits in here: the next one couldn't ask in the meantime. And who begins to wait late goes late, which is never too early.
+@derive(durable.Handler)
+pub fn Limiter.take(limiter: Limiter, patience: u64) -> Option<u64> needs { durable.Exclusive } fails { durable.Stop } {
+    let now: u64 = durable.now()?
+    let before: u64 = limiter.full_at.get()? ?? 0
+    let full_at: u64 = std.num.max(before, now) + A_TOKEN
+    let wait: u64 = (full_at - now).saturating_sub(TOKENS * A_TOKEN)
+    if wait > patience { return .None }
+    limiter.full_at.set(full_at)?
+    .Some(wait)
+}
+
+// --- Somebody who uses it
+
+pub const PATIENCE: u64 = 60 * 1000
+
+/// Returns what is on the page.
+@derive(durable.Handler)
+pub fn Reader.read(page: u64) -> str needs { durable.Journal } fails { durable.Stop } {
+    let wait: Option<u64> = Limiter.take.call("api", PATIENCE)?
+    if wait is .None { fail .Failed(durable.Failure { message: "too much to do", code: 429 }) }
+    durable.sleep(wait ?? 0)?
+    fetch.run(page)?
+}
+
+pub bundle Limiter.Handlers = { durable.Nobody.Serves, Limiter.take.Serves, Reader.read.Serves }

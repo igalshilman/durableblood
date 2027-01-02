@@ -69,8 +69,11 @@ The [examples](examples) are complete services:
 
 - [`transfer`](examples/transfer) moves money between accounts
 - [`shop`](examples/shop) has stock that never goes negative, payments over HTTP, and a person who approves large orders
+- [`food`](examples/food) is a workflow: a dinner is cooked and delivered, or paid back, whoever calls it off and whenever
 - [`escrow`](examples/escrow) holds money until people decide, with deadlines and refunds
 - [`signup`](examples/signup) mails a link and sends reminders for days
+- [`digest`](examples/digest) collects news for somebody into one mail, sent when it is full or after ten minutes
+- [`limiter`](examples/limiter) lets many callers share an API that takes two requests at once, and then one a second
 - [`lock`](examples/lock) gives a lock to whoever has waited longest
 - [`wallet`](examples/wallet) keeps money and orders in actors
 - [`warehouse`](examples/warehouse) is an actor with SQL tables

@@ -1,0 +1,26 @@
+/// Serves the orders at port 9080, for Restate to call, and says what the actions do to the world.
+namespace food;
+
+pub fn main() needs { std.sys.Host } {
+    provide { durable.Settings.Of(durable.environment()), Food.Actions, durable.Live, Food.Handlers } { durable.serve() }
+}
+
+priv fn bank() -> str needs { durable.Settings } { durable.Settings.get("BANK") ?? "http://localhost:9090" }
+
+@derive(durable.Value)
+pub struct Bill { pub id: str, pub cents: u64 }
+
+@derive(durable.Act)
+pub fn charge(bill: Bill, once: str) -> durable.Request<durable.Nothing> needs { durable.Settings } { durable.post("${bank()}/charges", bill, once) }
+
+/// Pays back whatever was paid for the order with the id, if anything was.
+@derive(durable.ActForever)
+pub fn refund(order: str, once: str) -> durable.Request<durable.Nothing> needs { durable.Settings } { durable.post("${bank()}/refunds", order, once) }
+
+@derive(durable.Act)
+pub fn ask_kitchen(dish: Dish, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("to the kitchen: ${dish.name}? Answer order ${dish.order}") }
+
+@derive(durable.Act)
+pub fn send_courier(trip: Trip, _once: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("to the courier: bring order ${trip.order} to ${trip.address}") }
+
+pub bundle Food.Actions = { durable.Nobody.Acts, charge.Acts, refund.Acts, ask_kitchen.Acts, send_courier.Acts }

@@ -1,0 +1,109 @@
+/// What has to hold however things go: whoever is first, late, or never says anything.
+namespace food;
+
+priv bundle Test = { durable.Anything, Food.Handlers }
+
+priv fn soup() -> Dinner { Dinner { dish: "soup", address: "Elm St 1", cents: 1_500 } }
+
+/// The kitchen says yes or no, and everything after that takes its course.
+priv fn with_kitchen(has_it: bool, others: Vec<durable.Beside> = []) -> durable.Start {
+    let beside: Vec<durable.Beside> = others.clone()
+    beside.push(Order.answer_handler.of("7").with(has_it))
+    beside.push(Order.cooked_handler.of("7").with(durable.Nothing {}))
+    beside.push(Order.arrived_handler.of("7").with(durable.Nothing {}))
+    durable.Start { beside, failures: 0, lost_answers: 0 }
+}
+
+priv fn word(end: durable.Ending<Stage>) -> Option<Word> { end.promise(Order.of("7").word) }
+
+priv fn is_at(now: durable.Ending<Stage>, stage: Stage) -> bool {
+    match stage {
+        .Waiting => now.asked(send_courier_action).is_empty(),
+        .Cooking => word(now) == .Some(.Cooking),
+        .OnItsWay => now.asked(send_courier_action).len() == 1,
+        .Delivered => now.promise(Order.of("7").is_there).is_some(),
+        .PaidBack => now.asked(refund_action).len() == 1,
+    }
+}
+
+/// How far a dinner is.
+@derive(durable.States, Copy)
+priv enum Course { Ordered, Charged, Paid, Asked, Brought, PaidBack }
+
+priv fn course() -> durable.Protocol<Course> {
+    durable.protocol<Course>()
+        .on(.Ordered, charge_action.asked().with(Bill { id: "7", cents: 1_500 }), .Charged)
+        .on(.Charged, charge_action.gave(), .Paid)
+        .on(.Paid, ask_kitchen_action.asked().with(Dish { order: "7", name: "soup" }), .Asked)
+        .on(.Asked, send_courier_action.asked().with(Trip { order: "7", address: "Elm St 1" }), .Brought)
+        .on(.Charged, refund_action.asked().with("7"), .PaidBack)
+        .on(.Asked, refund_action.asked().with("7"), .PaidBack)
+        .on(.Brought, refund_action.asked().with("7"), .PaidBack)
+        .on(.Brought, Order.run_handler.returned().with(.Delivered), .Brought)
+        .on(.PaidBack, Order.run_handler.returned().with(.PaidBack), .PaidBack)
+        .may_fail([.PaidBack])
+}
+
+test "a guest has dinner, or the money back" {
+    provide { Test } {
+        durable.check(Order.run_handler.of("7"), soup(), with_kitchen(true)) { mut stories =>
+            stories.expect_follows(Order.run_handler, course())
+            stories.expect_always("dinner comes just when the kitchen said yes in time") { end => end.outcome == .Returned(if word(end) == .Some(.Cooking) { .Delivered } else { .PaidBack }) }
+            stories.expect_at_any_moment("the stage says how far it is") { now => if now.state(Order.of("7").stage) is .Some(stage) { is_at(now, stage) } else { true } }
+            stories.expect_always("and in the end how it ended") { end => end.outcome is .Returned(stage) && end.state(Order.of("7").stage) == .Some(stage) }
+            stories.expect_sometimes("the kitchen says nothing for half an hour") { end => word(end) == .Some(.NoAnswer) && end.time() == HALF_AN_HOUR }
+            stories.expect_sometimes("it says yes") { end => word(end) == .Some(.Cooking) }
+        }
+    }
+}
+
+test "nobody brings what is sold out" {
+    provide { Test } {
+        let stories: durable.Stories<Stage> = durable.explore(Order.run_handler.of("7"), soup(), with_kitchen(false))
+        stories.expect_always("the money goes back") { end => end.outcome == .Returned(.PaidBack) && end.asked(refund_action) == ["7"] && end.asked(send_courier_action).is_empty() }
+        stories.expect_sometimes("the kitchen says so") { end => word(end) == .Some(.SoldOut) }
+    }
+}
+
+/// Who was told that this is how it goes.
+priv fn worked(outcomes: Vec<durable.Outcome<durable.Nothing>>) -> bool { outcomes == [.Returned(durable.Nothing {})] }
+
+test "the kitchen cooks, or the guest called it off, and never both" {
+    provide { Test } {
+        let stories: durable.Stories<Stage> = durable.explore(Order.run_handler.of("7"), soup(), with_kitchen(true, [Order.call_off_handler.of("7").with(durable.Nothing {})]))
+        stories.expect_always("who is told yes is right") { end =>
+            worked(end.outcomes(Order.answer_handler)) == (end.outcome == .Returned(.Delivered)) && worked(end.outcomes(Order.call_off_handler)) == (word(end) == .Some(.CalledOff))
+        }
+        stories.expect_sometimes("the guest is first") { end => word(end) == .Some(.CalledOff) }
+        stories.expect_sometimes("the kitchen is first") { end => word(end) == .Some(.Cooking) }
+    }
+}
+
+test "nobody pays for a dinner that fails, and nobody cooks it afterwards" {
+    provide { Test } {
+        let stories: durable.Stories<Stage> = durable.explore(Order.run_handler.of("7"), soup(), durable.Start { cancellations: 1, ..with_kitchen(true) })
+        stories.expect_follows(Order.run_handler, course())
+        stories.expect_always("the kitchen can't say yes when it is over") { end => word(end).is_some() }
+        stories.expect_sometimes("it is called off before the kitchen says anything") { end => end.outcome == .Failed(durable.CANCELLED) && word(end) == .Some(.CalledOff) }
+        let refused: durable.Stories<Stage> = durable.explore(Order.run_handler.of("7"), soup(), durable.Start { failures: 1, lost_answers: 1, ..with_kitchen(true) })
+        refused.expect_follows(Order.run_handler, course())
+        refused.expect_sometimes("the bank says no, and is asked for the money all the same") { end => end.failed(charge_action).len() == 1 && end.asked(refund_action) == ["7"] }
+    }
+}
+
+test "everybody can see how far it is" {
+    provide { Test } {
+        let stories: durable.Stories<Option<Stage>> = durable.explore(Order.stage_handler.of("7"), durable.Nothing {}, with_kitchen(true, [Order.run_handler.of("7").with(soup())]))
+        for stage in [Stage.Waiting, .Cooking, .OnItsWay, .Delivered, .PaidBack] { stories.expect_sometimes("$stage") { end => end.outcome == .Returned(.Some(stage)) } }
+        stories.expect_sometimes("nothing is ordered yet") { end => end.outcome == .Returned(.None) }
+    }
+}
+
+test "the bank gets the right requests" {
+    provide { durable.Settings.Of([("BANK", "http://bank")]) } {
+        let charged = charge(Bill { id: "7", cents: 1_500 }, "key-1").asks
+        assert charged.url == "http://bank/charges" && charged.body == .Json("{\"id\":\"7\",\"cents\":1500}") && charged.headers.get("idempotency-key") == .Some("key-1")
+        let refunded = refund("7", "key-2").asks
+        assert refunded.url == "http://bank/refunds" && refunded.body == .Json("\"7\"") && refunded.headers.get("idempotency-key") == .Some("key-2")
+    }
+}
