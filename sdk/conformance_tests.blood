@@ -27,6 +27,12 @@ priv enum Op {
     Break(u64)
     /// One action after the other.
     TryTimes(u64)
+    /// When it fails, so does the handler.
+    Must(u64)
+    /// When anything after this fails, something is undone: what, by a number.
+    Undo(u64)
+    /// The same, and also when nothing fails.
+    Finally(u64)
 }
 
 priv const TRY: Action<u64, u64> = Action { name: "try" }
@@ -39,8 +45,29 @@ priv const DECISION: Awakeable<u64> = Awakeable { name: "decision" }
 
 priv enum Started { Result(Future<u64>), Timer(Slot) }
 
-/// Does all of it, and gives back what it saw.
+/// Does all of it, and gives back what it saw. What is to be undone is, the last of it first.
 priv fn any(ops: Vec<Op>) -> Vec<str> needs { Workflow } fails { Stop } {
+    let .Some(at) = ops.find_index({ op => op is .Undo(_) || op is .Finally(_) }) else { return each(ops)? }
+    let seen: Vec<str> = each(ops[..at].to_vec())?
+    let after: Vec<str> = if ops[at] is .Undo(what) { or_undo(ops[at + 1..].to_vec(), what)? } else if ops[at] is .Finally(what) { and_undo(ops[at + 1..].to_vec(), what)? } else { [] }
+    for one in after { seen.push(one.clone()) }
+    seen
+}
+
+priv fn or_undo(ops: Vec<Op>, what: u64) -> Vec<str> needs { Workflow } fails { Stop } { errdefer undo(what); any(ops)? }
+priv fn and_undo(ops: Vec<Op>, what: u64) -> Vec<str> needs { Workflow } fails { Stop } { defer undo(what); any(ops)? }
+
+priv fn undo(what: u64) needs { Workflow } {
+    match what {
+        0 => { let _ = INSIST.run(10) ?? 0 },
+        // This one fails for good.
+        1 => { let _ = TRY.run(1) ?? 0 },
+        2 => { let _ = OTHER.of("key").until_done(20) ?? 0 },
+        _ => KEPT.set(30) ?? (),
+    }
+}
+
+priv fn each(ops: Vec<Op>) -> Vec<str> needs { Workflow } fails { Stop } {
     let seen: Vec<str> = []
     let started: Vec<Started> = []
     let had: Vec<Slot> = []
@@ -68,6 +95,8 @@ priv fn any(ops: Vec<Op>) -> Vec<str> needs { Workflow } fails { Stop } {
             .Keep(n) => seen.push(kept(try promise_of(n).resolve(n))?),
             .Break(n) => seen.push(kept(try promise_of(n).reject(Failure { message: "broken" }))?),
             .TryTimes(n) => for _ in 0..n { let _ = TRY.run(0)? },
+            .Must(n) => { let _ = TRY.run(n)? },
+            .Undo(_) | .Finally(_) => {},
             .Again => if !had.is_empty() { let _ = durable.first(had)? },
             .First => {
                 if started.is_empty() { continue }
@@ -513,10 +542,10 @@ test "an action is tried as often as it says" {
 priv fn some_ops(mut t: std.Tape, most: u64) -> Vec<Op> {
     let ops: Vec<Op> = []
     for _ in 0..t.uint_span(1, most) {
-        ops.push(match t.pick(22) {
+        ops.push(match t.pick(27) {
             0 => .Try(t.pick(2)), 1 => .TryTwice(t.pick(2)), 2 => .Insist(t.pick(2)), 3 => .Call(t.pick(2)), 4 => .Send(t.pick(2)),
             5 => .Sleep(t.pick(3)), 6 => .Await, 7 => .Read, 8 => .Write(t.pick(3)), 9 => .Erase, 10 => .Clock, 11 | 12 => .WaitFor(t.pick(3)), 13 => .Again,
-            14 | 15 => .Promised(t.pick(2)), 16 => .Peek(t.pick(2)), 17 => .Keep(t.pick(2)), 18 => .Break(t.pick(2)), _ => .First,
+            14 | 15 => .Promised(t.pick(2)), 16 => .Peek(t.pick(2)), 17 => .Keep(t.pick(2)), 18 => .Break(t.pick(2)), 19 | 20 => .Must(t.pick(2)), 21 | 22 => .Undo(t.pick(4)), 23 => .Finally(t.pick(4)), _ => .First,
         })
     }
     ops
