@@ -20,14 +20,9 @@ pub fn Transfer.run(order: Order) needs { durable.Journal } fails { durable.Stop
     let screened = screen.start(order)?.wait_for(SCREENING_MS)?
     if screened is .None { fail .Failed(durable.Failure { message: "the screening takes too long", code: 504 }) }
     let _ = Account.withdraw.call(order.from, order.cents)?
-    let _ = Account.deposit.call(order.to, order.cents) catch {
-        durable.Stop.Failed(why) => {
-            let _ = Account.deposit.until_done(order.from, order.cents)?
-            fail .Failed(why.clone())
-        },
-        _ => ?,
-    }
-    // Both at once.
+    errdefer { let _ = Account.deposit.until_done(order.from, order.cents) ?? 0 }
+    let _ = Account.deposit.call(order.to, order.cents)?
+    // Both at once, and neither can fail: or the money would be there and come back.
     let sent = tell.start(Receipt { account: order.from.clone(), text: "sent ${order.cents} to ${order.to}" })?
     let got = tell.start(Receipt { account: order.to.clone(), text: "got ${order.cents} from ${order.from}" })?
     let _ = sent.wait()?

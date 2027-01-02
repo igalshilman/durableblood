@@ -60,14 +60,7 @@ pub const DECISION: durable.Awakeable<Decision> = durable.Awakeable { name: "dec
 pub fn Escrow.run(order: Order) -> Ended needs { durable.Journal } fails { durable.Stop } {
     let .Captured(payment) = capture.run(order)? else { return Ended { status: DECLINED } }
     let held = Transfer { order: order.clone(), payment }
-    let objection: Option<str> = why_not(order) catch {
-        durable.Stop.Failed(why) => {
-            refund.run(held)?
-            fail .Failed(why.clone())
-        },
-        _ => ?,
-    }
-    if objection is .Some(status) { return refunded(held, status)? }
+    if why_not(held)? is .Some(status) { return refunded(held, status)? }
     match pay_out.run(held)? {
         .Paid(payout) => Ended { status: PAID_OUT, payout: .Some(payout.clone()) },
         .AccountClosed => refunded(held, PAYOUT_FAILED)?,
@@ -79,8 +72,10 @@ priv fn refunded(held: Transfer, status: str) -> Ended needs { durable.Journal }
     Ended { status: status.clone() }
 }
 
-/// Why the seller doesn't get the money, if so.
-priv fn why_not(order: Order) -> Option<str> needs { durable.Journal } fails { durable.Stop } {
+/// Why the seller doesn't get the money, if so. When nobody can tell, the buyer has it back.
+priv fn why_not(held: Transfer) -> Option<str> needs { durable.Journal } fails { durable.Stop } {
+    errdefer { refund.run(held) ?? () }
+    let order: Order = held.order
     if !is_shipped(order)? { return .Some(NOT_SHIPPED) }
     if !is_disputed(order)? { return .None }
     let ticket: durable.Ticket<Decision> = DECISION.create()?

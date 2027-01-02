@@ -9,7 +9,7 @@ Run the tests of a lesson with `make lesson N=3`.
 | --- | --- | --- |
 | [1. Hello](01_hello.blood) | a handler | `explore`, and what a law is |
 | [2. Actions](02_actions.blood) | an action, and its key `once` | crashes and failures, and `expect_sometimes` |
-| [3. Undoing](03_undo.blood) | catching a failure, and `ActForever` | why a law covers more than an example |
+| [3. Undoing](03_undo.blood) | `errdefer`, and `ActForever` | why a law covers more than an example |
 | [4. Testing the tests](04_doubt.blood) | nothing new | `check`, which finds missing laws |
 | [5. In the right order](05_protocol.blood) | nothing new | protocols, for steps that must come in order |
 | [6. Remembering](06_state.blood) | objects with state | starting a test from any state |
@@ -20,7 +20,7 @@ Run the tests of a lesson with `make lesson N=3`.
 | [11. Being cancelled](11_cancel.blood) | `until_done` | `cancellations` and `dropped` |
 | [12. Doing something later](12_later.blood) | `send_later` | situations that take several calls to get to |
 | [13. Testing in parts](13_parts.blood) | a handler that answers another one | testing each handler alone, then all of them once |
-| [14. Calling a real service](14_real.blood) | HTTP | testing the actions themselves |
+| [14. Calling a real service](14_real.blood) | HTTP, and types with a rule | testing the actions themselves |
 | [15. Workflows](15_workflow.blood) | handlers that run once for each key, and promises | your own handlers as `beside` |
 | [16. Actors](16_actors.blood) | commits instead of a journal | crashes at any point |
 

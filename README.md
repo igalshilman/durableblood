@@ -97,10 +97,8 @@ pub fn charge(order: Order, once: str) -> durable.Request<str> { durable.post("h
 
 @derive(durable.Handler)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
-    charge.run(order) catch {
-        durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },
-        _ => ?,
-    }
+    errdefer { refund.run(order.id) ?? () }
+    charge.run(order)?
 }
 
 test "nobody pays for nothing" {

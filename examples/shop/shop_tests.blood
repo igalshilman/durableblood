@@ -37,7 +37,7 @@ priv fn approval() -> durable.Protocol<Order.Approval> {
 
 priv const BOOKS: durable.State<u64> = Stock.of("book").count
 
-priv fn book(id: str, cents: u64) -> Order { Order { id: id.clone(), item: "book", cents } }
+priv fn book(id: str, cents: Cents) -> Order { Order { id: id.clone(), item: "book", cents } }
 
 /// With so many books left, and somebody may cancel, also what was only sent.
 priv fn with_books(count: u64, beside: Vec<durable.Beside> = []) -> durable.Start { durable.Start { state: [BOOKS.holding(count)], beside: beside.clone(), cancellations: 1, dropped: 1 } }

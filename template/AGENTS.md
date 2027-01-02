@@ -53,18 +53,23 @@ Run `make setup` once to install the compiler and fetch the SDK. After that, `ma
 - **An action can run again although it worked**: the service crashed before Restate had the result, so nothing was journaled. Pass
   `once` to the other side as an idempotency key; `durable.post` does.
 - **It can fail for good although it worked**: it worked, crashed before that was journaled, and the next try was refused. So undo it even when
-  it failed, with an action that is `ActForever`.
+  it failed, with an action that is `ActForever`, and say so before you do it:
+  `errdefer { refund.run(order.id) ?? () }`, and then `charge.run(order)?`.
+- **`errdefer` is for undoing**, and `defer` for what has to happen in any case. It runs whatever fails from there on, the last one first, and
+  the handler fails with the first failure. What should no longer be undone once a step worked goes with that step in a function of its own,
+  unless nothing after it can fail.
+  When the attempt is only interrupted it does nothing: the next one gets there again.
 - **For money with a "no" as an answer, use `ActForever` and an enum**, such as `Payout { Paid { id: str }, Closed }`: then it is
   always known whether it moved. Failing with `.ForGood` there is a mistake: it is tried again.
 - **A cancellation comes once**, as `.Failed(why)` with `why == durable.CANCELLED`, from the next thing the handler waits
   for. Undo what was done, and end; waits after that work as ever. An `ActForever` and the state
   aren't interrupted. A call isn't either: the callee is cancelled, and its answer says what it did.
 - **A call or a `send` that is cancelled before it starts never does**, and after a `send` nobody hears of it. What has to
-  happen, such as giving back what was taken, is `Stock.add.until_done("book", 1)?`: it asks again when it was
+  happen, such as giving back what was taken, is `Stock.add.until_done("book", 1)`: it asks again when it was
   cancelled. `dropped: 1` looks for this.
 - **To go on although an action failed, don't go on when it was cancelled**, as nothing says so again:
   `let told = try notify.run(id)`, and then `if !(told is .Err(.Failed(why)) && why != durable.CANCELLED) { told? }`.
-- **`.Interrupted` isn't yours to handle**: catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
+- **`.Interrupted` isn't yours to handle**: to go on after a failure, catch `durable.Stop.Failed(why)`, and pass on the rest with `_ => ?`.
 - **Two calls are two invocations**, also with the same input. For once per order, make it a workflow with
   the order's id as key: the second fails, with the code 409. That holds while Restate remembers the first, a day after it ended unless
   you set another time: what has to stay used for longer goes in the state of an object. Where the second has to get the same answer, make it an
@@ -124,6 +129,7 @@ it plants. So:
 | `this call needs durable.Writes` | only a handler that `needs { durable.Exclusive }` writes state. The same for `Reads`, `Promises` and `Commits`: see "What is derived" |
 | `` no impl of `durable.Part` for `u64` `` | what an object keeps is a `durable.State<u64>`, a `durable.Cell<u64>` in an actor, a `durable.Promise<bool>` or `sql.Tables` |
 | `this call needs durable.RunsTwice` | a workflow runs once, so there is no `until_done` for it: `call` |
+| `a refined field without its own Draw impl` | the line for the tests: `impl std.Draw for Cents { fn draw(mut tape: std.Tape) -> Cents { Cents.check(tape.draw<u64>()) ?? 1 } }` |
 | `service_wiring .. std.sys.Stdio` at `expect_..` | keep it inside the `provide` with `durable.Anything` or `durable.Journal.Model` |
 | `call_aliases` at `call.completes` | not inside an `on`, but after it: see [`tutorial/09_people.blood`](tutorial/09_people.blood) |
 | `expected durable.Nothing, found ()`, or `found durable.Future<durable.Nothing>` | an answer without a value is `durable.Nothing {}`: `let _ = future.wait()?` for a future of that. `.call(..)?` and `.run(..)?` give nothing |
@@ -288,7 +294,9 @@ pub const APPROVAL: durable.Awakeable<bool> = durable.Awakeable { name: "approva
 | `durable.header("x-tenant")` | of the request that began this, `.None` if there is none. Whom a handler calls gets no headers: say it in the input |
 | `fail .Failed(durable.Failure { message, code })` | ends the invocation for good. Nothing else in a handler is a failure, and only actions are tried again |
 
-Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is for none.
+Types of inputs and results have `@derive(durable.Value)`; `durable.Nothing` is for none. A rule goes in the type of a field, and whoever
+calls with something else gets a 400: `type Cents = u64 where self >= 1`, with one line for the tests, as in
+[`tutorial/14_real.blood`](tutorial/14_real.blood).
 
 ## Actors
 

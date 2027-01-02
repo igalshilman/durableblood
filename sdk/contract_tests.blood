@@ -180,6 +180,29 @@ test "what isn't an input is refused, and not run" {
     }
 }
 
+/// A rule of a type is one for whoever calls.
+pub type Grams = u64 where self >= 1 && self <= 30_000
+impl std.Draw for Grams { fn draw(mut tape: std.Tape) -> Grams { Grams.check(tape.draw<u64>()) ?? 1 } }
+@derive(Value)
+pub struct Crate { pub to: str, pub grams: Grams }
+@derive(Handler)
+pub fn Scale.weigh(crate: Crate) -> str needs { Journal } fails { Stop } {
+    let to: str = header("x-to") ?? crate.to.clone()
+    if to.is_empty() { fail .Failed(Failure { message: "to whom?", code: 422 }) }
+    to
+}
+
+test "an input that breaks the rule of its type is refused, and not run" {
+    provide { Journal.Model, Nobody.Serves, Scale.weigh.Serves } {
+        for (grams, is_taken) in [("0", false), ("1", true), ("30000", true), ("30001", false)] {
+            let call = Serving { target: Target { service: "Scale", handler: "weigh", key: "" }, input: "{\"to\":\"bob\",\"grams\":$grams}" }
+            let served = try Handlers.serve(mut call)
+            assert is_taken == (served is .Ok(_))
+            assert served is .Ok(_) || served is .Err(.Failed(why)) && why.code == 400
+        }
+    }
+}
+
 test "each is performed by its own layer, with what it is given" {
     provide { Yard.Noted, Yard.Acts } {
         assert (try Yard.weigh_action.perform(a_load(4), "k")) == .Ok(5)

@@ -35,9 +35,8 @@ pub fn Lock.release(lock: Lock, who: str) needs { durable.Exclusive } fails { du
 @derive(durable.Handler)
 pub fn Job.run(name: str) needs { durable.Journal } fails { durable.Stop } {
     let mine: durable.Ticket<durable.Nothing> = YOURS.create()?
-    let ended = try work(name, mine)
-    Lock.release.until_done("printer", mine.id)?
-    ended?
+    defer { Lock.release.until_done("printer", mine.id) ?? () }
+    work(name, mine)?
 }
 
 priv fn work(name: str, mine: durable.Ticket<durable.Nothing>) needs { durable.Journal } fails { durable.Stop } {

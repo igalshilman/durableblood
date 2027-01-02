@@ -6,11 +6,9 @@ pub struct Order { pub id: str, pub cents: u64 }
 
 @derive(durable.Handler)
 pub fn Invoice.pay(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
-    charge.run(order) catch {
-        // The charge may have worked all the same, before a crash or a cancellation.
-        durable.Stop.Failed(why) => { refund.run(order.id)?; fail .Failed(why.clone()) },
-        _ => ?,
-    }
+    // Whatever fails from here on. It comes before the charge, which may fail and have worked all the same: before a crash or a cancellation.
+    errdefer { refund.run(order.id) ?? () }
+    charge.run(order)?
 }
 
 /// All handlers are here, or nobody serves them.

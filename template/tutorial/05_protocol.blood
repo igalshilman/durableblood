@@ -23,16 +23,7 @@ pub fn release(order: str, once: str) needs { std.sys.Stdio } { std.sys.Stdio.ep
 
 @derive(durable.Handler)
 pub fn Parcel.ship(order: str) needs { durable.Journal } fails { durable.Stop } {
-    try_to_ship(order) catch {
-        durable.Stop.Failed(why) => {
-            release.run(order)?
-            fail .Failed(why.clone())
-        },
-        _ => ?,
-    }
-}
-
-priv fn try_to_ship(order: str) needs { durable.Journal } fails { durable.Stop } {
+    errdefer { release.run(order) ?? () }
     reserve.run(order)?
     hand_over.run(order)?
     capture.run(order)?

@@ -32,22 +32,13 @@ pub fn cancel_hotel(trip: str, once: str) needs { std.sys.Stdio } { std.sys.Stdi
 
 @derive(durable.Handler)
 pub fn Travel.book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
-    try_to_book(trip) catch {
-        durable.Stop.Failed(why) => {
-            // Cancel both, whichever one failed. A booking can fail here and still exist: the service may have crashed after
-            // booking, before Restate had the result.
-            cancel_hotel.run(trip.id)?
-            cancel_flight.run(trip.id)?
-            fail .Failed(why.clone())
-        },
-        // The other kind of `Stop` only means that Restate will continue this handler later. Nothing failed, so pass it on.
-        _ => ?,
-    }
-}
-
-/// Steps can go in an ordinary function too. It needs no `@derive`.
-priv fn try_to_book(trip: Trip) needs { durable.Journal } fails { durable.Stop } {
+    // `errdefer` is a step for when anything after it fails, and the last one goes first. Write it **before** what it undoes: a booking can
+    // fail here and still exist, if the service crashed after booking and before Restate had the result.
+    //
+    // `?? ()` is there because the handler fails with the first failure, whatever becomes of undoing. An `ActForever` never fails.
+    errdefer { cancel_flight.run(trip.id) ?? () }
     book_flight.run(trip)?
+    errdefer { cancel_hotel.run(trip.id) ?? () }
     book_hotel.run(trip)?
 }
 

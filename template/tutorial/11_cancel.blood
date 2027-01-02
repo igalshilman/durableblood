@@ -41,14 +41,8 @@ pub fn unlock_bike(returned: str, once: str) needs { std.sys.Stdio } { std.sys.S
 @derive(durable.Handler)
 pub fn Ride.run(city: str) needs { durable.Journal } fails { durable.Stop } {
     if !Bikes.take.call(city)? { fail .Failed(durable.Failure { message: "no bike", code: 410 }) }
-    // `try` keeps the result for later, whether the ride worked, failed or was cancelled. The bike goes back in all three cases, and
-    // then `rode?` passes the result on.
-    let rode = try ride()
-    Bikes.give_back.until_done(city)?
-    rode?
-}
-
-priv fn ride() needs { durable.Journal } fails { durable.Stop } {
+    // `defer` is `errdefer` for when it works too. The bike goes back in any case: after a ride, a failure or a cancellation.
+    defer { Bikes.give_back.until_done(city) ?? () }
     let returned: durable.Ticket<durable.Nothing> = RETURNED.create()?
     unlock_bike.run(returned.id)?
     let _ = returned.future.wait()?

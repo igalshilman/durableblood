@@ -1,8 +1,12 @@
 /// A shop: stock that never goes negative, and orders that are paid and shipped or neither.
 namespace shop;
 
+/// An order for nothing, or for more than anybody here sells, never gets to a handler.
+pub type Cents = u64 where self >= 1 && self <= 10_000_000
+impl std.Draw for Cents { fn draw(mut tape: std.Tape) -> Cents { Cents.check(tape.draw<u64>()) ?? 1 } }
+
 @derive(durable.Value)
-pub struct Order { pub id: str, pub item: str, pub cents: u64 }
+pub struct Order { pub id: str, pub item: str, pub cents: Cents }
 
 @derive(durable.Value)
 pub struct Question { pub order: Order, pub approval: str }
@@ -23,15 +27,10 @@ priv const A_DAY: u64 = 24 * 60 * 60 * 1000
 pub fn Shop.checkout(order: Order) -> str needs { durable.Journal } fails { durable.Stop } {
     if order.cents >= LARGE && !is_approved(order)? { fail .Failed(durable.Failure { message: "not approved", code: 403 }) }
     if !Stock.reserve.call(order.item)? { fail .Failed(durable.Failure { message: "sold out", code: 410 }) }
-    charge.run(order) catch {
-        durable.Stop.Failed(why) => {
-            // It may be paid all the same: when this is a cancellation, for one.
-            refund.run(order.id)?
-            let _ = Stock.add.until_done(order.item, 1)?
-            fail .Failed(why.clone())
-        },
-        _ => ?,
-    }
+    errdefer { let _ = Stock.add.until_done(order.item, 1) ?? 0 }
+    // It may be paid although the charge fails: when this is a cancellation, for one.
+    errdefer { refund.run(order.id) ?? () }
+    charge.run(order)?
 }
 
 /// An item is called back: whoever paid for one of these orders gets the money back. The refunds go on at the same time.

@@ -9,8 +9,15 @@
 /// uses actions that exist.
 namespace tutorial.real;
 
+/// What comes from outside may be anything, so say in the type what it can be. An input that breaks the rule is refused with a 400, and the
+/// handler doesn't run. In your own code the compiler refuses it: `cents: 0` doesn't compile, and for a number that it can't know,
+/// `Cents.check(n)` gives an `Option`.
+pub type Cents = u64 where self >= 1 && self <= 1_000_000
+/// The tests make up values too, and those have to keep the rule: this gives the number if it does, or else 1.
+impl std.Draw for Cents { fn draw(mut tape: std.Tape) -> Cents { Cents.check(tape.draw<u64>()) ?? 1 } }
+
 @derive(durable.Value)
-pub struct Charge { pub id: str, pub item: str, pub cents: u64 }
+pub struct Charge { pub id: str, pub item: str, pub cents: Cents }
 
 /// Addresses come from the environment: `main.blood` puts all of it into `durable.Settings`, and a test can put there what it likes. An
 /// action can't read `std.sys.Env` by itself, because several actions run at the same time.
@@ -31,13 +38,8 @@ pub fn refund_card(id: str, once: str) -> durable.Request<durable.Nothing> needs
 
 @derive(durable.Handler)
 pub fn Checkout.pay(charge: Charge) -> str needs { durable.Journal } fails { durable.Stop } {
-    charge_card.run(charge) catch {
-        durable.Stop.Failed(why) => {
-            refund_card.run(charge.id)?
-            fail .Failed(why.clone())
-        },
-        _ => ?,
-    }
+    errdefer { refund_card.run(charge.id) ?? () }
+    charge_card.run(charge)?
 }
 
 /// An action can also make several requests, and does the waiting itself: `durable.ask` sends one and waits for the answer. `start` sends one
@@ -91,6 +93,11 @@ test "the bank gets the right requests" {
         assert refunded.body == .Json("\"c1\"")
         assert refunded.headers.get("idempotency-key") == .Some("key-2")
     }
+}
+
+test "nobody pays nothing" {
+    assert (try std.json.decode<Charge>("{\"id\":\"c1\",\"item\":\"book\",\"cents\":900}")) == .Ok(book())
+    assert (try std.json.decode<Charge>("{\"id\":\"c1\",\"item\":\"book\",\"cents\":0}")) is .Err(_)
 }
 
 test "a refused charge is final, and a bank that is down is asked again" {
