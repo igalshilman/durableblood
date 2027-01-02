@@ -364,7 +364,7 @@ pub fn CoreVm.sys_complete_promise(mut vm: CoreVm, key: str, move value: NonEmpt
 pub fn CoreVm.sys_run(mut vm: CoreVm, name: str) -> RunHandle needs { Wire } fails { Error } {
     let result: PendingResult = new_result(mut vm)
     issue(mut vm, restate.pb.RunCommandMessage { name: name.clone(), result_completion_id: result.id })?
-    RunHandle { replayed: vm.inbox.add_run(result.id, vm.journal.last_command()), handle: result.handle }
+    RunHandle { replayed: vm.inbox.add_run(result.handle, result.id, vm.journal.last_command()), handle: result.handle }
 }
 
 /// Whether the run still takes a result. While `do_await` has one run executed, the SDK may execute such others beside it.

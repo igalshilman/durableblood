@@ -45,17 +45,15 @@ pub fn Inbox.close(mut inbox: Inbox) { inbox.is_closed = true }
 
 /// Waits for the result of a run, unless it is there already. Whether it is, is known at this point:
 /// the journal arrives before the handler starts, and what this attempt proposes comes after its run.
-pub fn Inbox.add_run(mut inbox: Inbox, id: u32, command: CommandMetadata) -> bool {
+pub fn Inbox.add_run(mut inbox: Inbox, handle: NotificationHandle, id: u32, command: CommandMetadata) -> bool {
     let replayed: bool = inbox.results.has_arrived(id)
-    if !replayed { inbox.runs.add(id, command.clone()) }
+    if !replayed { inbox.runs.add(handle, id, command.clone()) }
     replayed
 }
 
 /// Ends the closure of a run. Gives back what to propose to the runtime.
 pub fn Inbox.propose(mut inbox: Inbox, handle: NotificationHandle, move result: RunExitResult, before: EntryRetryInfo, policy: RetryPolicy) -> restate.pb.ProposeRunCompletionMessage fails { Error } {
-    let .Some(id) = inbox.results.completion_of(handle) else { fail Error.of(.UnknownRun(handle.raw)) }
-    let .Some(value) = inbox.runs.propose(id, result, before, policy)? else { fail Error.of(.UnknownRun(handle.raw)) }
-    restate.pb.ProposeRunCompletionMessage { result_completion_id: id, result: result_to_pb(value) }
+    inbox.runs.propose(handle, result, before, policy)?
 }
 
 /// The runtime stored the result of a run.
@@ -73,9 +71,7 @@ pub fn Inbox.is_ready(inbox: Inbox, handle: NotificationHandle) -> bool {
 }
 
 /// Whether the handle is of a run that may be executed: see `Runs.is_open`.
-pub fn Inbox.is_open_run(inbox: Inbox, handle: NotificationHandle) -> bool {
-    inbox.results.completion_of(handle) is .Some(id) && inbox.runs.is_open(id)
-}
+pub fn Inbox.is_open_run(inbox: Inbox, handle: NotificationHandle) -> bool { inbox.runs.is_open(handle) }
 
 priv fn Inbox.is_cancelled(inbox: Inbox) -> bool { inbox.callees.interrupt() && inbox.results.is_ready(CANCEL_HANDLE) }
 
@@ -118,12 +114,8 @@ priv fn Inbox.progress(mut inbox: Inbox, future: UnresolvedFuture, is_replaying:
     if is_replaying { return .Stuck(remaining) }
 
     let handles: Vec<NotificationHandle> = remaining.handles()
-    let ids: Vec<u32> = []
-    for handle in handles { if inbox.results.completion_of(handle) is .Some(id) { ids.push(id) } }
-    if inbox.runs.start_first(ids) is .Some(run) {
-        for handle in handles { if inbox.results.completion_of(handle) == .Some(run) { return .Execute(handle) } }
-    }
-    let for_run: bool = ids.any { id => inbox.runs.is_executing(id) }
+    if inbox.runs.start_first(handles) is .Some(run) { return .Execute(run) }
+    let for_run: bool = handles.any { handle => inbox.runs.is_executing(handle) }
 
     if inbox.is_closed {
         // Its answer will never come. Suspending wouldn't help: the read isn't recorded, and the
@@ -154,7 +146,6 @@ priv fn Inbox.progress(mut inbox: Inbox, future: UnresolvedFuture, is_replaying:
 priv fn Inbox.ends_with_acks(inbox: Inbox, future: UnresolvedFuture) -> bool {
     let wakes: Option<u64> = .None
     future.ending(mut wakes, { handle =>
-        let .Some(id) = inbox.results.completion_of(handle) else { return .None }
-        if inbox.runs.proposed(id) is .Some(outcome) { .Some(Ending { at: 0, outcome }) } else { .None }
+        if inbox.runs.proposed(handle) is .Some(outcome) { .Some(Ending { at: 0, outcome }) } else { .None }
     }).is_some()
 }

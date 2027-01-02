@@ -105,7 +105,7 @@ MUTANTS = [
     ("replay: a handler that doesn't care goes on", 'sdk/replay.blood',
      "    // It didn't care that it was interrupted.\n    if !(a.rest is .Runs) { fail .Interrupted }\n", ''),
     ("vm: a run stays open with its result proposed", "restate/inbox/runs.blood",
-     "runs.by_id.get_view(id) is .Some(run) && !(run.stage is .Proposed(_)) }", "runs.by_id.get_view(id) is .Some(_) }"),
+     "runs.by_handle.get_view(handle) is .Some(run) && !(run.stage is .Proposed(_)) }", "runs.by_handle.get_view(handle) is .Some(_) }"),
     ("sdk: an action is tried once more than it may", "sdk/live.blood",
      "max_attempts: .Some(most),", "max_attempts: .Some(most + 1),"),
     ('replay: the last result wins', 'sdk/replay.blood',

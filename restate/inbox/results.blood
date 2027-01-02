@@ -54,11 +54,6 @@ pub fn Results.resolve(mut results: Results, completion_id: u32, move value: Val
 /// What the handle waits for, until its result is taken.
 pub fn Results.id_of(results: Results, handle: NotificationHandle) -> Option<NotificationId> { results.ids.get_cloned(handle) }
 
-/// The id of the completion the handle waits for, if it waits for one.
-pub fn Results.completion_of(results: Results, handle: NotificationHandle) -> Option<u32> {
-    if results.ids.get_view(handle) is .Some(.Completion(id)) { .Some(id) } else { .None }
-}
-
 /// Whether there is a result for the completion, seen or not. How many there are isn't
 /// deterministic, but for the ones the attempt starts with.
 pub fn Results.has_arrived(results: Results, completion_id: u32) -> bool { results.deliveries.contains(.Completion(completion_id)) }

@@ -156,7 +156,7 @@ test "a run lives once, whatever happens in any order" {
     for script in 0..7_776 {
         let inbox = Inbox.new(VmOptions {})
         let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
-        assert !inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+        assert !inbox.add_run(handle, 1, CommandMetadata { index: 1, ty: .RunCommand })
         let stage: str = "to execute"
         let left: u64 = script
         for _ in 0..5 {
@@ -175,7 +175,7 @@ test "a run lives once, whatever happens in any order" {
 test "this attempt hears of a failed run what the next ones will" {
     let inbox = Inbox.new(VmOptions {})
     let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
-    let _ = inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+    let _ = inbox.add_run(handle, 1, CommandMetadata { index: 1, ty: .RunCommand })
     let failure = TerminalFailure { code: 409, message: "taken", metadata: [Metadata { key: "by", value: "whom" }] }
     let proposal: restate.pb.ProposeRunCompletionMessage = inbox.propose(handle, .TerminalFailure(failure.clone()), EntryRetryInfo {}, .Infinite)?
     inbox.ack(1)?
@@ -202,7 +202,7 @@ test "the first awaited run is executed, and no other" {
     let handles: Vec<NotificationHandle> = []
     for id in 1..4 {
         handles.push(inbox.results.new_handle(.Completion(id.to_u32())))
-        let _ = inbox.add_run(id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
+        let _ = inbox.add_run(handles[id - 1], id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
     }
     let last_two: UnresolvedFuture = UnresolvedFuture.all_completed([.Single(handles[2]), .Single(handles[1])])
     assert inbox.next_step(last_two, false)? == .Execute(handles[1])
@@ -216,7 +216,7 @@ test "a run is open until its result is proposed, and not if it was there before
     let handles: Vec<NotificationHandle> = []
     for id in 1..4 {
         handles.push(inbox.results.new_handle(.Completion(id.to_u32())))
-        let _ = inbox.add_run(id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
+        let _ = inbox.add_run(handles[id - 1], id.to_u32(), CommandMetadata { index: id.to_u32(), ty: .RunCommand })
     }
     let timer: NotificationHandle = inbox.results.new_handle(.Completion(4))
     // Also one that `next_step` never gave. And nobody looked for the last one yet.
@@ -224,6 +224,17 @@ test "a run is open until its result is proposed, and not if it was there before
     assert !inbox.is_ready(handles[2]) && !inbox.is_open_run(timer)
     let _ = inbox.propose(handles[0], .Success([1]), EntryRetryInfo {}, .Infinite)?
     assert handles.map({ handle => inbox.is_open_run(handle) }) == [false, true, false]
+}
+
+/// No runtime that keeps the rules sends it. What the SDK does then is what the Rust VM does.
+test "a run whose result was sent before it ran is still a run" {
+    let inbox = Inbox.new(VmOptions {})
+    let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
+    let _ = inbox.add_run(handle, 1, CommandMetadata { index: 1, ty: .RunCommand })
+    inbox.results.deliver(.Completion(1), .Void)
+    assert inbox.next_step(.Single(handle), false)? == .GoOn
+    assert inbox.take(handle)? == .Some(.Void)
+    assert inbox.next_step(.Single(handle), false)? == .Execute(handle)
 }
 
 // --- What there is to do meanwhile
@@ -238,7 +249,7 @@ test "what to do with nothing to take, in every situation" {
                     let inbox = Inbox.new(VmOptions { awaiting_on_policy: policy })
                     let handle: NotificationHandle = inbox.results.new_handle(.Completion(1))
                     if awaited != "sleep" {
-                        let _ = inbox.add_run(1, CommandMetadata { index: 1, ty: .RunCommand })
+                        let _ = inbox.add_run(handle, 1, CommandMetadata { index: 1, ty: .RunCommand })
                         assert inbox.next_step(.Single(handle), false)? == .Execute(handle)
                     }
                     if awaited == "proposed" { let _ = inbox.propose(handle, .Success([1]), EntryRetryInfo {}, .Infinite)? }

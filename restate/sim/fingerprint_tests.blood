@@ -7,7 +7,7 @@ priv fn print_vm(vm: CoreVm, mut out: str) {
     let CoreVm {
         options: _, decoder, start, journal, state, inbox, is_closed, failure,
     } = vm
-    let Inbox { results, runs: Runs { by_id }, callees: Callees { policy: _, ids }, ephemeral: Ephemeral { last, reads }, awaiting_on_policy: _, is_closed: input_closed } = inbox
+    let Inbox { results, runs: Runs { by_handle, handles: _ }, callees: Callees { policy: _, ids }, ephemeral: Ephemeral { last, reads }, awaiting_on_policy: _, is_closed: input_closed } = inbox
     // The phase follows from the rest. What is left in a VM that is done makes no difference.
     if failure is .Some(error) { out.push("failed $input_closed ${error.code} ${error.message}"); return }
     if is_closed { out.push("closed $input_closed"); return }
@@ -18,7 +18,7 @@ priv fn print_vm(vm: CoreVm, mut out: str) {
     let EagerState { is_partial, keys } = state
     out.push(" state $is_partial")
     keys.for_each { key, kept => out.push(match kept { .Value(value) => " $key=$value", .Nothing => " $key", .Written => " $key=?" }) }
-    by_id.for_each { id, run => out.push(match run.stage { .ToExecute => " run $id", .Executing => " executing $id", .Proposed(value) => " proposed $id=$value" }) }
+    by_handle.for_each { _handle, run => out.push(match run.stage { .ToExecute => " run ${run.id}", .Executing => " executing ${run.id}", .Proposed(value) => " proposed ${run.id}=$value" }) }
     out.push(" ephemeral $last")
     reads.for_each { id, result => out.push(" ${id.raw}=$result") }
     ids.for_each { handle, id => out.push(" callee $handle=$id") }

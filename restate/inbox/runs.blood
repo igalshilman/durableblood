@@ -5,7 +5,7 @@
 /// A run whose result is in the journal isn't here: that is a result like any other.
 namespace restate;
 
-priv struct Run { priv command: CommandMetadata, priv stage: Stage }
+priv struct Run { priv id: u32, priv command: CommandMetadata, priv stage: Stage }
 
 priv enum Stage {
     ToExecute
@@ -15,62 +15,67 @@ priv enum Stage {
     Proposed(Value)
 }
 
-/// By the id of their completion.
-pub struct Runs { priv by_id: std.BTreeMap<u32, Run> = std.BTreeMap.new() }
+/// By the handle of their result. The runtime goes by the id of its completion.
+pub struct Runs { priv by_handle: std.BTreeMap<NotificationHandle, Run> = std.BTreeMap.new(), priv handles: std.BTreeMap<u32, NotificationHandle> = std.BTreeMap.new() }
 
-pub fn Runs.add(mut runs: Runs, id: u32, move command: CommandMetadata) { runs.by_id.insert(id, Run { command, stage: .ToExecute }) }
+pub fn Runs.add(mut runs: Runs, handle: NotificationHandle, id: u32, move command: CommandMetadata) {
+    runs.handles.insert(id, handle)
+    runs.by_handle.insert(handle, Run { id, command, stage: .ToExecute })
+}
 
 /// The command of a run whose result isn't in the journal.
 pub fn Runs.command_of(runs: Runs, id: u32) -> Option<CommandMetadata> {
-    if runs.by_id.get_view(id) is .Some(run) { .Some(run.command.clone()) } else { .None }
+    let .Some(handle) = runs.handles.get_cloned(id) else { return .None }
+    if runs.by_handle.get_view(handle) is .Some(run) { .Some(run.command.clone()) } else { .None }
 }
 
 /// Whether nobody knows how the run ends: no result is in the journal, and none was proposed.
-pub fn Runs.is_open(runs: Runs, id: u32) -> bool { runs.by_id.get_view(id) is .Some(run) && !(run.stage is .Proposed(_)) }
+pub fn Runs.is_open(runs: Runs, handle: NotificationHandle) -> bool { runs.by_handle.get_view(handle) is .Some(run) && !(run.stage is .Proposed(_)) }
 
 /// Picks the first of the runs `among` that the SDK doesn't execute yet, for it to execute.
-pub fn Runs.start_first(mut runs: Runs, among: Vec<u32>) -> Option<u32> {
-    let first: Option<u32> = .None
-    for id in among {
-        if runs.by_id.get_view(id) is .Some(run) && run.stage is .ToExecute && (first ?? id) >= id { first = .Some(id) }
+pub fn Runs.start_first(mut runs: Runs, among: Vec<NotificationHandle>) -> Option<NotificationHandle> {
+    let first: Option<NotificationHandle> = .None
+    for handle in among {
+        if runs.by_handle.get_view(handle) is .Some(run) && run.stage is .ToExecute && (first ?? handle) >= handle { first = .Some(handle) }
     }
-    if first is .Some(id) && runs.by_id.remove(id) is .Some(run) {
-        runs.by_id.insert(id, Run { stage: .Executing, command: run.command.clone() })
+    if first is .Some(handle) && runs.by_handle.remove(handle) is .Some(run) {
+        runs.by_handle.insert(handle, Run { stage: .Executing, id: run.id, command: run.command.clone() })
     }
     first
 }
 
-pub fn Runs.is_executing(runs: Runs, id: u32) -> bool { runs.by_id.get_view(id) is .Some(run) && run.stage is .Executing }
+pub fn Runs.is_executing(runs: Runs, handle: NotificationHandle) -> bool { runs.by_handle.get_view(handle) is .Some(run) && run.stage is .Executing }
 
 pub fn Runs.is_any_executing(runs: Runs) -> bool {
     let found: bool = false
-    runs.by_id.for_each { _id, run => if run.stage is .Executing { found = true } }
+    runs.by_handle.for_each { _handle, run => if run.stage is .Executing { found = true } }
     found
 }
 
 /// How the run ended, if its ack is on the way.
-pub fn Runs.proposed(runs: Runs, id: u32) -> Option<Outcome> {
-    if runs.by_id.get_view(id) is .Some(run) && run.stage is .Proposed(value) { .Some(value.outcome()) } else { .None }
+pub fn Runs.proposed(runs: Runs, handle: NotificationHandle) -> Option<Outcome> {
+    if runs.by_handle.get_view(handle) is .Some(run) && run.stage is .Proposed(value) { .Some(value.outcome()) } else { .None }
 }
 
 /// Ends the closure of a run, once: gives back the result to propose. A failure to retry ends the
 /// attempt instead, until the policy gives up. `before` says how often earlier attempts tried.
-pub fn Runs.propose(mut runs: Runs, id: u32, move result: RunExitResult, before: EntryRetryInfo, policy: RetryPolicy) -> Option<NonEmptyValue> fails { Error } {
-    if runs.proposed(id).is_some() { return .None }
-    let .Some(run) = runs.by_id.remove(id) else { return .None }
+pub fn Runs.propose(mut runs: Runs, handle: NotificationHandle, move result: RunExitResult, before: EntryRetryInfo, policy: RetryPolicy) -> restate.pb.ProposeRunCompletionMessage fails { Error } {
+    if runs.proposed(handle).is_some() { fail Error.of(.UnknownRun(handle.raw)) }
+    let .Some(run) = runs.by_handle.remove(handle) else { fail Error.of(.UnknownRun(handle.raw)) }
     let value: NonEmptyValue = match move result {
         .Success(bytes) => .Success(bytes),
         .TerminalFailure(failure) => .Failure(failure),
         .RetryableFailure { attempt_duration, error } => .Failure(give_up(run.command, attempt_duration, error, before, policy)?),
     }
     let kept: Value = match value { .Success(bytes) => .Success(bytes.clone()), .Failure(failure) => .Failure(failure.clone()) }
-    runs.by_id.insert(id, Run { stage: .Proposed(kept), command: run.command.clone() })
-    .Some(value)
+    runs.by_handle.insert(handle, Run { stage: .Proposed(kept), id: run.id, command: run.command.clone() })
+    restate.pb.ProposeRunCompletionMessage { result_completion_id: run.id, result: result_to_pb(value) }
 }
 
 /// The runtime stored the result: gives it back, for it to be one like any other from here on.
 pub fn Runs.ack(mut runs: Runs, id: u32) -> Value fails { Fault } {
-    let .Some(Run { stage: .Proposed(value), .. }) = runs.by_id.remove(id) else { fail .UnknownRunAck(id) }
+    let .Some(handle) = runs.handles.remove(id) else { fail .UnknownRunAck(id) }
+    let .Some(Run { stage: .Proposed(value), .. }) = runs.by_handle.remove(handle) else { fail .UnknownRunAck(id) }
     value.clone()
 }
 
