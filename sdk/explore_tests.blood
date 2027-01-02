@@ -113,10 +113,13 @@ test "a loop that waits for nothing never ends" {
 priv const AGAIN: Handler<u64, Nothing> = Handler { service: "Asker", name: "again" }
 /// Longer than any test.
 priv const PATIENT_ASKER: Handler<u64, Nothing> = Handler { service: "Asker", name: "waits" }
+/// The same, and a story of a sleep is gone through faster than one of an action.
+priv const SLEEPER: Handler<u64, Nothing> = Handler { service: "Asker", name: "sleeps" }
 priv layer Again.Handlers: Handlers needs { Journal } {
     fn serve(mut call: Serving) fails { Stop } {
         call.on(AGAIN) { n => AGAIN.send(n + 1)?; Nothing {} }?
         call.on(PATIENT_ASKER) { n => for _ in 0..n { let _ = CHARGE.run(1)? }; Nothing {} }?
+        call.on(SLEEPER) { n => for _ in 0..n { durable.sleep(1)? }; Nothing {} }?
     }
 }
 
@@ -134,8 +137,10 @@ test "when there are too many stories that is what is told, whatever the law" {
 
 test "of a story that is too long the limit is told" {
     provide { Anything, Again.Handlers } {
-        assert (explore(PATIENT_ASKER, 600, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "").ends_with("WRONG: never ends, or takes more than the 500 steps that a test goes through")
-        let shorter: Stories<Nothing> = explore(PATIENT_ASKER, 100, NOTHING_GOES_WRONG)
+        assert (explore(SLEEPER, 600, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "").ends_with("WRONG: never ends, or takes more than the 500 steps that a test goes through")
+        // No handler of this one does much, and there is no end of them.
+        assert (explore(AGAIN, 0, NOTHING_GOES_WRONG).counterexample({ _ => true }) ?? "").contains("WRONG: never ends")
+        let shorter: Stories<Nothing> = explore(SLEEPER, 100, NOTHING_GOES_WRONG)
         shorter.expect_always("it ends") { end => end.outcome is .Returned(_) }
     }
 }
